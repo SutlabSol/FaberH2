@@ -1,5 +1,5 @@
 /*
- * HALO 2 (FaberH2) - FaberOnline Suite Native Launcher (v0.2.2)
+ * HALO 2 (FaberH2) - FaberOnline Suite Native Launcher (v0.2.3)
  *
  * Enforces the FaberOnline Suite Exclusive Launch Gate (FABER_SUITE_GAMES_CONTRACT.md):
  *   - Must be launched by a live FaberOnline.exe (HALO_EXTERNAL_LAUNCHPAD=1 + valid PID).
@@ -32,7 +32,7 @@
 #define APP_SLUG       "faberh2"
 #define APP_TITLE      "HALO 2"
 #define APP_SUBTITLE   "FaberH2 - Native Halo 2 PC Port (Vulkan)"
-#define APP_VERSION    "0.2.2"
+#define APP_VERSION    "0.2.3"
 #define APP_GAME_ID    2
 #define APP_XBOX_EXE   "default.xbe"
 #define APP_XBOX_SUB   "halo2_xbox"

@@ -1,6 +1,6 @@
 # FaberH2 (HALO 2)
 
-Native **Halo 2** port & Suite launcher for **FaberOnline Suite** (`Suite\FaberH2\FaberH2.exe`, `v0.2.2`).
+Native **Halo 2** port & Suite launcher for **FaberOnline Suite** (`Suite\FaberH2\FaberH2.exe`, `v0.2.3`).
 
 Based on **OpenCommunityEdition/OpenH2** (**GNU AGPL v3.0** — upstream license preserved at `engine/UPSTREAM_OPENH2_LICENSE` and README at `engine/UPSTREAM_OPENH2_README.md`).
 
@@ -23,7 +23,7 @@ powershell -ExecutionPolicy Bypass -File engine\port\build_windows_x86.ps1 -Conf
 # 2. Suite launcher wrapper (LLVM Clang x86)
 $env:PATH = "C:\Program Files\LLVM\bin;$env:PATH"
 python build.py
-python build.py --zip   # Also package dist/FaberH2-v0.2.2-windows-x86.zip + dist/SHA256SUMS.txt
+python build.py --zip   # Also package dist/FaberH2-v0.2.3-windows-x86.zip + dist/SHA256SUMS.txt
 ```
 
 ## Launch Gate
