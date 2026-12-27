@@ -1479,8 +1479,8 @@ static bool test_v026_phase5_version_and_cinematic_bloom(void)
 	/* 1. SemVer bump verified across macros & version string */
 	CHECK(OPENH2_VERSION_MAJOR == 0);
 	CHECK(OPENH2_VERSION_MINOR == 37);
-	CHECK(OPENH2_VERSION_PATCH == 4);
-	CHECK(strcmp(OPENH2_VERSION_STRING, "0.37.4") == 0);
+	CHECK(OPENH2_VERSION_PATCH == 5);
+	CHECK(strcmp(OPENH2_VERSION_STRING, "0.37.5") == 0);
 
 	/* 2. Cinematic baseline bloom leaves values intact when override disabled,
 	 *    and yields cleanly to explicit HS script bloom overrides when enabled. */
@@ -3139,8 +3139,8 @@ static bool test_v0350_v1_parity_features(void)
 	/* 1. SemVer 0.35.0 */
 	CHECK(OPENH2_VERSION_MAJOR == 0);
 	CHECK(OPENH2_VERSION_MINOR == 37);
-	CHECK(OPENH2_VERSION_PATCH == 4);
-	CHECK(strcmp(OPENH2_VERSION_STRING, "0.37.4") == 0);
+	CHECK(OPENH2_VERSION_PATCH == 5);
+	CHECK(strcmp(OPENH2_VERSION_STRING, "0.37.5") == 0);
 
 	/* 2. Continuous sub-tick frame interpolation & FPS cap helpers */
 	CHECK(oh2_frame_interp_normalize_fps_cap(0) == 0);
@@ -3415,8 +3415,8 @@ static bool test_v0370_havok_runtime_and_mopp_vm(void)
 	/* 1. SemVer 0.37.2 check */
 	CHECK(OPENH2_VERSION_MAJOR == 0);
 	CHECK(OPENH2_VERSION_MINOR == 37);
-	CHECK(OPENH2_VERSION_PATCH == 4);
-	CHECK(strcmp(OPENH2_VERSION_STRING, "0.37.4") == 0);
+	CHECK(OPENH2_VERSION_PATCH == 5);
+	CHECK(strcmp(OPENH2_VERSION_STRING, "0.37.5") == 0);
 
 	/* 2. Exact 46-byte retail MOPP bytecode from 01b_spacestation.map (keys {0,1,2,3,4}) */
 	static uint8_t const k_retail_mopp[46] = {
@@ -3620,8 +3620,8 @@ static bool test_v0372_mcc_suboptimal_biped_fixes(void)
 	/* 1. SemVer 0.37.2 check */
 	CHECK(OPENH2_VERSION_MAJOR == 0);
 	CHECK(OPENH2_VERSION_MINOR == 37);
-	CHECK(OPENH2_VERSION_PATCH == 4);
-	CHECK(strcmp(OPENH2_VERSION_STRING, "0.37.4") == 0);
+	CHECK(OPENH2_VERSION_PATCH == 5);
+	CHECK(strcmp(OPENH2_VERSION_STRING, "0.37.5") == 0);
 
 	/* 2. MCC c_decorator_cache_block 52B -> 44B compaction & runtime field reset */
 	uint8_t buf[3 * 52];
@@ -4049,8 +4049,8 @@ static bool test_v0374_camera_relative_view_proj(void)
 {
 	CHECK(OPENH2_VERSION_MAJOR == 0);
 	CHECK(OPENH2_VERSION_MINOR == 37);
-	CHECK(OPENH2_VERSION_PATCH == 4);
-	CHECK(strcmp(OPENH2_VERSION_STRING, "0.37.4") == 0);
+	CHECK(OPENH2_VERSION_PATCH == 5);
+	CHECK(strcmp(OPENH2_VERSION_STRING, "0.37.5") == 0);
 
 	/* 1. Exact equivalence vs double reference for scaled, rotated, offset (mirror-like) w2v */
 	{

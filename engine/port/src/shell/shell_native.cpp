@@ -1102,7 +1102,7 @@ int port_main(int argc, char **argv)
 		{
 			g_port_cfg.self_test_crypto = true;
 		}
-		else if (strcmp(argv[i], "--ares-url") == 0 && i + 1 < argc)
+		else if ((strcmp(argv[i], "--ares-url") == 0 || strcmp(argv[i], "--blam-live-url") == 0) && i + 1 < argc)
 		{
 			_snprintf_s(g_port_cfg.ares_url, sizeof(g_port_cfg.ares_url), _TRUNCATE, "%s", argv[++i]);
 		}
@@ -1121,6 +1121,17 @@ int port_main(int argc, char **argv)
 		else if (strcmp(argv[i], "--ares-test") == 0)
 		{
 			g_port_cfg.ares_test = true;
+		}
+	}
+
+	/* Fallback to FaberOnline Hub environment variable when neither CLI nor config.toml sets a URL. */
+	if (!g_port_cfg.ares_url[0])
+	{
+		char env_blam[sizeof(g_port_cfg.ares_url)] = {};
+		DWORD env_n = GetEnvironmentVariableA("HALO_FABER_BLAM_LIVE_URL", env_blam, (DWORD)sizeof(env_blam));
+		if (env_n > 0 && env_n < sizeof(env_blam))
+		{
+			_snprintf_s(g_port_cfg.ares_url, sizeof(g_port_cfg.ares_url), _TRUNCATE, "%s", env_blam);
 		}
 	}
 

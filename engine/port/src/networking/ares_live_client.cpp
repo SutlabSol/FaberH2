@@ -31,6 +31,7 @@ namespace {
 
 static char const k_multipart_boundary[] = "----OpenH2AresBoundary7M";
 static char const k_ws_guid[] = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+static char const k_blam_title_headers[] = "X-Blam-Title-Id: 4D530064\r\nX-Blam-Game-Id: 2\r\n";
 
 /* ---------- big-endian helpers */
 
@@ -225,7 +226,7 @@ bool ares_post_blf(
 	body += k_multipart_boundary;
 	body += "--\r\n";
 
-	std::string headers = std::string("Content-Type: multipart/form-data; boundary=") + k_multipart_boundary + "\r\n";
+	std::string headers = std::string("Content-Type: multipart/form-data; boundary=") + k_multipart_boundary + "\r\n" + k_blam_title_headers;
 	if (!oh2_http_request("POST", url.c_str(), headers.c_str(), body.data(), body.size(), out_resp, 5000))
 	{
 		set_err(out_err, std::string("HTTP request failed: ") + url);
@@ -512,7 +513,7 @@ bool oh2_ares_get_ip(char const *base_url, std::string *out_ip, std::string *out
 {
 	std::string url = trim_base_url(base_url) + "/ip";
 	oh2_http_response resp;
-	if (!oh2_http_request("GET", url.c_str(), NULL, NULL, 0, &resp, 5000))
+	if (!oh2_http_request("GET", url.c_str(), k_blam_title_headers, NULL, 0, &resp, 5000))
 	{
 		set_err(out_err, "GET /ip failed");
 		return false;
@@ -555,7 +556,7 @@ bool oh2_ares_session_search(char const *base_url, char const *transport, oh2_bl
 {
 	std::string url = trim_base_url(base_url) + "/api/session/search?transport=" + (transport && transport[0] ? transport : "direct");
 	oh2_http_response resp;
-	if (!oh2_http_request("GET", url.c_str(), NULL, NULL, 0, &resp, 5000))
+	if (!oh2_http_request("GET", url.c_str(), k_blam_title_headers, NULL, 0, &resp, 5000))
 	{
 		set_err(out_err, "GET /api/session/search failed");
 		return false;
@@ -1013,7 +1014,9 @@ oh2_ares_ws *oh2_ares_ws_connect_and_register(char const *base_url, char const *
 	req += "Upgrade: websocket\r\n";
 	req += "Connection: Upgrade\r\n";
 	req += "Sec-WebSocket-Key: " + ws_key + "\r\n";
-	req += "Sec-WebSocket-Version: 13\r\n\r\n";
+	req += "Sec-WebSocket-Version: 13\r\n";
+	req += k_blam_title_headers;
+	req += "\r\n";
 	if (!send_all(s, (uint8_t const *)req.data(), req.size()))
 	{
 		closesocket(s);
@@ -1347,9 +1350,9 @@ bool oh2_ares_run_self_test(char const *ares_url)
 		return false;
 	}
 
-	/* 5. Session Search (xssr) — heap allocated */
+	/* 5. Session Search (xssr) — heap allocated (ICE session created with host_ice_enabled=1) */
 	std::unique_ptr<oh2_blf_xssr> xssr(new oh2_blf_xssr());
-	if (!oh2_ares_session_search(ares_url, "direct", xssr.get(), &err))
+	if (!oh2_ares_session_search(ares_url, "ice", xssr.get(), &err))
 	{
 		oh2_ares_ws_close(ws_cli);
 		oh2_ares_ws_close(ws_host);
@@ -1402,17 +1405,17 @@ bool oh2_ares_run_self_test(char const *ares_url)
 		return false;
 	}
 
-	/* 8. Stats Write (xswq) */
+	/* 8. Stats Write (xswq) — canonical global arbitrated (lb=1) property IDs */
 	oh2_blf_xswq xswq = {};
 	xswq.session_id = sid;
 	xswq.xuid = test_xuid;
 	xswq.write_count = 1;
 	xswq.writes[0].leaderboard_id = 1;
 	xswq.writes[0].property_count = 2;
-	xswq.writes[0].properties[0].id = 10; /* kills */
+	xswq.writes[0].properties[0].id = 16; /* experience_base (sum) */
 	write_u64_data(&xswq.writes[0].properties[0].value, k_ares_data_integer, 15);
-	xswq.writes[0].properties[1].id = 11; /* deaths */
-	write_u64_data(&xswq.writes[0].properties[1].value, k_ares_data_integer, 4);
+	xswq.writes[0].properties[1].id = 26; /* custom_games_completed (sum) */
+	write_u64_data(&xswq.writes[0].properties[1].value, k_ares_data_integer, 1);
 	if (!oh2_ares_stats_write(ares_url, xswq, &err))
 	{
 		oh2_ares_ws_close(ws_cli);
@@ -1437,8 +1440,8 @@ bool oh2_ares_run_self_test(char const *ares_url)
 	xsqq.spec_count = 1;
 	xsqq.specs[0].view_id = 1;
 	xsqq.specs[0].num_column_ids = 2;
-	xsqq.specs[0].column_ids[0] = 10;
-	xsqq.specs[0].column_ids[1] = 11;
+	xsqq.specs[0].column_ids[0] = 4; /* experience_base */
+	xsqq.specs[0].column_ids[1] = 2; /* custom_games_completed */
 	std::unique_ptr<oh2_blf_xsqr> xsqr(new oh2_blf_xsqr());
 	if (!oh2_ares_stats_query(ares_url, xsqq, xsqr.get(), &err))
 	{
@@ -1471,7 +1474,7 @@ bool oh2_ares_run_self_test(char const *ares_url)
 		return false;
 	}
 	memset(xssr.get(), 0, sizeof(oh2_blf_xssr));
-	if (!oh2_ares_session_search(ares_url, "direct", xssr.get(), &err))
+	if (!oh2_ares_session_search(ares_url, "ice", xssr.get(), &err))
 	{
 		oh2_ares_ws_close(ws_cli);
 		oh2_ares_ws_close(ws_host);

@@ -11,7 +11,7 @@ import sys
 import zipfile
 from pathlib import Path
 
-VERSION = "0.2.3"
+VERSION = "0.2.4"
 ROOT = Path(__file__).resolve().parent
 OUT = ROOT / "build" / "windows"
 DIST = ROOT / "dist"

@@ -1,5 +1,5 @@
 /*
- * HALO 2 (FaberH2) - FaberOnline Suite Native Launcher (v0.2.3)
+ * HALO 2 (FaberH2) - FaberOnline Suite Native Launcher (v0.2.4)
  *
  * Enforces the FaberOnline Suite Exclusive Launch Gate (FABER_SUITE_GAMES_CONTRACT.md):
  *   - Must be launched by a live FaberOnline.exe (HALO_EXTERNAL_LAUNCHPAD=1 + valid PID).
@@ -32,7 +32,7 @@
 #define APP_SLUG       "faberh2"
 #define APP_TITLE      "HALO 2"
 #define APP_SUBTITLE   "FaberH2 - Native Halo 2 PC Port (Vulkan)"
-#define APP_VERSION    "0.2.3"
+#define APP_VERSION    "0.2.4"
 #define APP_GAME_ID    2
 #define APP_XBOX_EXE   "default.xbe"
 #define APP_XBOX_SUB   "halo2_xbox"
@@ -57,6 +57,7 @@ struct app_state
 	char mcc_dir[640];
 	char relay_addr[160];
 	char api_url[256];
+	char blam_live_url[256];
 	int xbox_maps;
 	int mcc_maps;
 	int engine_ready;
@@ -597,6 +598,13 @@ static int launch_real_faberh2(const char *exe_dir)
 		off += (size_t)snprintf(cmd + off, sizeof(cmd) - off, " --player-name \"%s\"", g_st.gamertag);
 	if (!g_st.xbox_authentic && g_st.mcc_dir[0] && g_st.mcc_maps > 0 && off + 720 < sizeof(cmd))
 		off += (size_t)snprintf(cmd + off, sizeof(cmd) - off, " --mcc-dir \"%s\"", g_st.mcc_dir);
+	if (g_st.blam_live_url[0] &&
+		(strncmp(g_st.blam_live_url, "https://", 8) == 0 || strncmp(g_st.blam_live_url, "http://", 7) == 0) &&
+		!strpbrk(g_st.blam_live_url, "\"\r\n") &&
+		off + strlen(g_st.blam_live_url) + 24 < sizeof(cmd))
+	{
+		off += (size_t)snprintf(cmd + off, sizeof(cmd) - off, " --blam-live-url \"%s\"", g_st.blam_live_url);
+	}
 	(void)off;
 
 	memset(&si, 0, sizeof(si));
@@ -665,6 +673,7 @@ int main(int argc, char **argv)
 	env_get("HALO_FABER_MCC_DIR", g_st.mcc_dir, sizeof(g_st.mcc_dir));
 	env_get("HALO_FABER_RELAY_ADDR", g_st.relay_addr, sizeof(g_st.relay_addr));
 	env_get("HALO_FABER_API_URL", g_st.api_url, sizeof(g_st.api_url));
+	env_get("HALO_FABER_BLAM_LIVE_URL", g_st.blam_live_url, sizeof(g_st.blam_live_url));
 	env_get("HALO_FABER_GAMERTAG", g_st.gamertag, sizeof(g_st.gamertag));
 	snprintf(g_st.cgnat_status, sizeof(g_st.cgnat_status),
 		"Ready (relay=%s). Click TEST CGNAT / RELAY to probe.", g_st.relay_addr[0] ? g_st.relay_addr : "127.0.0.1:47800");
@@ -681,7 +690,7 @@ int main(int argc, char **argv)
 
 	if (smoke_test)
 	{
-		printf("{\"ok\":true,\"app\":\"%s\",\"slug\":\"%s\",\"version\":\"%s\",\"engine\":\"FaberH2-Vulkan\",\"mode\":\"%s\",\"game_id\":%d,\"parent_pid\":%lu,\"banner_loaded\":%s,\"banner_w\":%d,\"banner_h\":%d,\"source\":\"%s\",\"faberh2_engine_ready\":%s,\"xbox_xbe_ready\":%s,\"xbox_maps\":%d,\"mcc_maps\":%d}\n",
+		printf("{\"ok\":true,\"app\":\"%s\",\"slug\":\"%s\",\"version\":\"%s\",\"engine\":\"FaberH2-Vulkan\",\"mode\":\"%s\",\"game_id\":%d,\"parent_pid\":%lu,\"banner_loaded\":%s,\"banner_w\":%d,\"banner_h\":%d,\"source\":\"%s\",\"faberh2_engine_ready\":%s,\"xbox_xbe_ready\":%s,\"xbox_maps\":%d,\"mcc_maps\":%d,\"blam_live_configured\":%s}\n",
 			APP_DIR_NAME, APP_SLUG, APP_VERSION,
 			g_st.xbox_authentic ? "xbox" : "faberh2",
 			APP_GAME_ID, (unsigned long)parent_pid,
@@ -689,7 +698,8 @@ int main(int argc, char **argv)
 			g_st.content_source[0] ? g_st.content_source : "none",
 			g_st.engine_ready ? "true" : "false",
 			g_st.xbox_xbe_ready ? "true" : "false",
-			g_st.xbox_maps, g_st.mcc_maps);
+			g_st.xbox_maps, g_st.mcc_maps,
+			g_st.blam_live_url[0] ? "true" : "false");
 		if (g_st.banner_bmp) DeleteObject(g_st.banner_bmp);
 		if (g_st.com_ok) CoUninitialize();
 		return 0;
