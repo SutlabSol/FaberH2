@@ -1,0 +1,9 @@
+#ifndef HK_DYNAMICS2_ENTITY_CINFO_H
+#define HK_DYNAMICS2_ENTITY_CINFO_H
+#pragma once
+class hkEntityCinfo
+{
+public:
+	enum ResponseType { RESPONSE_INVALID = 0, RESPONSE_SIMPLE_CONTACT, RESPONSE_REPORTING, RESPONSE_NONE, RESPONSE_MAX_ID };
+};
+#endif

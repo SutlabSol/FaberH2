@@ -1,0 +1,120 @@
+#ifndef __PORT_RUNTIME_H__
+#define __PORT_RUNTIME_H__
+#pragma once
+
+#include <stddef.h>
+#include <stdint.h>
+#include "../../src/input/input_bindings.h"
+
+struct port_config
+{
+	char mcc_dir[512];
+	char iso_path[512];
+	char extract_iso_path[512];
+	char game_dir[512];
+	char user_dir[512];
+	char initial_map[128];
+	bool mcc_mode;
+	bool list_maps;
+	bool headless;
+	long max_frames;
+	bool exit_requested;
+	long frames_presented;
+	char current_map[128];
+	char screenshot_path[512];
+	long screenshot_frame;
+	bool screenshot_taken;
+	bool test_fire;
+	bool test_walk;
+	bool test_grenade;
+	bool test_menu;
+	bool debug_console;
+	char game_mode[32];
+	long difficulty;
+	/* Milestone 6: dedicated server, master browser & direct UDP connect */
+	bool dedicated;
+	uint16_t listen_port;
+	char variant_name[64];
+	char server_name[64];
+	char instance_name[64];
+	char master_url[256];
+	char master_key[128];
+	char operator_key[256];
+	char public_address[128];
+	char connect_address[128];
+	bool list_servers;
+	bool show_browser;
+	bool self_test_crypto;
+	/* Milestone 7: Ares Live (Blam-Network/api src/ares_live) matchmaking & online services */
+	char ares_url[256];
+	char ares_peer_id[128];
+	uint64_t ares_xuid;
+	bool ares_matchmake;
+	bool ares_test;
+	/* Milestone 13: persistent config.toml & F10 options */
+	int window_width;
+	int window_height;
+	bool fullscreen;
+	bool vsync;
+	int fps_cap; /* 30 = stock Xbox default, 60/120/144/240, or 0 = uncapped */
+	int fps_mode; /* legacy alias kept in sync: 60 when fps_cap!=30||interp else 30 */
+	bool frame_interpolation; /* false = stock Xbox default */
+	float fov_degrees;
+	float mouse_sensitivity;
+	bool invert_y;
+	bool raw_mouse_aim;
+	float master_volume;
+	bool audio_mute;
+	char config_path[512];
+	char player_name[64];
+	char vista_dir[512];
+	char ffmpeg_path[512];
+	char dump_trace_path[512];
+	int network_compat_mode; /* 0 = retail (type 4 default), 1 = profile (type 3 fallback) */
+	bool utility_drive_cache;
+	bool show_options;
+	/* Per-player desktop bindings (outside Xbox profile saves) */
+	oh2_kbm_bindings kbm_bindings;
+	oh2_controller_bindings controller_bindings[k_oh2_controller_slot_count];
+};
+
+port_config *port_get_config(void);
+void port_log(char const *format, ...);
+void port_request_exit(void);
+bool port_is_exit_requested(void);
+void port_on_frame_presented(void);
+void port_set_current_map(char const *map_name);
+
+/* Window-to-input forwarding hooks implemented in port/src/input/input_native.cpp */
+void port_input_on_key(int vk_code, bool down, unsigned int repeat_char);
+void port_input_on_mouse_move(int x, int y);
+void port_input_on_mouse_delta(int dx, int dy);
+void port_input_on_mouse_button(int button, bool down);
+void port_input_on_mouse_wheel(int delta);
+void port_input_on_focus(bool focused);
+bool port_input_is_ui_active(void);
+bool port_input_consume_raw_mouse_look(long user_index, float zoom_magnification, float stun_multiplier, bool profile_invert_y, float *out_delta_yaw, float *out_delta_pitch);
+
+/* Translates an Xbox path (d:\, t:\, u:\, z:\, n:\, or relative) to a host path for read/write storage.
+ * Returns true if the path targets the read-only game volume (d:\ or relative read-only asset).
+ */
+bool port_translate_path(char const *xbox_path, char *out_path, size_t out_size, bool *out_is_game_volume);
+bool port_translate_path_ex(char const *xbox_path, bool for_write, char *out_path, size_t out_size, bool *out_is_game_volume);
+void port_ensure_parent_dirs(char const *host_file_path);
+
+void port_audio_bink_push_pcm(int16_t const *stereo_pcm, uint32_t frame_count);
+void port_audio_bink_clear(void);
+void port_audio_bink_set_volume(float left, float right);
+void port_audio_on_focus(bool focused);
+long port_network_get_active_executable_type(void);
+
+/* Async worker coordination hooks implemented in port/src/platform/async_io_native.cpp */
+void port_async_drain_category(int category);
+bool port_async_test_flag(bool volatile const *flag);
+
+/* High-precision frame timing hooks for >30 FPS / interpolated mode */
+bool port_use_high_precision_frame_time(void);
+double port_qpc_step_seconds(void);
+void port_qpc_reset(void);
+
+#endif // __PORT_RUNTIME_H__

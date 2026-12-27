@@ -1,0 +1,260 @@
+From: OpenH2 Contributors <openh2@local>
+Subject: [PATCH] Add integer game_id switch for multi-game master server support
+
+Adds an optional integer `game_id` field (defaulting to 1 = OpenCE for
+full backwards compatibility) so a single master server instance can host
+and filter listings for multiple games:
+
+  1 = OpenCE (default)
+  2 = OpenH2
+  3 = OpenH3
+
+Affects:
+  - internal/model/model.go (GameOpenCE, GameOpenH2, GameOpenH3, Server.GameID)
+  - internal/store/store.go (servers.game_id column, migration, index)
+  - internal/store/servers.go (serverColumns, scanServer, PutServer)
+  - internal/core/servers.go (Entry.GameID, Filter.GameID, matches, MakeEntry)
+  - internal/api/publish.go (PublishBody.GameID parsing/validation)
+  - internal/api/list.go (ParseFilter ?game_id= / ?game= and cache filterKey)
+  - internal/web/web.go (optional ?game_id= filter on public list page)
+
+diff --git a/internal/model/model.go b/internal/model/model.go
+--- a/internal/model/model.go
++++ b/internal/model/model.go
+@@ -26,6 +26,15 @@ const (
+ 	ApplicationDenied   = "denied"
+ )
+ 
++// Game IDs supported by a single multi-game master server.
++const (
++	GameOpenCE    = 1
++	GameOpenH2    = 2
++	GameOpenH3    = 3
++	DefaultGameID = GameOpenCE
++)
++
+ // Severity orders the publisher statuses; 0 for an unknown one.
+ func Severity(status string) int {
+ 	switch status {
+@@ -131,6 +140,7 @@ type Server struct {
+ 	Password       bool
+ 	Open           bool
+ 	Dedicated      bool
++	GameID         int
+ 	Kind           int
+ 	Engine         int
+ 	NetworkVersion int
+diff --git a/internal/store/store.go b/internal/store/store.go
+--- a/internal/store/store.go
++++ b/internal/store/store.go
+@@ -58,6 +58,7 @@ CREATE TABLE IF NOT EXISTS servers (
+ 	name TEXT NOT NULL, map TEXT NOT NULL, gametype TEXT NOT NULL, variant TEXT NOT NULL, players INTEGER NOT NULL,
+ 	max_players INTEGER NOT NULL, teams INTEGER NOT NULL, in_progress INTEGER NOT NULL, password INTEGER NOT NULL,
+ 	open INTEGER NOT NULL, dedicated INTEGER NOT NULL, kind INTEGER NOT NULL, engine INTEGER NOT NULL,
++	game_id INTEGER NOT NULL DEFAULT 1,
+ 	network_version INTEGER NOT NULL, build TEXT NOT NULL, region TEXT NOT NULL, tunnel_port INTEGER NOT NULL,
+ 	listing BLOB, host_key BLOB, sequence INTEGER NOT NULL, listing_time INTEGER NOT NULL,
+ 	observed TEXT NOT NULL, declared TEXT NOT NULL, publish_address INTEGER NOT NULL, probe_address TEXT NOT NULL,
+@@ -66,6 +67,7 @@ CREATE TABLE IF NOT EXISTS servers (
+ 	created INTEGER NOT NULL, updated INTEGER NOT NULL, listing_changed INTEGER NOT NULL DEFAULT 0);
+ CREATE INDEX IF NOT EXISTS servers_publisher ON servers(publisher_id);
+ CREATE INDEX IF NOT EXISTS servers_updated ON servers(updated);
++CREATE INDEX IF NOT EXISTS servers_game_id ON servers(game_id);
+ CREATE INDEX IF NOT EXISTS servers_host_key ON servers(host_key);
+ CREATE TABLE IF NOT EXISTS nonces (key_id TEXT NOT NULL, nonce TEXT NOT NULL, seen INTEGER NOT NULL,
+ 	PRIMARY KEY (key_id, nonce));
+@@ -112,6 +114,7 @@ var migrations = []struct{ table, column, declaration string }{
+ 	{"applications", "log_queued", "INTEGER NOT NULL DEFAULT 0"},
+ 	{"applications", "told_status", "TEXT NOT NULL DEFAULT ''"},
+ 	{"servers", "listing_changed", "INTEGER NOT NULL DEFAULT 0"},
++	{"servers", "game_id", "INTEGER NOT NULL DEFAULT 1"},
+ 	{"publishers", "discord_id", "TEXT NOT NULL DEFAULT ''"},
+ }
+ 
+diff --git a/internal/store/servers.go b/internal/store/servers.go
+--- a/internal/store/servers.go
++++ b/internal/store/servers.go
+@@ -8,7 +8,7 @@ import (
+ )
+ 
+ const serverColumns = `id, publisher_id, key_id, instance, name, map, gametype, variant, players, max_players, teams,
+-	in_progress, password, open, dedicated, kind, engine, network_version, build, region, tunnel_port, listing, host_key,
++	in_progress, password, open, dedicated, game_id, kind, engine, network_version, build, region, tunnel_port, listing, host_key,
+ 	sequence, listing_time, observed, declared, publish_address, probe_address, probe, reachable, probed_at, hidden,
+ 	hidden_reason, trusted, closed, serial, created, updated, listing_changed`
+ 
+@@ -16,7 +16,7 @@ func scanServer(row scanner) (*model.Server, error) {
+ 	var v model.Server
+ 	var teams, inProgress, password, open, dedicated, publishAddress, reachable, hidden, trusted, closed int
+ 	err := row.Scan(&v.ID, &v.PublisherID, &v.KeyID, &v.Instance, &v.Name, &v.Map, &v.Gametype, &v.Variant,
+-		&v.Players, &v.MaxPlayers, &teams, &inProgress, &password, &open, &dedicated, &v.Kind, &v.Engine,
++		&v.Players, &v.MaxPlayers, &teams, &inProgress, &password, &open, &dedicated, &v.GameID, &v.Kind, &v.Engine,
+ 		&v.NetworkVersion, &v.Build, &v.Region, &v.TunnelPort, &v.Listing, &v.HostKey, &v.Sequence, &v.ListingTime,
+ 		&v.Observed, &v.Declared, &publishAddress, &v.ProbeAddress, &v.Probe, &reachable, &v.ProbedAt, &hidden,
+ 		&v.HiddenReason, &trusted, &closed, &v.Serial, &v.Created, &v.Updated, &v.ListingChanged)
+@@ -106,10 +106,14 @@ func (s *Store) LiveHostKey(hostKey []byte, since int64, otherThan string) ([]mo
+ 
+ // PutServer stores a server's record whole.
+ func (s *Store) PutServer(v *model.Server) error {
+-	_, err := s.db.Exec(`INSERT OR REPLACE INTO servers (`+serverColumns+`) VALUES (`+placeholders(40)+`)`,
++	gameID := v.GameID
++	if gameID == 0 {
++		gameID = model.DefaultGameID
++	}
++	_, err := s.db.Exec(`INSERT OR REPLACE INTO servers (`+serverColumns+`) VALUES (`+placeholders(41)+`)`,
+ 		v.ID, v.PublisherID, v.KeyID, v.Instance, v.Name, v.Map, v.Gametype, v.Variant, v.Players, v.MaxPlayers,
+ 		boolean(v.Teams), boolean(v.InProgress), boolean(v.Password), boolean(v.Open), boolean(v.Dedicated),
+-		v.Kind, v.Engine, v.NetworkVersion, v.Build, v.Region, v.TunnelPort, v.Listing, v.HostKey, v.Sequence,
++		gameID, v.Kind, v.Engine, v.NetworkVersion, v.Build, v.Region, v.TunnelPort, v.Listing, v.HostKey, v.Sequence,
+ 		v.ListingTime, v.Observed, v.Declared, boolean(v.PublishAddress), v.ProbeAddress, v.Probe,
+ 		boolean(v.Reachable), v.ProbedAt, boolean(v.Hidden), v.HiddenReason, boolean(v.Trusted), boolean(v.Closed),
+ 		v.Serial, v.Created, v.Updated, v.ListingChanged)
+diff --git a/internal/core/servers.go b/internal/core/servers.go
+--- a/internal/core/servers.go
++++ b/internal/core/servers.go
+@@ -44,6 +44,7 @@ type Entry struct {
+ 	Password       bool           `json:"password"`
+ 	Open           bool           `json:"open"`
+ 	Dedicated      bool           `json:"dedicated"`
++	GameID         int            `json:"game_id"`
+ 	Kind           int            `json:"kind"`
+ 	Engine         int            `json:"engine"`
+ 	NetworkVersion int            `json:"network_version"`
+@@ -57,6 +58,7 @@ type Entry struct {
+ 
+ // Filter narrows the list.
+ type Filter struct {
++	GameID         int
+ 	NetworkVersion int
+ 	Dedicated      *bool
+ 	Region         string
+@@ -99,6 +101,9 @@ func (m *Master) Listable(s *model.Server, state *PublisherState, now time.Time)
+ }
+ 
+ func matches(e *Entry, f Filter) bool {
++	if f.GameID != 0 && e.GameID != f.GameID {
++		return false
++	}
+ 	if f.NetworkVersion != 0 && e.NetworkVersion != f.NetworkVersion {
+ 		return false
+ 	}
+@@ -120,12 +125,16 @@ func matches(e *Entry, f Filter) bool {
+ 
+ // MakeEntry writes a server as the list has it.
+ func (m *Master) MakeEntry(s *model.Server, state *PublisherState) Entry {
++	gameID := s.GameID
++	if gameID == 0 {
++		gameID = model.DefaultGameID
++	}
+ 	e := Entry{
+ 		ID: s.ID, Publisher: EntryPublisher{ID: state.Publisher.ID, Name: state.Publisher.Name,
+ 			Since: Since(state.Publisher.Since)},
+ 		Name: s.Name, Map: s.Map, Gametype: s.Gametype, Variant: s.Variant, Players: s.Players,
+ 		MaxPlayers: s.MaxPlayers, Teams: s.Teams, InProgress: s.InProgress, Password: s.Password, Open: s.Open,
+-		Dedicated: s.Dedicated, Kind: s.Kind, Engine: s.Engine, NetworkVersion: s.NetworkVersion, Build: s.Build,
++		Dedicated: s.Dedicated, GameID: gameID, Kind: s.Kind, Engine: s.Engine, NetworkVersion: s.NetworkVersion, Build: s.Build,
+ 		Region: s.Region, Reachable: s.Probe == string(probe.OK), Updated: s.Updated,
+ 		Listing: base64.StdEncoding.EncodeToString(s.Listing),
+ 	}
+diff --git a/internal/api/publish.go b/internal/api/publish.go
+--- a/internal/api/publish.go
++++ b/internal/api/publish.go
+@@ -44,6 +44,7 @@ type PublishBody struct {
+ 	Protocol       int
+ 	Instance       string
+ 	Listing        []byte
++	GameID         int
+ 	Variant        string
+ 	Dedicated      bool
+ 	Build          string
+@@ -82,12 +83,12 @@ func ParsePublish(body []byte) (*PublishBody, string, error) {
+ 		target any
+ 	}
+ 	var listingText, address string
+-	var tunnelPort, protocol float64
++	var tunnelPort, protocol, gameID float64
+ 	var serial float64
+ 	for _, f := range []field{
+ 		{"protocol", &protocol}, {"instance", &p.Instance}, {"listing", &listingText}, {"variant", &p.Variant},
+ 		{"dedicated", &p.Dedicated}, {"build", &p.Build}, {"region", &p.Region}, {"tunnel_port", &tunnelPort},
+-		{"address", &address}, {"closed", &p.Closed}, {"serial", &serial},
++		{"address", &address}, {"closed", &p.Closed}, {"serial", &serial}, {"game_id", &gameID},
+ 	} {
+ 		has, err := get(f.name, f.target)
+ 		if err != nil {
+@@ -106,6 +107,13 @@ func ParsePublish(body []byte) (*PublishBody, string, error) {
+ 		return nil, "protocol", fmt.Errorf("protocol is %d", core.Protocol)
+ 	}
+ 	p.Protocol = core.Protocol
++	if gameID == 0 {
++		p.GameID = model.DefaultGameID
++	} else if gameID != float64(int(gameID)) || gameID < 1 || gameID > 255 {
++		return nil, "game_id", errors.New("game_id is an integer from 1 to 255 (1=OpenCE, 2=OpenH2, 3=OpenH3)")
++	} else {
++		p.GameID = int(gameID)
++	}
+ 	if !sign.ValidInstance(p.Instance) {
+ 		return nil, "instance", errors.New("instance is 1 to 32 of a-z, 0-9, - and _, not starting with - or _")
+ 	}
+@@ -338,6 +346,7 @@ func (s *Server) publishHandler(w *resultWriter, r *http.Request) {
+ 		server.NetworkVersion = l.NetworkVersion
+ 		server.Dedicated = l.Dedicated() || p.Dedicated
+ 	}
++	server.GameID = p.GameID
+ 	server.PublisherID, server.KeyID, server.Instance = identity.Publisher.ID, identity.KeyID, p.Instance
+ 	server.Variant, server.Build, server.Region, server.TunnelPort = p.Variant, p.Build, p.Region, p.TunnelPort
+ 	server.Observed, server.Declared, server.PublishAddress = observed.String(), p.Address, p.HasAddress
+diff --git a/internal/api/list.go b/internal/api/list.go
+--- a/internal/api/list.go
++++ b/internal/api/list.go
+@@ -146,6 +146,17 @@ func (s *Server) listLimited(w http.ResponseWriter, r *http.Request) bool {
+ func ParseFilter(r *http.Request) (core.Filter, string, error) {
+ 	var f core.Filter
+ 	q := r.URL.Query()
++	if v := q.Get("game_id"); v != "" {
++		n, err := strconv.Atoi(v)
++		if err != nil || n < 1 || n > 255 {
++			return f, "game_id", errors.New("game_id is an integer from 1 to 255 (1=OpenCE, 2=OpenH2, 3=OpenH3)")
++		}
++		f.GameID = n
++	} else if v := q.Get("game"); v != "" {
++		n, err := strconv.Atoi(v)
++		if err != nil || n < 1 || n > 255 {
++			return f, "game", errors.New("game is an integer from 1 to 255 (1=OpenCE, 2=OpenH2, 3=OpenH3)")
++		}
++		f.GameID = n
++	}
+ 	if v := q.Get("network_version"); v != "" {
+ 		n, err := strconv.Atoi(v)
+ 		if err != nil || n < 1 || n > 65535 {
+@@ -179,7 +190,7 @@ func filterKey(f core.Filter) string {
+ 	if f.Dedicated != nil {
+ 		dedicated = strconv.FormatBool(*f.Dedicated)
+ 	}
+-	return fmt.Sprintf("%d|%s|%s|%s", f.NetworkVersion, dedicated, f.Region, strings.ToLower(f.Query))
++	return fmt.Sprintf("%d|%d|%s|%s|%s", f.GameID, f.NetworkVersion, dedicated, f.Region, strings.ToLower(f.Query))
+ }
+ 
+ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
+diff --git a/internal/web/web.go b/internal/web/web.go
+--- a/internal/web/web.go
++++ b/internal/web/web.go
+@@ -105,7 +105,15 @@ func (p *Pages) index(w http.ResponseWriter, r *http.Request) {
+ 			Lines: []string{"Wait a few seconds and reload the page."}})
+ 		return
+ 	}
+-	entries, err := p.M.Listed(core.Filter{})
++	var filter core.Filter
++	if v := r.URL.Query().Get("game_id"); v != "" {
++		if n, err := strconv.Atoi(v); err == nil && n >= 1 && n <= 255 {
++			filter.GameID = n
++		}
++	} else if v := r.URL.Query().Get("game"); v != "" {
++		if n, err := strconv.Atoi(v); err == nil && n >= 1 && n <= 255 {
++			filter.GameID = n
++		}
++	}
++	entries, err := p.M.Listed(filter)
+ 	if err != nil {
+ 		p.message(w, r, http.StatusInternalServerError, "Error", Message{Heading: "The list failed"})
+ 		return

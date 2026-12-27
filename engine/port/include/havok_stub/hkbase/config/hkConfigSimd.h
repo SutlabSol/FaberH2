@@ -1,0 +1,7 @@
+#ifndef HK_CONFIG_SIMD_H
+#define HK_CONFIG_SIMD_H
+#pragma once
+#define HK_CONFIG_SIMD_ENABLED 1
+#define HK_CONFIG_SIMD_DISABLED 0
+#define HK_CONFIG_SIMD HK_CONFIG_SIMD_ENABLED
+#endif

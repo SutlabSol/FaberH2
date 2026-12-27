@@ -1,10 +1,12 @@
 /*
- * HALO 2 (FaberH2) - FaberOnline Suite Placeholder Launcher (v0.1.0)
+ * HALO 2 (FaberH2) - FaberOnline Suite Native Launcher (v0.2.2)
  *
  * Enforces the FaberOnline Suite Exclusive Launch Gate (FABER_SUITE_GAMES_CONTRACT.md):
  *   - Must be launched by a live FaberOnline.exe (HALO_EXTERNAL_LAUNCHPAD=1 + valid PID).
  *   - Supports --check-gate (returns 78 standalone, 0 when launched from Suite).
- *   - Supports --smoke-test (validates gate, env vars, banner load, prints JSON summary, exits 0).
+ *   - Supports --smoke-test (validates gate, env vars, banner load, faberh2_engine.exe & maps).
+ *   - Supports --xbox-authentic / --mode xbox (30 FPS, no interp, stock FOV) and --mode faberh2 (60 FPS + interp).
+ *   - Loads 32-bit FaberOnlineLite.dll (ABI 1U) when present.
  */
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -29,13 +31,14 @@
 #define APP_DIR_NAME   "FaberH2"
 #define APP_SLUG       "faberh2"
 #define APP_TITLE      "HALO 2"
-#define APP_SUBTITLE   "FaberH2 Suite Placeholder Launcher"
+#define APP_SUBTITLE   "FaberH2 - Native Halo 2 PC Port (Vulkan)"
+#define APP_VERSION    "0.2.2"
 #define APP_GAME_ID    2
 #define APP_XBOX_EXE   "default.xbe"
 #define APP_XBOX_SUB   "halo2_xbox"
 #define APP_MCC_REL    "halo2\\h2_maps_win64_dx11"
-#define APP_UPSTREAM   "OpenCommunityEdition/OpenH2 (AGPL-3.0) or kirklandsig/halo2-decompiled (GPL-3.0)"
-#define APP_FEATURES   "Target: 1080p/4K widescreen Vulkan, 60+ FPS, multi-game master server (game_id=2), CGNAT FaberTunnel"
+#define APP_UPSTREAM   "Based on OpenCommunityEdition/OpenH2 (AGPL-3.0)"
+#define APP_FEATURES   "Vulkan renderer, Modern (60 FPS + interp) & Xbox Authentic (30 FPS / stock FOV), game_id=2"
 #define APP_ACCENT     ((COLORREF)0x00FFA848)
 
 #define IDC_BTN_TEST_CGNAT 1001
@@ -56,6 +59,12 @@ struct app_state
 	char api_url[256];
 	int xbox_maps;
 	int mcc_maps;
+	int engine_ready;
+	int xbox_xbe_ready;
+	int xbox_authentic;
+	char engine_exe_path[700];
+	char resolved_game_dir[700];
+	char gamertag[40];
 	char cgnat_status[192];
 	HWND hwnd;
 };
@@ -398,7 +407,7 @@ static void paint_window(HWND hwnd)
 
 	SelectObject(hdc, f_sub);
 	SetTextColor(hdc, APP_ACCENT);
-	snprintf(line, sizeof(line), "%s   |   v0.1.0-placeholder   |   Master game_id=%d", APP_SUBTITLE, APP_GAME_ID);
+	snprintf(line, sizeof(line), "%s   |   v" APP_VERSION "   |   Master game_id=%d", APP_SUBTITLE, APP_GAME_ID);
 	TextOutA(hdc, 26, banner_h - 36, line, (int)strlen(line));
 
 	draw_card_box(hdc, 24, banner_h + 20, w - 48, 92, RGB(16, 24, 42), RGB(48, 72, 108));
@@ -475,12 +484,140 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 	return DefWindowProcA(hwnd, msg, wp, lp);
 }
 
+static int file_exists_a(const char *p)
+{
+	DWORD a;
+	if (!p || !p[0]) return 0;
+	a = GetFileAttributesA(p);
+	return (a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY)) ? 1 : 0;
+}
+
+static int dir_has_h2_data(const char *dir)
+{
+	char xbe[720], maps_dir[720];
+	if (!dir || !dir[0]) return 0;
+	snprintf(xbe, sizeof(xbe), "%s\\" APP_XBOX_EXE, dir);
+	if (file_exists_a(xbe)) return 1;
+	snprintf(maps_dir, sizeof(maps_dir), "%s\\maps", dir);
+	return count_maps_in(maps_dir) > 0 ? 1 : 0;
+}
+
+static void ensure_dir_tree(const char *path)
+{
+	char tmp[720];
+	char *p;
+	if (!path || !path[0]) return;
+	snprintf(tmp, sizeof(tmp), "%s", path);
+	for (p = tmp + 3; *p; p++)
+	{
+		if (*p == '\\' || *p == '/')
+		{
+			char ch = *p;
+			*p = '\0';
+			CreateDirectoryA(tmp, NULL);
+			*p = ch;
+		}
+	}
+	CreateDirectoryA(tmp, NULL);
+}
+
+static HMODULE try_load_faberlite32_dll(const char *exe_dir)
+{
+	char local_app[512], cand[720];
+	HMODULE h = NULL;
+	if (GetEnvironmentVariableA("LOCALAPPDATA", local_app, (DWORD)sizeof(local_app)) > 0)
+	{
+		snprintf(cand, sizeof(cand), "%s\\FaberOnline\\runtime\\FaberOnlineLite.dll", local_app);
+		if (file_exists_a(cand))
+			h = LoadLibraryA(cand);
+	}
+	if (!h && exe_dir && exe_dir[0])
+	{
+		snprintf(cand, sizeof(cand), "%s\\FaberOnlineLite.dll", exe_dir);
+		if (file_exists_a(cand))
+			h = LoadLibraryA(cand);
+	}
+	return h;
+}
+
+static void resolve_faberh2_paths(const char *exe_dir)
+{
+	char cand[720];
+	snprintf(g_st.engine_exe_path, sizeof(g_st.engine_exe_path), "%s\\faberh2_engine.exe", exe_dir);
+	g_st.engine_ready = file_exists_a(g_st.engine_exe_path);
+
+	if (g_st.xbox_dir[0] && dir_has_h2_data(g_st.xbox_dir))
+	{
+		snprintf(g_st.resolved_game_dir, sizeof(g_st.resolved_game_dir), "%s", g_st.xbox_dir);
+	}
+	else if (g_st.data_dir[0] && dir_has_h2_data(g_st.data_dir))
+	{
+		snprintf(g_st.resolved_game_dir, sizeof(g_st.resolved_game_dir), "%s", g_st.data_dir);
+	}
+	else
+	{
+		snprintf(cand, sizeof(cand), "%s\\game_data", exe_dir);
+		if (dir_has_h2_data(cand))
+			snprintf(g_st.resolved_game_dir, sizeof(g_st.resolved_game_dir), "%s", cand);
+		else
+			g_st.resolved_game_dir[0] = '\0';
+	}
+	if (g_st.resolved_game_dir[0])
+	{
+		snprintf(cand, sizeof(cand), "%s\\" APP_XBOX_EXE, g_st.resolved_game_dir);
+		g_st.xbox_xbe_ready = file_exists_a(cand);
+	}
+	else
+	{
+		g_st.xbox_xbe_ready = 0;
+	}
+}
+
+static int launch_real_faberh2(const char *exe_dir)
+{
+	char user_dir[720], logs_dir[720], cmd[2048];
+	size_t off;
+	STARTUPINFOA si;
+	PROCESS_INFORMATION pi;
+	DWORD exit_code = 0;
+
+	snprintf(user_dir, sizeof(user_dir), "%s\\saves\\%s", exe_dir, g_st.xbox_authentic ? "xbox" : "faberh2");
+	snprintf(logs_dir, sizeof(logs_dir), "%s\\logs", exe_dir);
+	ensure_dir_tree(user_dir);
+	ensure_dir_tree(logs_dir);
+
+	off = (size_t)snprintf(cmd, sizeof(cmd),
+		"\"%s\" --game-dir \"%s\" --user-dir \"%s\" --retail-net",
+		g_st.engine_exe_path, g_st.resolved_game_dir, user_dir);
+	if (g_st.xbox_authentic)
+		off += (size_t)snprintf(cmd + off, sizeof(cmd) - off, " --fps 30 --no-interp");
+	else
+		off += (size_t)snprintf(cmd + off, sizeof(cmd) - off, " --fps 60 --interp");
+	if (g_st.gamertag[0] && off + 64 < sizeof(cmd))
+		off += (size_t)snprintf(cmd + off, sizeof(cmd) - off, " --player-name \"%s\"", g_st.gamertag);
+	if (!g_st.xbox_authentic && g_st.mcc_dir[0] && g_st.mcc_maps > 0 && off + 720 < sizeof(cmd))
+		off += (size_t)snprintf(cmd + off, sizeof(cmd) - off, " --mcc-dir \"%s\"", g_st.mcc_dir);
+	(void)off;
+
+	memset(&si, 0, sizeof(si));
+	memset(&pi, 0, sizeof(pi));
+	si.cb = sizeof(si);
+	if (!CreateProcessA(g_st.engine_exe_path, cmd, NULL, NULL, FALSE, 0, NULL, exe_dir, &si, &pi))
+		return 1;
+	WaitForSingleObject(pi.hProcess, INFINITE);
+	GetExitCodeProcess(pi.hProcess, &exit_code);
+	CloseHandle(pi.hThread);
+	CloseHandle(pi.hProcess);
+	return (int)exit_code;
+}
+
 int main(int argc, char **argv)
 {
 	DWORD parent_pid = 0;
-	int check_gate = 0, smoke_test = 0, i;
+	int check_gate = 0, smoke_test = 0, no_exec = 0, i;
 	int gate_ok;
-	char xbox_maps_dir[700];
+	char exe_dir[640], xbox_maps_dir[700], xmode_env[16];
+	HMODULE h_lite = NULL;
 	WNDCLASSA wc;
 	MSG msg;
 
@@ -488,7 +625,17 @@ int main(int argc, char **argv)
 	{
 		if (strcmp(argv[i], "--check-gate") == 0) check_gate = 1;
 		else if (strcmp(argv[i], "--smoke-test") == 0) smoke_test = 1;
+		else if (strcmp(argv[i], "--no-exec") == 0) no_exec = 1;
+		else if (strcmp(argv[i], "--xbox-authentic") == 0) g_st.xbox_authentic = 1;
+		else if (strcmp(argv[i], "--mode") == 0 && i + 1 < argc)
+		{
+			i++;
+			if (_stricmp(argv[i], "xbox") == 0) g_st.xbox_authentic = 1;
+			else if (_stricmp(argv[i], "faberh2") == 0) g_st.xbox_authentic = 0;
+		}
 	}
+	if (env_get("HALO_XBOX_MODE", xmode_env, sizeof(xmode_env)) && strcmp(xmode_env, "1") == 0)
+		g_st.xbox_authentic = 1;
 
 	gate_ok = check_suite_launch_gate(&parent_pid);
 	if (!gate_ok)
@@ -507,31 +654,56 @@ int main(int argc, char **argv)
 		return 0;
 	}
 
-	memset(&g_st, 0, sizeof(g_st));
+	{
+		int save_xb = g_st.xbox_authentic;
+		memset(&g_st, 0, sizeof(g_st));
+		g_st.xbox_authentic = save_xb;
+	}
 	env_get("HALO_FABER_CONTENT_SOURCE", g_st.content_source, sizeof(g_st.content_source));
 	env_get("HALO_FABER_DATA_DIR", g_st.data_dir, sizeof(g_st.data_dir));
 	env_get("HALO_FABER_XBOX_DIR", g_st.xbox_dir, sizeof(g_st.xbox_dir));
 	env_get("HALO_FABER_MCC_DIR", g_st.mcc_dir, sizeof(g_st.mcc_dir));
 	env_get("HALO_FABER_RELAY_ADDR", g_st.relay_addr, sizeof(g_st.relay_addr));
 	env_get("HALO_FABER_API_URL", g_st.api_url, sizeof(g_st.api_url));
+	env_get("HALO_FABER_GAMERTAG", g_st.gamertag, sizeof(g_st.gamertag));
 	snprintf(g_st.cgnat_status, sizeof(g_st.cgnat_status),
 		"Ready (relay=%s). Click TEST CGNAT / RELAY to probe.", g_st.relay_addr[0] ? g_st.relay_addr : "127.0.0.1:47800");
 
-	snprintf(xbox_maps_dir, sizeof(xbox_maps_dir), "%s\\maps", g_st.xbox_dir);
+	get_exe_dir(exe_dir, sizeof(exe_dir));
+	resolve_faberh2_paths(exe_dir);
+	if (g_st.resolved_game_dir[0])
+		snprintf(xbox_maps_dir, sizeof(xbox_maps_dir), "%s\\maps", g_st.resolved_game_dir);
+	else
+		snprintf(xbox_maps_dir, sizeof(xbox_maps_dir), "%s\\maps", g_st.xbox_dir);
 	g_st.xbox_maps = count_maps_in(xbox_maps_dir);
 	g_st.mcc_maps = count_maps_in(g_st.mcc_dir);
 	load_banner_wic();
 
 	if (smoke_test)
 	{
-		printf("{\"ok\":true,\"app\":\"%s\",\"slug\":\"%s\",\"game_id\":%d,\"parent_pid\":%lu,\"banner_loaded\":%s,\"banner_w\":%d,\"banner_h\":%d,\"source\":\"%s\",\"xbox_maps\":%d,\"mcc_maps\":%d}\n",
-			APP_DIR_NAME, APP_SLUG, APP_GAME_ID, (unsigned long)parent_pid,
+		printf("{\"ok\":true,\"app\":\"%s\",\"slug\":\"%s\",\"version\":\"%s\",\"engine\":\"FaberH2-Vulkan\",\"mode\":\"%s\",\"game_id\":%d,\"parent_pid\":%lu,\"banner_loaded\":%s,\"banner_w\":%d,\"banner_h\":%d,\"source\":\"%s\",\"faberh2_engine_ready\":%s,\"xbox_xbe_ready\":%s,\"xbox_maps\":%d,\"mcc_maps\":%d}\n",
+			APP_DIR_NAME, APP_SLUG, APP_VERSION,
+			g_st.xbox_authentic ? "xbox" : "faberh2",
+			APP_GAME_ID, (unsigned long)parent_pid,
 			g_st.banner_bmp ? "true" : "false", g_st.banner_w, g_st.banner_h,
 			g_st.content_source[0] ? g_st.content_source : "none",
+			g_st.engine_ready ? "true" : "false",
+			g_st.xbox_xbe_ready ? "true" : "false",
 			g_st.xbox_maps, g_st.mcc_maps);
 		if (g_st.banner_bmp) DeleteObject(g_st.banner_bmp);
 		if (g_st.com_ok) CoUninitialize();
 		return 0;
+	}
+
+	if (!no_exec && g_st.engine_ready && g_st.xbox_xbe_ready)
+	{
+		int rc;
+		h_lite = try_load_faberlite32_dll(exe_dir);
+		rc = launch_real_faberh2(exe_dir);
+		if (h_lite) FreeLibrary(h_lite);
+		if (g_st.banner_bmp) DeleteObject(g_st.banner_bmp);
+		if (g_st.com_ok) CoUninitialize();
+		return rc;
 	}
 
 	memset(&wc, 0, sizeof(wc));

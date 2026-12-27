@@ -1,0 +1,10 @@
+#ifndef __PORT_VERSION_H__
+#define __PORT_VERSION_H__
+#pragma once
+
+#define OPENH2_VERSION_MAJOR 0
+#define OPENH2_VERSION_MINOR 37
+#define OPENH2_VERSION_PATCH 4
+#define OPENH2_VERSION_STRING "0.37.4"
+
+#endif // __PORT_VERSION_H__

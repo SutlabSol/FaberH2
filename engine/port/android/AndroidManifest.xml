@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+	package="org.openh2.nativeport"
+	android:versionCode="1400"
+	android:versionName="0.14.0">
+
+	<uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
+	<uses-feature android:name="android.hardware.vulkan.level" android:version="0" android:required="true" />
+	<uses-permission android:name="android.permission.INTERNET" />
+	<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+	<application
+		android:label="OpenH2"
+		android:hasCode="false"
+		android:allowBackup="false">
+		<activity
+			android:name="android.app.NativeActivity"
+			android:configChanges="orientation|screenSize|keyboardHidden"
+			android:screenOrientation="sensorLandscape"
+			android:exported="true">
+			<meta-data
+				android:name="android.app.lib_name"
+				android:value="openh2_android" />
+			<intent-filter>
+				<action android:name="android.intent.action.MAIN" />
+				<category android:name="android.intent.category.LAUNCHER" />
+			</intent-filter>
+		</activity>
+	</application>
+</manifest>
