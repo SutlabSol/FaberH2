@@ -9,6 +9,9 @@
 #include "game/game_engine_scoring.h"
 #include "game/game_options.h"
 #include "game/game_results.h"
+#ifdef OPENH2_NATIVE
+#include "port/port_runtime.h" /* port: halo07 achievement telemetry */
+#endif
 #include "game/multiplayer_game_hopper.h"
 #include "game/players.h"
 #include "interface/screens/screen_postgame_statistics.h"
@@ -660,6 +663,19 @@ void game_results_finalize(void)
 
 			network_webstats_submit_game_results(&game_results_globals.results);
 		}
+#ifdef OPENH2_NATIVE
+		for (long tel_pidx = 0; tel_pidx < k_maximum_players; tel_pidx++)
+		{
+			s_game_results_player_data const *pd = &game_results->players[tel_pidx];
+			if (!pd->exists || pd->machine_index != local_machine_index) continue;
+			s_game_results_player_statistics const *ps = &game_results->statistics.player[tel_pidx];
+			bool won = (pd->standing == 0);
+			int kills = ps->statistics[_game_results_statistic_kills].value;
+			int deaths = ps->statistics[_game_results_statistic_deaths].value;
+			int assists = ps->statistics[_game_results_statistic_assists].value;
+			oh2_achievement_event_multiplayer_match_complete(won, kills, deaths, assists);
+		}
+#endif
 	}
 
 	user_interface_store_multiplayer_game_statistics_for_postgame_display();
@@ -1506,6 +1522,13 @@ void game_results_medal_increment(long player_absolute_index, e_game_results_med
 		long minimum = g_game_results_medal_statistic_definitions[medal].minimum_value;
 		long maximum = g_game_results_medal_statistic_definitions[medal].maximum_value;
 		integer_statistic->value = PIN(integer_statistic->value + amount, minimum, maximum);
+#ifdef OPENH2_NATIVE
+		if (amount > 0 && game_results_globals.results.players[player_absolute_index].machine_index == game_results_globals.results.get_local_machine_index())
+		{
+			if (medal == _game_results_medal_multiple_kill_4) oh2_achievement_event_medal_received("killtacular");
+			else if (medal == _game_results_medal_10_kills_in_a_row) oh2_achievement_event_medal_received("running_riot");
+		}
+#endif
 	}
 }
 

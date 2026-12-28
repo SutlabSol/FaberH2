@@ -207,6 +207,8 @@ struct s_simulation_world_configuration
 {
 	long maximum_catchup_views;
 	long join_timeout;
+	long establishing_view_timeout; /* port: TU1.5 blocking-client join timeout */
+	real join_progress_fraction_threshold; /* port: TU1.5 blocking-client pause fraction */
 	long maximum_catchup_attempts;
 	long catchup_failure_timeout;
 	long client_join_failure_count;

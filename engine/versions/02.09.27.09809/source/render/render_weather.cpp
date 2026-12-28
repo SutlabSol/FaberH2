@@ -1445,12 +1445,44 @@ bool c_animated_background_plate::update(real elapsed_time, c_weather_system *we
 			wind_velocity.k -= weather_system->get_wind_model()->get_gravity_constant();
 		}
 
-		real speed_u = m_move_speeds[i].i + wind_velocity.i * 0.05f;
-		real speed_v = m_move_speeds[i].k + wind_velocity.k * 0.05f;
+		/* port: m_texture_scales is tiles/world-unit and m_move_speeds/wind are world-units/s; scale velocity into UV space so snow scrolls at retail speed */
+		real uv_scale = fabsf(m_texture_scales[i]);
+		if (uv_scale < 0.0005f) uv_scale = 0.05f;
+		real speed_u = (m_move_speeds[i].i + wind_velocity.i * 0.05f) * uv_scale;
+		real speed_v = (m_move_speeds[i].k + wind_velocity.k * 0.05f) * uv_scale;
 		m_window_states[window_index].texture_offsets[i].i += speed_u * elapsed_time;
 		m_window_states[window_index].texture_offsets[i].j += speed_v * elapsed_time;
-		m_window_states[window_index].texture_offsets[i].i -= (long)m_window_states[window_index].texture_offsets[i].i;
-		m_window_states[window_index].texture_offsets[i].j -= (long)m_window_states[window_index].texture_offsets[i].j;
+
+		/* port: clamped Xbox camera-relative parallax using plate_centers[i] without mutating m_move_speeds */
+		real_point3d cur_center = {
+			global_window_parameters.camera.position.x + global_window_parameters.camera.forward.i * plate_depth,
+			global_window_parameters.camera.position.y + global_window_parameters.camera.forward.j * plate_depth,
+			global_window_parameters.camera.position.z + global_window_parameters.camera.forward.k * plate_depth
+		};
+		real_point3d prev_center = m_window_states[window_index].plate_centers[i];
+		real prev_mag_sq = prev_center.x * prev_center.x + prev_center.y * prev_center.y + prev_center.z * prev_center.z;
+		if (prev_mag_sq > 1e-4f)
+		{
+			real_vector3d delta_world = {
+				cur_center.x - prev_center.x,
+				cur_center.y - prev_center.y,
+				cur_center.z - prev_center.z
+			};
+			real dist_sq = delta_world.i * delta_world.i + delta_world.j * delta_world.j + delta_world.k * delta_world.k;
+			if (dist_sq < 100.0f)
+			{
+				real_vector3d delta_view = {};
+				matrix4x3_transform_vector(&global_window_parameters.projection.world_to_view, &delta_world, &delta_view);
+				real shift_u = PIN(delta_view.i * m_texture_scales[i], -0.25f, 0.25f);
+				real shift_v = PIN(-delta_view.j * m_texture_scales[i], -0.25f, 0.25f);
+				m_window_states[window_index].texture_offsets[i].i += shift_u;
+				m_window_states[window_index].texture_offsets[i].j += shift_v;
+			}
+		}
+		m_window_states[window_index].plate_centers[i] = cur_center;
+
+		m_window_states[window_index].texture_offsets[i].i = fmodf(m_window_states[window_index].texture_offsets[i].i, 1.0f);
+		m_window_states[window_index].texture_offsets[i].j = fmodf(m_window_states[window_index].texture_offsets[i].j, 1.0f);
 
 		if (auto_scale_planes)
 			m_window_states[window_index].texture_scales[i] = plate_depth * tangent_half_fov * m_texture_scales[i];

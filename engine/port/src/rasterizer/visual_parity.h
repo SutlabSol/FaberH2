@@ -104,4 +104,22 @@ void oh2_map_mouse_to_ui_coords(
 	float ui_w, float ui_h,
 	float *out_ui_x, float *out_ui_y);
 
+/* DX6 EMBM water & signed bump helpers (matching render_water.cpp:582-585, 741-748). */
+void oh2_water_compute_bump_matrix(
+	float cam_fwd_x,
+	float cam_fwd_y,
+	float rotate_offset,
+	float out_m2x2[4]);
+
+void oh2_water_compute_sun_dir(
+	float heading,
+	float pitch,
+	float out_dir[3]);
+
+void oh2_embm_unpack_signed_rg8(
+	uint8_t r8,
+	uint8_t g8,
+	float *out_du,
+	float *out_dv);
+
 #endif // __OPENH2_VISUAL_PARITY_H__

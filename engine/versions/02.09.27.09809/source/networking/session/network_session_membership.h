@@ -44,6 +44,28 @@ struct s_network_session_peer_connectivity
 	long latency_maximum_msec;
 };
 
+/* port: TU1.5 upstream bandwidth packing with host_banned flag in bit 31 (zero wire-struct size change) */
+inline long network_session_peer_pack_upstream_bandwidth(long bps, bool host_banned)
+{
+	unsigned long clamped = (bps < 0) ? 0UL : (unsigned long)bps;
+	clamped &= 0x7FFFFFFFUL;
+	if (host_banned)
+	{
+		clamped |= 0x80000000UL;
+	}
+	return (long)clamped;
+}
+
+inline long network_session_peer_unpack_upstream_bandwidth(long packed)
+{
+	return (long)((unsigned long)packed & 0x7FFFFFFFUL);
+}
+
+inline bool network_session_peer_get_host_banned(long packed)
+{
+	return (((unsigned long)packed) & 0x80000000UL) != 0;
+}
+
 struct s_network_session_peer_properties
 {
 	wchar_t peer_name[k_network_session_peer_name_length];
@@ -56,6 +78,16 @@ struct s_network_session_peer_properties
 	s_network_session_peer_connectivity connectivity;
 	e_hopper_status peer_hopper_status[k_network_game_hopper_count];
 	e_arbitration_status peer_arbitration_status;
+
+	long get_estimated_upstream_bandwidth_bps() const
+	{
+		return network_session_peer_unpack_upstream_bandwidth(estimated_upstream_bandwidth_bps);
+	}
+
+	bool get_host_banned() const
+	{
+		return network_session_peer_get_host_banned(estimated_upstream_bandwidth_bps);
+	}
 };
 
 struct s_network_session_peer

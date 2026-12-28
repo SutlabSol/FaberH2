@@ -309,15 +309,49 @@ static bool cache_files_copy_fonts(void)
 	copy_fonts = file_compare_last_modification_dates(&last_modification_date, &font_modification_date) != 0;
 	copy_fonts = copy_fonts || last_font_language != get_font_table_language();
 #ifdef OPENH2_NATIVE
-	/* port: the local z:\ font cache can be removed independently of preferences.dat. */
+	/* port: the local z:\ font cache can be removed or hold a different content source's
+	 * fonts (e.g. MCC 2x HD fonts vs Xbox fonts) independently of preferences.dat. */
 	if (!copy_fonts)
 	{
 		s_file_reference cached_font_table;
+		char dvd_table[k_maximum_font_table_size];
+		char cached_table[k_maximum_font_table_size];
+
 		file_reference_copy(&cached_font_table, &hard_drive_font_directory);
 		file_reference_set_name(&cached_font_table, font_table_name);
-		if (!file_exists(&cached_font_table))
+		if (!file_exists(&cached_font_table)
+			|| !read_font_table(&dvd_font_table_reference, sizeof(dvd_table), dvd_table)
+			|| !read_font_table(&cached_font_table, sizeof(cached_table), cached_table)
+			|| strcmp(dvd_table, cached_table) != 0)
 		{
 			copy_fonts = true;
+		}
+		else
+		{
+			s_file_reference dvd_check_files[k_public_font_id_count];
+			s_file_reference hd_check_files[k_public_font_id_count];
+			long dvd_check_count = get_font_file_references(dvd_table, &dvd_font_directory, dvd_check_files, NUMBEROF(dvd_check_files));
+			long hd_check_count = get_font_file_references(dvd_table, &hard_drive_font_directory, hd_check_files, NUMBEROF(hd_check_files));
+
+			if (dvd_check_count != hd_check_count)
+			{
+				copy_fonts = true;
+			}
+			else
+			{
+				for (long index = 0; index < dvd_check_count; index++)
+				{
+					unsigned long src_size = 0;
+					unsigned long dst_size = 0;
+					if (!file_get_size(&dvd_check_files[index], &src_size)
+						|| !file_get_size(&hd_check_files[index], &dst_size)
+						|| src_size != dst_size)
+					{
+						copy_fonts = true;
+						break;
+					}
+				}
+			}
 		}
 	}
 #endif
@@ -444,6 +478,10 @@ static bool cache_files_copy_fonts(void)
 
 		global_preferences_set_last_font_language(get_font_table_language());
 		global_preferences_set_last_fonts_modification_date(&font_modification_date);
+#ifdef OPENH2_NATIVE
+		/* port: persist updated font mtime/language immediately so switching between Xbox and MCC content cannot leave preferences.dat out of sync with z:\fonts\. */
+		global_preferences_flush();
+#endif
 	}
 
 cleanup:

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate CMake source lists from Halo 2 Sep 27 objects.json, excluding units replaced by port/src/."""
+"""Generate CMake source lists from Halo 2 TU 1.5 objects.json, excluding units replaced by port/src/."""
 
 import json
 import re
@@ -8,53 +8,61 @@ from pathlib import Path
 
 EXCLUDED_UNITS = {
     # Replaced by port/src/shell/shell_native.cpp
-    "versions/02.09.27.09809/source/shell/shell_xbox.cpp",
-    "versions/02.09.27.09809/source/shell/xbox/shell_xbox.cpp",
+    "shell/shell_xbox.cpp",
+    "shell/xbox/shell_xbox.cpp",
     # Replaced by port/src/platform/physical_memory_native.cpp
-    "versions/02.09.27.09809/source/cache/physical_memory_map.cpp",
+    "cache/physical_memory_map.cpp",
     # Replaced by port/src/platform/cache_files_native.cpp
-    "versions/02.09.27.09809/source/cache/cache_files_windows.cpp",
+    "cache/cache_files_windows.cpp",
     # Replaced by port/src/platform/files_native.cpp
-    "versions/02.09.27.09809/source/tag_files/files_windows.cpp",
+    "tag_files/files_windows.cpp",
     # Replaced by port/src/platform/saved_games_native.cpp
-    "versions/02.09.27.09809/source/saved_games/game_state_xbox.cpp",
-    "versions/02.09.27.09809/source/saved_games/saved_game_files_async_windows.cpp",
+    "saved_games/game_state_xbox.cpp",
+    "saved_games/saved_game_files_async_windows.cpp",
     # Replaced by port/src/memory/rockall_native.cpp
-    "versions/02.09.27.09809/source/memory/rockall_heap.cpp",
+    "memory/rockall_heap.cpp",
     # Replaced by port/src/input/input_native.cpp
-    "versions/02.09.27.09809/source/input/input_xbox.cpp",
+    "input/input_xbox.cpp",
     # Replaced by port/src/sound/sound_native.cpp
-    "versions/02.09.27.09809/source/sound/platform_sound_effect_postprocess_xbox.cpp",
-    "versions/02.09.27.09809/source/sound/platform_sound_effects_xbox.cpp",
-    "versions/02.09.27.09809/source/sound/sound_dsound_xbox.cpp",
-    "versions/02.09.27.09809/source/sound/sound_dsound_xbox_default_mixbin_config.cpp",
-    "versions/02.09.27.09809/source/sound/sound_dsound_xbox_packet_controller_default.cpp",
-    "versions/02.09.27.09809/source/sound/sound_dsound_xbox_packet_controller_wma.cpp",
-    "versions/02.09.27.09809/source/sound/sound_dsound_xbox_source.cpp",
-    "versions/02.09.27.09809/source/sound/sound_xbox_shell.cpp",
+    "sound/platform_sound_effect_postprocess_xbox.cpp",
+    "sound/platform_sound_effects_xbox.cpp",
+    "sound/sound_dsound_xbox.cpp",
+    "sound/sound_dsound_xbox_default_mixbin_config.cpp",
+    "sound/sound_dsound_xbox_packet_controller_default.cpp",
+    "sound/sound_dsound_xbox_packet_controller_wma.cpp",
+    "sound/sound_dsound_xbox_source.cpp",
+    "sound/sound_xbox_shell.cpp",
     # Replaced by port/src/platform/xbdm_native.cpp
-    "versions/02.09.27.09809/source/cseries/profile_fastcap.cpp",
-    "versions/02.09.27.09809/source/cseries/xbox_minidump.cpp",
-    "versions/02.09.27.09809/source/cseries/stack_walk_windows.cpp",
-    "versions/02.09.27.09809/source/networking/tools/xbox_connection_manager.cpp",
+    "cseries/profile_fastcap.cpp",
+    "cseries/xbox_minidump.cpp",
+    "cseries/stack_walk_windows.cpp",
+    "networking/tools/xbox_connection_manager.cpp",
     # Replaced by port/src/physics/havok_stub.cpp + physics_native.cpp
     # (breakable_surfaces.cpp and impacts.cpp are compiled natively in v0.21.0!)
-    "versions/02.09.27.09809/source/physics/character_physics.cpp",
-    "versions/02.09.27.09809/source/physics/collision_bsp_physics_definitions.cpp",
-    "versions/02.09.27.09809/source/physics/collision_instanced_geometry.cpp",
-    "versions/02.09.27.09809/source/physics/havok.cpp",
-    "versions/02.09.27.09809/source/physics/havok_component.cpp",
-    "versions/02.09.27.09809/source/physics/havok_debug.cpp",
-    "versions/02.09.27.09809/source/physics/havok_entity_iterator.cpp",
-    "versions/02.09.27.09809/source/physics/havok_halo_external.cpp",
-    "versions/02.09.27.09809/source/physics/havok_listeners.cpp",
-    "versions/02.09.27.09809/source/physics/havok_memory_cleanup.cpp",
-    "versions/02.09.27.09809/source/physics/havok_profile.cpp",
-    "versions/02.09.27.09809/source/physics/havok_runtime_pool.cpp",
-    "versions/02.09.27.09809/source/physics/havok_shapes.cpp",
-    "versions/02.09.27.09809/source/physics/havok_utilities.cpp",
-    "versions/02.09.27.09809/source/physics/physics_model_definitions.cpp",
-    "versions/02.09.27.09809/source/physics/physics_models.cpp",
+    "physics/character_physics.cpp",
+    "physics/collision_bsp_physics_definitions.cpp",
+    "physics/collision_instanced_geometry.cpp",
+    "physics/havok.cpp",
+    "physics/havok_component.cpp",
+    "physics/havok_debug.cpp",
+    "physics/havok_dump.cpp",
+    "physics/havok_entity_iterator.cpp",
+    "physics/havok_halo_external.cpp",
+    "physics/havok_listeners.cpp",
+    "physics/havok_memory_cleanup.cpp",
+    "physics/havok_profile.cpp",
+    "physics/havok_runtime_pool.cpp",
+    "physics/havok_shapes.cpp",
+    "physics/havok_utilities.cpp",
+    "physics/physics_model_definitions.cpp",
+    "physics/physics_models.cpp",
+    # Replaced by port/src/platform/libtiff_compat.cpp (retires 1992 libtiff)
+    "bitmaps/tiff_file.cpp",
+    # TU 1.5 debug-only additions not needed in native runtime
+    "cseries/debug_memory.cpp",
+    "ai/ai_debug.cpp",
+    "input/haloautotest.cpp",
+    "test/test_xcr.cpp",
 }
 
 
@@ -71,7 +79,8 @@ def main():
         var_name = "OPENH2_EXECUTABLE_SHARED_SOURCES" if lib == "executable" else f"OPENH2_{lib.upper()}_SOURCES"
         lines.append(f"set({var_name}")
         for src in entry["objects"]:
-            if src in EXCLUDED_UNITS:
+            rel_after_source = src.split("/source/", 1)[1] if "/source/" in src else src
+            if rel_after_source in EXCLUDED_UNITS or src in EXCLUDED_UNITS:
                 continue
             if "/rasterizer/xbox/" in src:
                 continue

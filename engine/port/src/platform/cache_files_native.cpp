@@ -4,6 +4,7 @@
 #include "port/mcc_content.h"
 #include "port/port_runtime.h"
 #include "port/xiso_reader.h"
+#include "../content/custom_map_manager.h" /* port: halo07 custom map discovery fallback */
 #include "async_io_native.h"
 #include "utility_drive.h"
 #include "tag_files/files.h"
@@ -95,8 +96,25 @@ static bool open_slot(s_native_map_slot *slot, char const *xbox_path, s_cache_fi
 
 	char host[512] = "";
 	bool is_game = false;
-	port_translate_path(xbox_path, host, sizeof(host), &is_game);
+	if (!port_translate_path(xbox_path, host, sizeof(host), &is_game) || !host[0])
+	{
+		port_log("cache_file_open: rejected unsafe path '%s'", xbox_path);
+		return false;
+	}
 	HANDLE h = CreateFileA(host, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_RANDOM_ACCESS, NULL);
+	if (h == INVALID_HANDLE_VALUE)
+	{
+		/* port: halo07 custom map manager fallback lookup by scenario name */
+		oh2_custom_map_entry cm;
+		if (oh2_custom_map_manager_find_by_name(xbox_path, &cm) && cm.full_path[0])
+		{
+			h = CreateFileA(cm.full_path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_RANDOM_ACCESS, NULL);
+			if (h != INVALID_HANDLE_VALUE)
+			{
+				port_log("cache_file_open: resolved custom map '%s' -> '%s' (v%d)", xbox_path, cm.full_path, (int)cm.engine_version);
+			}
+		}
+	}
 	if (h == INVALID_HANDLE_VALUE)
 	{
 		port_log("cache_file_open: failed to open '%s' (host='%s')", xbox_path, host);
@@ -124,7 +142,7 @@ static bool read_slot(s_native_map_slot *slot, long offset, long size, void *buf
 {
 	if (out_bytes) *out_bytes = 0;
 	if (size == 0) return true;
-	if (!slot || !slot->open || !buffer || size < 0 || offset < 0) return false;
+	if (!slot || !slot->open || !buffer || size < 0 || offset < 0 || offset > LONG_MAX - size) return false;
 
 	if (slot->is_xiso)
 	{
@@ -396,6 +414,12 @@ static oh2_async_result async_cache_read_cb(void *raw_ctx)
 
 long cache_file_read_ex(long, long offset, long size, void *buffer, long volatile *bytes_read, bool volatile *completion_flag_reference, e_async_category category, e_async_priority priority)
 {
+	if (size < 0 || (size > 0 && !buffer))
+	{
+		if (bytes_read) *bytes_read = 0;
+		if (completion_flag_reference) *completion_flag_reference = true;
+		return 0;
+	}
 	long total_got = 0;
 	long last_task_id = 1;
 	bool const loading_active = vk_renderer_is_loading_active();
@@ -514,5 +538,7 @@ long cache_file_get_maximum_size(e_scenario_type scenario_type)
 
 long cache_file_round_up_read_size(long size)
 {
+	if (size <= 0) return 0;
+	if (size > LONG_MAX - 511) return -1;
 	return (size + 511) & ~511;
 }

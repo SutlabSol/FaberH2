@@ -79,6 +79,13 @@ vec3 unpackRgb24(uint c)
 		float(c & 0xFFu) / 255.0);
 }
 
+vec3 evalIllum3Channel(vec3 maskRgb)
+{
+	return maskRgb.r * pc.uEmissiveColor.rgb
+		+ maskRgb.g * unpackRgb24(pc.uChangeColor0)
+		+ maskRgb.b * unpackRgb24(pc.uChangeColor1);
+}
+
 float sampleShieldNoise3D(vec3 p, float depth, float cols, float rows, float sliceSize)
 {
 	vec3 pw = fract(p);
@@ -138,6 +145,52 @@ void main()
 		if (base.a <= 0.004) discard;
 	}
 
+	// DX6 EMBM distortion particles (distortion_ring / distortion_ripple: VK_WEXTRA_PARTICLE_DISTORTION = 1u << 11)
+	if ((pc.uExtraFlags & 2048u) != 0u)
+	{
+		vec2 dudv = (base.rg * 255.0 - 128.0) / 127.0;
+		float strength = clamp(vColor.a * pc.uTint.a, 0.0, 1.0);
+		float mag = length(dudv) * strength;
+		if (mag < 0.008) discard;
+
+		vec2 screenUv = clamp(gl_FragCoord.xy * ubo.uLightCounts.zw, vec2(0.001), vec2(0.999));
+		vec3 camR = vec3(ubo.uViewProj[0][0], ubo.uViewProj[1][0], ubo.uViewProj[2][0]);
+		vec3 camU = vec3(ubo.uViewProj[0][1], ubo.uViewProj[1][1], ubo.uViewProj[2][1]);
+		camR = (length(camR) > 0.0001) ? normalize(camR) : vec3(1.0, 0.0, 0.0);
+		camU = (length(camU) > 0.0001) ? normalize(camU) : vec3(0.0, 1.0, 0.0);
+		vec3 worldOff = vTangent * dudv.x + vBinormal * dudv.y;
+		vec2 screenOff = vec2(dot(worldOff, camR), -dot(worldOff, camU)) * (0.045 * strength);
+		vec3 refr = vec3(
+			texture(uSceneRefractTex, clamp(screenUv + screenOff * 1.06, vec2(0.002), vec2(0.998))).r,
+			texture(uSceneRefractTex, clamp(screenUv + screenOff, vec2(0.002), vec2(0.998))).g,
+			texture(uSceneRefractTex, clamp(screenUv + screenOff * 0.94, vec2(0.002), vec2(0.998))).b
+		);
+		refr += vec3(0.05, 0.05, 0.06) * clamp(mag, 0.0, 1.0) * vColor.rgb;
+		outColor = vec4(refr, clamp(mag * 1.40, 0.0, 0.92));
+		return;
+	}
+
+	// Volumetric sun rays (one_add_illum_detail: VK_WEXTRA_SUN_VOLUME = 1u << 12)
+	if ((pc.uExtraFlags & 4096u) != 0u)
+	{
+		vec4 maskS = ((pc.uFlags & 1u) != 0u) ? base : vec4(1.0);
+		vec2 beamUv = vUv0 * pc.uDetailScales.xy + vec2(ubo.uSunDir_Pad.w * 0.014, -ubo.uSunDir_Pad.w * 0.008);
+		vec4 beamS = ((pc.uFlags & 128u) != 0u) ? texture(uDetail0Tex, beamUv) : vec4(1.0);
+		bool maskLuma = (pc.uFlags & 32768u) != 0u;
+		bool beamLuma = (pc.uFlags & 134217728u) != 0u;
+		float maskVal = maskLuma ? (maskS.r * maskS.a) : (dot(maskS.rgb, vec3(0.3333)) * maskS.a);
+		float beamVal = beamLuma ? (beamS.r * beamS.a) : (dot(beamS.rgb, vec3(0.3333)) * beamS.a);
+		vec3 rayCol = (maskLuma || beamLuma)
+			? vec3(maskVal * beamVal)
+			: (maskS.rgb * beamS.rgb * (maskS.a * beamS.a));
+		vec3 N = (length(vNormal) > 0.001) ? normalize(vNormal) : vec3(0.0, 0.0, 1.0);
+		vec3 V = normalize(ubo.uCameraPos_FogStart.xyz - vWorldPos);
+		float edgeFade = smoothstep(0.03, 0.35, clamp(abs(dot(N, V)), 0.0, 1.0));
+		vec3 finalSun = rayCol * pc.uTint.rgb * pc.uTint.a * vColor.rgb * edgeFade;
+		outColor = vec4(finalSun, 1.0);
+		return;
+	}
+
 	// Alpha test ONLY on real alpha-test shaders (supports separate 3rd alphatest map in uIllumTex or P8_BUMP alphatest map)
 	if ((pc.uFlags & 8u) != 0u)
 	{
@@ -162,8 +215,23 @@ void main()
 	// Per-material additive bloom-alpha pass (VK_WEXTRA_BLOOM_ALPHA = 1u << 6)
 	if ((pc.uExtraFlags & 64u) != 0u)
 	{
-		vec3 bTex = ((pc.uFlags & 1u) != 0u) ? base.rgb : vec3(1.0);
-		float bVal = dot(bTex * pc.uEmissiveColor.rgb, vec3(0.299, 0.587, 0.114)) * pc.uTint.a;
+		float bVal = 0.0;
+		if ((pc.uExtraFlags & 512u) != 0u)
+		{
+			vec3 ill3 = ((pc.uFlags & 1u) != 0u) ? evalIllum3Channel(base.rgb) : pc.uEmissiveColor.rgb;
+			bVal = dot(ill3, vec3(0.299, 0.587, 0.114)) * pc.uTint.a;
+		}
+		else if ((pc.uExtraFlags & 1024u) != 0u)
+		{
+			vec4 pMask = ((pc.uFlags & 512u) != 0u) ? texture(uIllumTex, vUv0) : vec4(1.0, 1.0, 1.0, 0.0);
+			vec3 pCol = mix(pc.uEmissiveColor.rgb, pc.uTint.rgb, 0.65) * max(pMask.r, 1.0 - pMask.a);
+			bVal = dot(pCol, vec3(0.299, 0.587, 0.114)) * pc.uTint.a * 1.15;
+		}
+		else
+		{
+			vec3 bTex = ((pc.uFlags & 1u) != 0u) ? (((pc.uExtraFlags & 256u) != 0u) ? vec3(base.g) : base.rgb) : vec3(1.0);
+			bVal = dot(bTex * pc.uEmissiveColor.rgb, vec3(0.299, 0.587, 0.114)) * pc.uTint.a;
+		}
 		outColor = vec4(0.0, 0.0, 0.0, clamp(bVal, 0.0, 1.0));
 		return;
 	}
@@ -217,6 +285,27 @@ void main()
 		return;
 	}
 
+	// Energy Sword / plasma_mask_offset NV2A Stages 0-6 (VK_WEXTRA_PLASMA_MASK_OFFSET = 1u << 10)
+	if ((pc.uExtraFlags & 1024u) != 0u)
+	{
+		float n0 = ((pc.uFlags & 1u) != 0u) ? base.r : 0.5;
+		float n1 = ((pc.uFlags & 128u) != 0u) ? texture(uDetail0Tex, vUv0 * pc.uDetailScales.xy + pc.uDetailScales.zw).r : 0.5;
+		float off = ((pc.uFlags & 256u) != 0u) ? texture(uDetail1Tex, vUv0).a : 0.0;
+		vec4 tMask = ((pc.uFlags & 512u) != 0u) ? texture(uIllumTex, vUv0) : vec4(1.0, 1.0, 1.0, 0.0);
+		float n1s = n1 * max(pc.uSpecColorStr.x, 0.25);
+		float mixAmt = clamp(pc.uSpecColorStr.y, 0.0, 1.0);
+		float d = abs(mix(n0, n1, mixAmt) - (n1s + off * 0.35));
+		float band = pow(clamp(1.0 - 2.2 * d, 0.0, 1.0), 2.0);
+		float core = pow(clamp(1.0 - 4.0 * d, 0.0, 1.0), 3.0);
+		float maskLum = max(tMask.r, max(tMask.g, tMask.b));
+		float edgeGlow = clamp(1.0 - tMask.a, 0.0, 1.0);
+		vec3 arcCol = pc.uTint.rgb * (0.42 + 0.95 * band) + mix(pc.uTint.rgb, vec3(1.0), 0.72) * (core * 0.90);
+		vec3 baseFill = pc.uEmissiveColor.rgb * 1.15 + pc.uTint.rgb * 0.28;
+		vec3 col = (arcCol * tMask.rgb + baseFill * edgeGlow * (0.55 + 0.45 * maskLum)) * pc.uTint.a;
+		outColor = vec4(col, 1.0);
+		return;
+	}
+
 	// NV2A 4-stage bumped cubemap additive pass (bumped_environment_additive: VK_WEXTRA_BUMPED_ENV_ADD = 1u << 2)
 	if ((pc.uExtraFlags & 4u) != 0u)
 	{
@@ -265,73 +354,136 @@ void main()
 		return;
 	}
 
-	// Water refraction + animated dual-normal ripples + Fresnel cubemap/sky reflection (VK_WEXTRA_WATER_REFRACT = 1u << 5)
+	// DX6 EMBM water refraction + dual-scrolling signed bumps + Fresnel LUT/cubemap/sky reflection
+	// (VK_WEXTRA_WATER_REFRACT = 1u << 5, VK_WEXTRA_WATER_OCEAN = 1u << 13)
 	if ((pc.uExtraFlags & 32u) != 0u)
 	{
+		bool isOcean = (pc.uExtraFlags & 8192u) != 0u;
 		vec2 screenUv = clamp(gl_FragCoord.xy * ubo.uLightCounts.zw, vec2(0.001), vec2(0.999));
 		float renderTime = ubo.uSunDir_Pad.w;
 		vec3 N = (length(vNormal) > 0.001) ? normalize(vNormal) : vec3(0.0, 0.0, 1.0);
 		vec3 T = (length(vTangent) > 0.001) ? normalize(vTangent) : vec3(1.0, 0.0, 0.0);
 		vec3 B = (length(vBinormal) > 0.001) ? normalize(vBinormal) : normalize(cross(N, T));
+
+		vec2 embmRot = (length(pc.uDetailScales.xy) > 0.001) ? pc.uDetailScales.xy : vec2(1.0, 0.0);
+		float reflBumpScale = (pc.uDetailScales.z > 0.001) ? pc.uDetailScales.z : 0.25;
+		float refrBumpScale = (pc.uDetailScales.w > 0.001) ? pc.uDetailScales.w : 0.08;
+		float fresnelScale = (pc.uEmissiveColor.a > 0.001) ? pc.uEmissiveColor.a : 0.25;
+		vec3 reflTint = (dot(pc.uEmissiveColor.rgb, vec3(1.0)) > 0.01) ? pc.uEmissiveColor.rgb : vec3(1.0);
+		vec3 refrTint = (dot(pc.uTint.rgb, vec3(1.0)) > 0.01) ? pc.uTint.rgb : vec3(0.18, 0.34, 0.44);
+		vec3 sunSpotCol = (dot(pc.uSpecColorStr.rgb, vec3(1.0)) > 0.01) ? pc.uSpecColorStr.rgb : vec3(1.0, 0.96, 0.88);
+		float sunSpecPow = (pc.uSpecColorStr.a > 1.0) ? pc.uSpecColorStr.a : 32.0;
+		uint wModeBits = pc.uEnvFresnelPacked & 0xFFu;
+		vec3 horizCol = ((wModeBits & 8u) != 0u) ? unpackRgb24(pc.uEnvTintPara) : ubo.uFogColor_FogDensity.rgb;
+
 		vec2 bumpScale = (abs(pc.uBumpIllumScales.x) > 0.001 || abs(pc.uBumpIllumScales.y) > 0.001)
 			? pc.uBumpIllumScales.xy : vec2(1.0, 1.0);
-		vec2 uvA = vUv0 * bumpScale + vec2(renderTime * 0.035, renderTime * 0.022);
-		vec2 uvB = vUv0 * bumpScale * 1.37 + vec2(-renderTime * 0.028, renderTime * 0.031);
-		vec3 tsN;
+		vec2 uvA = vUv0 * bumpScale + vec2(renderTime * 0.045, renderTime * 0.028);
+		vec2 uvB = vUv0 * bumpScale * 1.47 + vec2(-renderTime * 0.032, renderTime * 0.021);
+		vec2 dudv;
 		if ((pc.uFlags & 64u) != 0u)
 		{
-			vec3 nA = texture(uBumpTex, uvA).xyz * 2.0 - 1.0;
-			vec3 nB = texture(uBumpTex, uvB).xyz * 2.0 - 1.0;
-			tsN = normalize(vec3(nA.xy + nB.xy, max(nA.z + nB.z, 0.35)));
+			vec2 dA = (texture(uBumpTex, uvA).rg * 255.0 - 128.0) / 127.0;
+			vec2 dB = (texture(uBumpTex, uvB).rg * 255.0 - 128.0) / 127.0;
+			dudv = dA * 0.65 + dB * 0.45;
 		}
 		else
 		{
-			float wx = sin(uvA.x * 12.0 + uvA.y * 5.0) * 0.14 + sin(uvB.x * 17.0 - uvB.y * 9.0) * 0.10;
-			float wy = cos(uvA.y * 13.0 - uvA.x * 4.0) * 0.14 + cos(uvB.y * 15.0 + uvB.x * 8.0) * 0.10;
-			tsN = normalize(vec3(wx, wy, 1.0));
+			dudv = vec2(
+				sin(uvA.x * 12.0 + uvA.y * 5.0) * 0.14 + sin(uvB.x * 17.0 - uvB.y * 9.0) * 0.10,
+				cos(uvA.y * 13.0 - uvA.x * 4.0) * 0.14 + cos(uvB.y * 15.0 + uvB.x * 8.0) * 0.10
+			);
 		}
-		vec3 Nw = normalize(T * tsN.x + B * tsN.y + N * max(tsN.z, 0.1));
+		// Halo 2 camera-yaw rotated 2x2 EMBM matrix (render_water.cpp:582-600)
+		mat2 embmMat = mat2(embmRot.x, embmRot.y, -embmRot.y, embmRot.x);
+		vec2 embm = embmMat * dudv;
+
+		vec3 Nw = normalize(N + (T * dudv.x + B * dudv.y) * clamp(reflBumpScale * 2.2, 0.25, 1.35));
 		vec3 V = normalize(ubo.uCameraPos_FogStart.xyz - vWorldPos);
 		float ndv = clamp(abs(dot(Nw, V)), 0.0, 1.0);
-		vec3 camR = vec3(ubo.uViewProj[0][0], ubo.uViewProj[1][0], ubo.uViewProj[2][0]);
-		vec3 camU = vec3(ubo.uViewProj[0][1], ubo.uViewProj[1][1], ubo.uViewProj[2][1]);
-		camR = (length(camR) > 0.0001) ? normalize(camR) : vec3(1.0, 0.0, 0.0);
-		camU = (length(camU) > 0.0001) ? normalize(camU) : vec3(0.0, 1.0, 0.0);
-		vec3 nDiff = Nw - N;
-		vec2 refractUv = clamp(screenUv + vec2(dot(nDiff, camR), -dot(nDiff, camU)) * 0.045, vec2(0.002), vec2(0.998));
+
+		// Stage 2: Refraction (-m_mat_bump * refraction_bump_scale)
+		vec2 refractUv = clamp(screenUv - embm * clamp(refrBumpScale * 0.40, 0.008, 0.065), vec2(0.002), vec2(0.998));
 		vec3 underCol = texture(uSceneRefractTex, refractUv).rgb;
-		vec3 tintCol = (pc.uTint.r + pc.uTint.g + pc.uTint.b > 0.01) ? pc.uTint.rgb : vec3(0.18, 0.34, 0.44);
-		vec3 deepCol = mix(underCol, underCol * 0.65 + tintCol * 0.55, 0.58);
-		float F = mix(0.08, 0.92, pow(1.0 - ndv, 4.0));
+		vec3 deepCol;
+		if ((wModeBits & 2u) != 0u)
+		{
+			vec3 planeCol = texture(uDiffuseTex, vUv0 * pc.uBaseUvScale.xy + embm * refrBumpScale * 0.12).rgb;
+			deepCol = mix(underCol * 0.55 + planeCol * 0.45, refrTint * (0.55 + 0.45 * planeCol), 0.45);
+		}
+		else
+		{
+			deepCol = mix(underCol, underCol * 0.65 + refrTint * 0.45, isOcean ? 0.52 : 0.36);
+		}
+
+		// Stage 1: Reflection (+m_mat_bump * reflection_bump_scale)
 		vec3 R = reflect(-V, Nw);
-		vec3 L = (length(ubo.uSunDir_Pad.xyz) > 0.001) ? normalize(ubo.uSunDir_Pad.xyz) : normalize(vec3(0.35, 0.45, 0.82));
 		vec3 reflCol;
 		if ((pc.uFlags & 1048576u) != 0u)
 		{
-			reflCol = texture(uEnvMapTex, R).rgb;
+			reflCol = texture(uEnvMapTex, R).rgb * reflTint;
+		}
+		else if ((wModeBits & 1u) != 0u)
+		{
+			vec2 skyUv = vec2(atan(R.y, R.x) / 6.2831853 + 0.5, clamp(1.0 - max(R.z, 0.0) * 1.15, 0.02, 0.98));
+			skyUv += embm * reflBumpScale * 0.25;
+			reflCol = texture(uDiffuseTex, skyUv).rgb * reflTint;
 		}
 		else
 		{
 			float envH = 0.5 + 0.5 * R.z;
 			vec3 skyBase = (dot(ubo.uSkyFogColor.rgb, vec3(0.299, 0.587, 0.114)) > 0.02)
 				? ubo.uSkyFogColor.rgb
-				: ((dot(ubo.uFogColor_FogDensity.rgb, vec3(0.299, 0.587, 0.114)) > 0.02)
-					? ubo.uFogColor_FogDensity.rgb
+				: ((dot(horizCol, vec3(0.299, 0.587, 0.114)) > 0.02)
+					? horizCol
 					: vec3(0.45, 0.58, 0.72));
-			reflCol = mix(skyBase * 0.45, skyBase * 1.15 + vec3(0.12, 0.16, 0.22), envH);
+			reflCol = mix(skyBase * 0.45, skyBase * 1.15 + vec3(0.12, 0.16, 0.22), envH) * reflTint;
 		}
-		float sunGlint = pow(max(dot(R, L), 0.0), 64.0) * 0.85;
-		vec3 waterCol = mix(deepCol, reflCol, F) + vec3(1.0, 0.96, 0.88) * sunGlint;
+
+		// Stage 3: Fresnel (+m_mat_bump * fresnel_scale)
+		float F_schlick = mix(0.08, 0.90, pow(1.0 - ndv, 3.2));
+		float F = F_schlick;
+		if ((wModeBits & 4u) != 0u)
+		{
+			vec2 fUv = clamp(vec2(ndv + embm.x * fresnelScale * 0.22, 0.5 + embm.y * fresnelScale * 0.22), vec2(0.02), vec2(0.98));
+			vec4 fTex = texture(uDetail0Tex, fUv);
+			float F_lut = clamp(max(fTex.a, dot(fTex.rgb, vec3(0.3333))), 0.06, 0.92);
+			F = mix(F_schlick, F_lut, 0.55);
+		}
+
+		// Sun specular spot
+		vec3 L;
+		if (isOcean && length(pc.uBaseUvScale.zw) > 0.001)
+		{
+			float lxy2 = clamp(dot(pc.uBaseUvScale.zw, pc.uBaseUvScale.zw), 0.0, 1.0);
+			L = normalize(vec3(pc.uBaseUvScale.zw, sqrt(max(1.0 - lxy2, 0.0))));
+		}
+		else
+		{
+			L = (length(ubo.uSunDir_Pad.xyz) > 0.001) ? normalize(ubo.uSunDir_Pad.xyz) : normalize(vec3(0.35, 0.45, 0.82));
+		}
+		float sunGlint = pow(max(dot(R, L), 0.0), sunSpecPow) * 0.85;
+		vec3 waterCol = mix(deepCol, reflCol, F) + sunSpotCol * sunGlint;
+
+		vec3 relPos = vWorldPos - ubo.uCameraPos_FogStart.xyz;
+		float fwdLen = length(ubo.uCameraForward_PlanarMin.xyz);
+		float viewZ = (fwdLen > 0.001) ? dot(relPos, ubo.uCameraForward_PlanarMin.xyz / fwdLen) : length(relPos);
+		float horizonBlend = 0.0;
+		if (isOcean && pc.uBumpIllumScales.z > 10.0)
+		{
+			float farZ = pc.uBumpIllumScales.z;
+			horizonBlend = smoothstep(max(farZ * 0.35, 45.0), farZ, viewZ);
+			waterCol = mix(waterCol, horizCol, horizonBlend * 0.90);
+		}
 		if (ubo.uFogColor_FogDensity.w > 0.0)
 		{
-			float fwdLen = length(ubo.uCameraForward_PlanarMin.xyz);
-			vec3 relPos = vWorldPos - ubo.uCameraPos_FogStart.xyz;
-			float viewZ = (fwdLen > 0.001) ? dot(relPos, ubo.uCameraForward_PlanarMin.xyz / fwdLen) : length(relPos);
 			float maxD = (ubo.uPlanarFogParams.w > 0.001) ? clamp(ubo.uPlanarFogParams.w, 0.0, 1.0) : 1.0;
 			float fogF = clamp((viewZ - ubo.uCameraPos_FogStart.w) * ubo.uFogColor_FogDensity.w, 0.0, maxD);
 			waterCol = mix(waterCol, ubo.uFogColor_FogDensity.rgb, fogF);
 		}
-		float wAlpha = clamp(mix(0.76, 0.96, F) * pc.uTint.a, 0.55, 0.98);
+		float wAlpha = isOcean
+			? clamp(max(mix(0.76, 0.98, F), horizonBlend), 0.72, 1.0)
+			: clamp(mix(0.60, 0.94, F) * pc.uTint.a, 0.45, 0.96);
 		outColor = vec4(waterCol, wAlpha);
 		return;
 	}
@@ -441,7 +593,12 @@ void main()
 		bool lumaOnly = (pc.uFlags & 32768u) != 0u;
 		bool multiLayer = (pc.uFlags & 65536u) != 0u;
 
-		if (multiLayer)
+		if ((pc.uExtraFlags & 512u) != 0u)
+		{
+			col = evalIllum3Channel(base.rgb) * vColor.rgb;
+			outAlpha = clamp(max(max(col.r, col.g), col.b) * vColor.a * pc.uTint.a, 0.0, 1.0);
+		}
+		else if (multiLayer)
 		{
 			vec4 t0 = base;
 			vec4 t1 = ((pc.uFlags & 128u) != 0u)
@@ -789,7 +946,10 @@ void main()
 		// Self-illumination (skip when uIllumTex holds a 3rd-bitmap alpha-test mask: VK_WEXTRA_ALPHA_TEST_IN_ILLUM = 16u)
 		if ((pc.uFlags & 512u) != 0u && (pc.uExtraFlags & 16u) == 0u)
 		{
-			vec3 ill = texture(uIllumTex, vUv0 * pc.uBumpIllumScales.zw).rgb * pc.uEmissiveColor.rgb;
+			vec4 texIll = texture(uIllumTex, vUv0 * pc.uBumpIllumScales.zw);
+			vec3 ill = ((pc.uExtraFlags & 512u) != 0u)
+				? evalIllum3Channel(texIll.rgb)
+				: ((((pc.uExtraFlags & 256u) != 0u) ? vec3(texIll.g) : texIll.rgb) * pc.uEmissiveColor.rgb);
 			col += ill;
 			bloomMask = max(bloomMask, clamp(dot(ill, vec3(0.299, 0.587, 0.114)) * 1.15, 0.0, 1.0));
 		}

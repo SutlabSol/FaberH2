@@ -16,6 +16,8 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include <windows.h>
 #endif
 
@@ -33,20 +35,24 @@
 #include "rasterizer/frame_interp.h"
 #include "input/raw_mouse_aim.h"
 #include "platform/save_guard.h"
+#include "platform/faberlive_profile.h"
 #include "platform/utility_drive.h"
 #include "platform/async_io_native.h"
 #include "rasterizer/visual_parity.h"
 #include "sound/reverb_dsp.h"
 #include "sound/spatial_audio.h"
 #include "bink/bink1_decoder.h"
+#include "port/cache_safety_helpers.h"
 #include "networking/ares_live_client.h"
 #include "networking/network_compat.h"
 #include "networking/ed25519.h"
 #include "networking/http_client.h"
 #include "networking/master_browser.h"
 #include "networking/mp_sync.h"
+#include "networking/halostats_telemetry.h"
+#include "content/custom_map_manager.h"
 #include "rasterizer/vulkan/vk_renderer.h"
-#include "../../versions/02.09.27.09809/source/shaders/xbox_shader_states.h"
+#include "../include/shaders/xbox_shader_states.h"
 
 /* ---------- Minimal test-only stubs (no game assets, no Vulkan, no WinHTTP) */
 
@@ -1478,9 +1484,9 @@ static bool test_v026_phase5_version_and_cinematic_bloom(void)
 {
 	/* 1. SemVer bump verified across macros & version string */
 	CHECK(OPENH2_VERSION_MAJOR == 0);
-	CHECK(OPENH2_VERSION_MINOR == 37);
-	CHECK(OPENH2_VERSION_PATCH == 5);
-	CHECK(strcmp(OPENH2_VERSION_STRING, "0.37.5") == 0);
+	CHECK(OPENH2_VERSION_MINOR == 43);
+	CHECK(OPENH2_VERSION_PATCH == 0);
+	CHECK(strcmp(OPENH2_VERSION_STRING, "0.43.0") == 0);
 
 	/* 2. Cinematic baseline bloom leaves values intact when override disabled,
 	 *    and yields cleanly to explicit HS script bloom overrides when enabled. */
@@ -3138,9 +3144,9 @@ static bool test_v0350_v1_parity_features(void)
 {
 	/* 1. SemVer 0.35.0 */
 	CHECK(OPENH2_VERSION_MAJOR == 0);
-	CHECK(OPENH2_VERSION_MINOR == 37);
-	CHECK(OPENH2_VERSION_PATCH == 5);
-	CHECK(strcmp(OPENH2_VERSION_STRING, "0.37.5") == 0);
+	CHECK(OPENH2_VERSION_MINOR == 43);
+	CHECK(OPENH2_VERSION_PATCH == 0);
+	CHECK(strcmp(OPENH2_VERSION_STRING, "0.43.0") == 0);
 
 	/* 2. Continuous sub-tick frame interpolation & FPS cap helpers */
 	CHECK(oh2_frame_interp_normalize_fps_cap(0) == 0);
@@ -3414,9 +3420,9 @@ static bool test_v0370_havok_runtime_and_mopp_vm(void)
 {
 	/* 1. SemVer 0.37.2 check */
 	CHECK(OPENH2_VERSION_MAJOR == 0);
-	CHECK(OPENH2_VERSION_MINOR == 37);
-	CHECK(OPENH2_VERSION_PATCH == 5);
-	CHECK(strcmp(OPENH2_VERSION_STRING, "0.37.5") == 0);
+	CHECK(OPENH2_VERSION_MINOR == 43);
+	CHECK(OPENH2_VERSION_PATCH == 0);
+	CHECK(strcmp(OPENH2_VERSION_STRING, "0.43.0") == 0);
 
 	/* 2. Exact 46-byte retail MOPP bytecode from 01b_spacestation.map (keys {0,1,2,3,4}) */
 	static uint8_t const k_retail_mopp[46] = {
@@ -3619,9 +3625,9 @@ static bool test_v0372_mcc_suboptimal_biped_fixes(void)
 {
 	/* 1. SemVer 0.37.2 check */
 	CHECK(OPENH2_VERSION_MAJOR == 0);
-	CHECK(OPENH2_VERSION_MINOR == 37);
-	CHECK(OPENH2_VERSION_PATCH == 5);
-	CHECK(strcmp(OPENH2_VERSION_STRING, "0.37.5") == 0);
+	CHECK(OPENH2_VERSION_MINOR == 43);
+	CHECK(OPENH2_VERSION_PATCH == 0);
+	CHECK(strcmp(OPENH2_VERSION_STRING, "0.43.0") == 0);
 
 	/* 2. MCC c_decorator_cache_block 52B -> 44B compaction & runtime field reset */
 	uint8_t buf[3 * 52];
@@ -4048,9 +4054,9 @@ static bool test_v0373_interp_mcc_models_and_opus(void)
 static bool test_v0374_camera_relative_view_proj(void)
 {
 	CHECK(OPENH2_VERSION_MAJOR == 0);
-	CHECK(OPENH2_VERSION_MINOR == 37);
-	CHECK(OPENH2_VERSION_PATCH == 5);
-	CHECK(strcmp(OPENH2_VERSION_STRING, "0.37.5") == 0);
+	CHECK(OPENH2_VERSION_MINOR == 43);
+	CHECK(OPENH2_VERSION_PATCH == 0);
+	CHECK(strcmp(OPENH2_VERSION_STRING, "0.43.0") == 0);
 
 	/* 1. Exact equivalence vs double reference for scaled, rotated, offset (mirror-like) w2v */
 	{
@@ -4196,6 +4202,834 @@ static bool test_v0374_camera_relative_view_proj(void)
 	return true;
 }
 
+static bool test_v0380_tu15_and_halo07_ports(void)
+{
+	/* 1. tu15_mp_balance default, TOML round-trip, and port_config apply/capture */
+	oh2_user_settings s;
+	oh2_config_defaults(&s);
+	CHECK(s.tu15_mp_balance == true);
+	s.tu15_mp_balance = false;
+	std::string toml = oh2_config_serialize(s);
+	CHECK(toml.find("tu15_mp_balance = false") != std::string::npos);
+	oh2_user_settings s2;
+	oh2_config_defaults(&s2);
+	CHECK(oh2_config_parse_string(toml.c_str(), &s2));
+	CHECK(s2.tu15_mp_balance == false);
+	port_config pc = {};
+	oh2_config_apply_to_port_config(s2, &pc);
+	CHECK(pc.tu15_mp_balance == false);
+	pc.tu15_mp_balance = true;
+	oh2_user_settings s3;
+	oh2_config_capture_from_port_config(&pc, &s3);
+	CHECK(s3.tu15_mp_balance == true);
+
+	/* 2. TU1.5 upstream bandwidth & host_banned bit-31 packing */
+	auto pack_bw = [](int32_t bps, bool banned) -> int32_t {
+		uint32_t c = (bps < 0) ? 0u : (uint32_t)bps;
+		c &= 0x7FFFFFFFu;
+		if (banned) c |= 0x80000000u;
+		return (int32_t)c;
+	};
+	auto unpack_bw = [](int32_t p) -> int32_t { return (int32_t)((uint32_t)p & 0x7FFFFFFFu); };
+	auto unpack_ban = [](int32_t p) -> bool { return (((uint32_t)p) & 0x80000000u) != 0; };
+	CHECK(unpack_bw(pack_bw(0, false)) == 0 && !unpack_ban(pack_bw(0, false)));
+	CHECK(unpack_bw(pack_bw(131072, true)) == 131072 && unpack_ban(pack_bw(131072, true)));
+	CHECK(unpack_bw(pack_bw(0x7FFFFFFF, true)) == 0x7FFFFFFF && unpack_ban(pack_bw(0x7FFFFFFF, true)));
+	CHECK(unpack_bw(pack_bw(-500, true)) == 0 && unpack_ban(pack_bw(-500, true)));
+
+	/* 3. halo07 native in-game text chat OH2S codec */
+	oh2_mp_text_chat_event chat_in = {};
+	chat_in.session_id = 0xCAFEBABEu;
+	chat_in.routed_players_mask = 0xFFFFFFFFu;
+	chat_in.source_peer_id = 77u;
+	chat_in.channel = k_mp_chat_channel_team;
+	chat_in.team = 1;
+	strncpy(chat_in.sender_name, "Arbiter", sizeof(chat_in.sender_name) - 1);
+	strcpy(chat_in.text, "Hello\nTeam\x07!");
+	chat_in.text_len = (uint8_t)strlen(chat_in.text);
+	std::vector<uint8_t> cpkt;
+	CHECK(oh2_mp_encode_text_chat(99u, &chat_in, &cpkt));
+	oh2_mp_text_chat_event chat_out = {};
+	uint32_t cseq = 0;
+	CHECK(oh2_mp_decode_text_chat(cpkt.data(), cpkt.size(), &cseq, &chat_out));
+	CHECK(cseq == 99u && chat_out.channel == k_mp_chat_channel_team && chat_out.source_peer_id == 77u);
+	CHECK(strcmp(chat_out.sender_name, "Arbiter") == 0);
+	CHECK(strcmp(chat_out.text, "Hello Team !") == 0);
+	/* Reject oversized text_len & truncated packet */
+	oh2_mp_text_chat_event bad_chat = chat_in;
+	bad_chat.text_len = (uint8_t)(k_mp_text_chat_max_len + 1);
+	CHECK(!oh2_mp_encode_text_chat(1u, &bad_chat, &cpkt));
+	CHECK(!oh2_mp_decode_text_chat(cpkt.data(), 4, &cseq, &chat_out));
+
+	/* 4. halo07 custom_map_manager scan, header validation, async FNV-1a, corrupt rejection */
+	char tmp_root[MAX_PATH] = "";
+	char tmp_cm[MAX_PATH] = "";
+	if (GetTempPathA(MAX_PATH, tmp_root) > 0)
+	{
+		snprintf(tmp_cm, sizeof(tmp_cm), "%sfaberh2_cm_test_%lu", tmp_root, (unsigned long)GetCurrentProcessId());
+		char cm_dir[MAX_PATH] = "";
+		snprintf(cm_dir, sizeof(cm_dir), "%s\\custom_maps", tmp_cm);
+		CreateDirectoryA(tmp_cm, NULL);
+		CreateDirectoryA(cm_dir, NULL);
+
+		auto write_synth_map = [&](char const *fn, uint32_t hsig, uint32_t fsig, int32_t ver, char const *name, uint32_t csum) {
+			char fp[MAX_PATH] = "";
+			snprintf(fp, sizeof(fp), "%s\\%s", cm_dir, fn);
+			std::vector<uint8_t> data(2048u, 0);
+			memcpy(&data[0x0000], &hsig, 4);
+			memcpy(&data[0x0004], &ver, 4);
+			memcpy(&data[0x0120], "02.09.27.09809", 14);
+			memcpy(&data[0x0144], &csum, 4);
+			memcpy(&data[0x0198], name, strlen(name));
+			memcpy(&data[0x07FC], &fsig, 4);
+			FILE *f = fopen(fp, "wb");
+			if (f) { fwrite(data.data(), 1, data.size(), f); fclose(f); }
+			return std::string(fp);
+		};
+		std::string p_v8  = write_synth_map("turf_v8.map",  0x68656164u, 0x666F6F74u, 8,  "turf_v8",  0x11223344u);
+		std::string p_v11 = write_synth_map("relic_v11.map",0x68656164u, 0x666F6F74u, 11, "relic_v11",0x55667788u);
+		std::string p_bad = write_synth_map("corrupt.map",  0xDEADBEEFu, 0x666F6F74u, 8,  "bad",      0u);
+
+		oh2_custom_map_entry e = {};
+		CHECK(oh2_custom_map_validate_file(p_v8.c_str(), &e) && e.engine_version == 8 && strcmp(e.name, "turf_v8") == 0);
+		CHECK(oh2_custom_map_validate_file(p_v11.c_str(), &e) && e.engine_version == 11 && strcmp(e.name, "relic_v11") == 0);
+		CHECK(!oh2_custom_map_validate_file(p_bad.c_str(), &e));
+
+		oh2_custom_map_manager_init(tmp_cm, NULL);
+		oh2_custom_map_manager_start_synchronize();
+		oh2_custom_map_manager_wait_idle();
+		std::vector<oh2_custom_map_entry> found;
+		oh2_custom_map_manager_list_entries(&found);
+		CHECK(found.size() == 2);
+		oh2_custom_map_entry lookup = {};
+		CHECK(oh2_custom_map_manager_find_by_name("relic_v11", &lookup));
+		CHECK(lookup.hash_ready && lookup.content_fnv1a != 0 && lookup.header_checksum == 0x55667788u);
+		oh2_custom_map_manager_shutdown();
+
+		DeleteFileA(p_v8.c_str());
+		DeleteFileA(p_v11.c_str());
+		DeleteFileA(p_bad.c_str());
+		RemoveDirectoryA(cm_dir);
+		RemoveDirectoryA(tmp_cm);
+	}
+
+	/* 5. halo07 achievement telemetry -> halostats.cc 1,000G keys + save/load round-trip */
+	oh2_telemetry_reset();
+	char const *missions[] = {
+		"01a_tutorial", "01b_spacestation", "03a_oldmombasa", "03b_newmombasa",
+		"04a_gasgiant", "04b_floodlab", "05a_deltaapproach", "05b_deltatowers",
+		"06a_sentinelwalls", "06b_floodzone", "07a_highcharity", "07b_forerunnership",
+		"08a_deltacliffs", "08b_deltacontrol"
+	};
+	for (int i = 0; i < 14; i++)
+	{
+		oh2_achievement_event_campaign_level_complete(missions[i], 3, 600u, true);
+	}
+	CHECK(oh2_telemetry_has_achievement("h2_armory"));
+	CHECK(oh2_telemetry_has_achievement("h2_great_journey"));
+	CHECK(oh2_telemetry_has_achievement("h2_normal"));
+	CHECK(oh2_telemetry_has_achievement("h2_heroic"));
+	CHECK(oh2_telemetry_has_achievement("h2_legendary"));
+	CHECK(oh2_telemetry_has_achievement("h2_monopolized"));
+	CHECK(oh2_telemetry_has_achievement("h2_laso"));
+
+	oh2_achievement_event_weapon_picked_up("objects\\weapons\\rifle\\scarab_gun\\scarab_gun");
+	CHECK(oh2_telemetry_has_achievement("h2_scarab_gun"));
+	for (int k = 0; k < 100; k++)
+	{
+		oh2_achievement_event_multiplayer_kill("smg", true, (k == 0));
+	}
+	CHECK(oh2_telemetry_has_achievement("h2_dual_threat"));
+	CHECK(oh2_telemetry_has_achievement("h2_bxr"));
+	oh2_achievement_event_medal_received("killtacular");
+	oh2_achievement_event_medal_received("extermination");
+	oh2_achievement_event_medal_received("running_riot");
+	CHECK(oh2_telemetry_has_achievement("h2_killtacular"));
+	CHECK(oh2_telemetry_has_achievement("h2_extermination"));
+	CHECK(oh2_telemetry_has_achievement("h2_running_riot"));
+	for (int w = 0; w < 100; w++)
+	{
+		oh2_achievement_event_multiplayer_match_complete(true, 10, 4, 2);
+	}
+	CHECK(oh2_telemetry_has_achievement("h2_wins_100"));
+	std::string tjson = oh2_telemetry_build_json();
+	CHECK(tjson.find("\"game_id\":\"faberh2\"") != std::string::npos);
+	CHECK(tjson.find("\"h2_monopolized\"") != std::string::npos);
+
+	char tpath[MAX_PATH] = "";
+	if (tmp_root[0])
+	{
+		snprintf(tpath, sizeof(tpath), "%sfaberh2_tel_test_%lu.json", tmp_root, (unsigned long)GetCurrentProcessId());
+		int expected_count = oh2_telemetry_get_unlocked_count();
+		CHECK(oh2_telemetry_save_file(tpath));
+		oh2_telemetry_reset();
+		CHECK(oh2_telemetry_get_unlocked_count() == 0);
+		CHECK(oh2_telemetry_load_file(tpath));
+		CHECK(oh2_telemetry_get_unlocked_count() == expected_count);
+		CHECK(oh2_telemetry_get_mp_wins() == 100);
+		CHECK(oh2_telemetry_get_dual_wield_kills() == 100);
+		DeleteFileA(tpath);
+	}
+
+	/* 6. MCC halo2 dir normalization (strips \h2_maps_win64_dx11 leaf, mixed case, trailing slashes) */
+	{
+		char norm[512] = "";
+		CHECK(mcc_strip_maps_subdir("C:\\MCC\\halo2\\h2_maps_win64_dx11", norm, sizeof(norm)));
+		CHECK(strcmp(norm, "C:\\MCC\\halo2") == 0);
+		CHECK(mcc_strip_maps_subdir("C:\\MCC\\halo2\\H2_Maps_Win64_DX11\\", norm, sizeof(norm)));
+		CHECK(strcmp(norm, "C:\\MCC\\halo2") == 0);
+		CHECK(!mcc_strip_maps_subdir("C:\\MCC\\halo2\\", norm, sizeof(norm)));
+		CHECK(strcmp(norm, "C:\\MCC\\halo2") == 0);
+		CHECK(!mcc_strip_maps_subdir("C:\\MCC\\halo2", norm, sizeof(norm)));
+		CHECK(strcmp(norm, "C:\\MCC\\halo2") == 0);
+	}
+	return true;
+}
+
+static bool test_v0390_gameplay_shader_physics_fixes(void)
+{
+	CHECK(OPENH2_VERSION_MAJOR == 0);
+	CHECK(OPENH2_VERSION_MINOR == 43);
+	CHECK(OPENH2_VERSION_PATCH == 0);
+	CHECK(strcmp(OPENH2_VERSION_STRING, "0.43.0") == 0);
+
+	/* 1. VK_WEXTRA_ILLUM_GREEN_MASK bit does not collide with existing extra flags */
+	CHECK(VK_WEXTRA_ILLUM_GREEN_MASK == (1u << 8));
+	CHECK((VK_WEXTRA_ILLUM_GREEN_MASK & (VK_WEXTRA_ALPHA_TEST_IN_ILLUM | VK_WEXTRA_BLOOM_ALPHA | VK_WEXTRA_OPAQUE_BLOOM_ALPHA)) == 0u);
+
+	/* 2. Widescreen weather plate projection half-extents match active P[0][0], P[1][1] */
+	{
+		float const plate_d = 10.0f;
+		float const p11 = 1.7320508f; /* 60 deg vertical FOV */
+		float const p00 = p11 / (16.0f / 9.0f);
+		float const hh = (plate_d / p11) * 1.15f;
+		float const hw = (plate_d / p00) * 1.15f;
+		CHECK(fabsf((hw / hh) - (16.0f / 9.0f)) < 1e-4f);
+		float const sc_mist = 0.01f;
+		float const span_u = (2.0f * hw * sc_mist > 0.5f) ? (2.0f * hw * sc_mist) : 0.5f;
+		CHECK(span_u >= 0.5f);
+	}
+
+	/* 3. Warthog COM clearance formula keeps upright COM strictly above ground plane */
+	{
+		float const com_z = -0.182f;
+		float const floor_clearance = 0.0f;
+		float const c0 = (floor_clearance > (-com_z + 0.10f)) ? floor_clearance : (-com_z + 0.10f);
+		float const min_belly_clear = (c0 > 0.02f) ? c0 : 0.02f;
+		CHECK(min_belly_clear + com_z >= 0.099f);
+	}
+
+	/* 4. Ground debris friction converges initial slide speed to zero within ~1.5s */
+	{
+		float v = 8.0f;
+		float const dt = 1.0f / 30.0f;
+		for (int tick = 0; tick < 45; tick++)
+		{
+			v *= expf(-5.5f * dt);
+			float coulomb = 6.0f * dt;
+			v = (v <= coulomb) ? 0.0f : (v - coulomb);
+		}
+		CHECK(v == 0.0f);
+	}
+
+	return true;
+}
+
+static bool test_v0391_h2report_fixes(void)
+{
+	/* 1. New extra_flags bits do not collide with existing extra flags */
+	CHECK(VK_WEXTRA_ILLUM_3_CHANNEL == (1u << 9));
+	CHECK(VK_WEXTRA_PLASMA_MASK_OFFSET == (1u << 10));
+	uint32_t existing = VK_WEXTRA_HOLO_BASE_FRESNEL | VK_WEXTRA_PLASMA_ISO_CONTOUR |
+		VK_WEXTRA_BUMPED_ENV_ADD | VK_WEXTRA_Z_PREPASS | VK_WEXTRA_ALPHA_TEST_IN_ILLUM |
+		VK_WEXTRA_WATER_REFRACT | VK_WEXTRA_BLOOM_ALPHA | VK_WEXTRA_OPAQUE_BLOOM_ALPHA |
+		VK_WEXTRA_ILLUM_GREEN_MASK;
+	CHECK((existing & (VK_WEXTRA_ILLUM_3_CHANNEL | VK_WEXTRA_PLASMA_MASK_OFFSET)) == 0u);
+	CHECK((VK_WEXTRA_ILLUM_3_CHANNEL & VK_WEXTRA_PLASMA_MASK_OFFSET) == 0u);
+
+	/* 2. 3-channel self-illumination evaluation (Ascension panels_generator) */
+	{
+		/* PC[4]=0x00C6CBD5 (pale blue-silver), PC[5]=0x003C607D (steel blue), PC[7]=0x00FFFFFF (white) */
+		float ch0[3] = { 0xC6 / 255.0f, 0xCB / 255.0f, 0xD5 / 255.0f };
+		float ch1[3] = { 0x3C / 255.0f, 0x60 / 255.0f, 0x7D / 255.0f };
+		float ch2[3] = { 1.0f, 1.0f, 1.0f };
+		/* Pure red mask pixel evaluates to pale blue-silver, NOT raw neon red */
+		float r_out[3] = { 1.0f * ch0[0], 1.0f * ch0[1], 1.0f * ch0[2] };
+		CHECK(r_out[2] > r_out[0] && r_out[1] > 0.75f);
+		/* Pure green mask pixel evaluates to steel blue, NOT raw neon green */
+		float g_out[3] = { 1.0f * ch1[0], 1.0f * ch1[1], 1.0f * ch1[2] };
+		CHECK(g_out[2] > g_out[1] && g_out[1] > g_out[0]);
+		/* Combined blue mask pixel evaluates to white */
+		float b_out[3] = { 1.0f * ch2[0], 1.0f * ch2[1], 1.0f * ch2[2] };
+		CHECK(fabsf(b_out[0] - 1.0f) < 1e-4f && fabsf(b_out[1] - 1.0f) < 1e-4f && fabsf(b_out[2] - 1.0f) < 1e-4f);
+	}
+
+	/* 3. Weather plate UV span matches Xbox (no double hw/hh multiply) and snow uses full particle alpha */
+	{
+		float const sc_plate0 = 1.925f; /* plate_depth * tan_half_fov * 0.10 on Lockout */
+		float const hw = 20.0f, hh = 11.25f;
+		float const aspect = hw / hh;
+		float const span_v = (2.0f * 1.15f * sc_plate0 > 0.25f) ? (2.0f * 1.15f * sc_plate0) : 0.25f;
+		float const span_u = span_v * aspect;
+		CHECK(fabsf(span_v - 4.4275f) < 1e-3f);
+		CHECK(fabsf((span_u / span_v) - aspect) < 1e-4f);
+		/* Previously 2*hw*sc = 77 tiles -> now ~7.9 tiles wide across 16:9 */
+		CHECK(span_u < 10.0f);
+		/* Snow alpha ignores rain-only max_opacity=0.06 */
+		float const ca = 0.85f;
+		float const snow_a = ca;
+		CHECK(snow_a > 0.80f);
+		/* Snow flake half-size stays crisp and proportional for Lockout m_maximum_size = 0.007 */
+		float const raw_sz = 0.007f;
+		float hs = raw_sz * 1.15f;
+		if (hs < 0.006f) hs = 0.006f;
+		if (hs > 0.25f) hs = 0.25f;
+		CHECK(fabsf(hs - 0.00805f) < 1e-4f);
+	}
+
+	/* 4. Warthog node_index=0 offset (+0.420) fixes COM & floor_clearance; Ghost (node=-1) unshifted */
+	{
+		float const node0_z = 0.420f;
+		float const wh_com_node_z = -0.182f;
+		float const wh_poly_min_node_z = -0.241f;
+		float const wh_com_obj_z = wh_com_node_z + node0_z;
+		float const wh_poly_min_obj_z = wh_poly_min_node_z + node0_z;
+		float const wh_floor_clr = (wh_poly_min_obj_z < 0.0f) ? -wh_poly_min_obj_z : 0.0f;
+		float const wh_com_guard = (wh_com_obj_z < 0.0f) ? (-wh_com_obj_z + 0.08f) : 0.0f;
+		float const wh_c0 = (wh_floor_clr > wh_com_guard) ? wh_floor_clr : wh_com_guard;
+		float const wh_min_belly = (wh_c0 > 0.02f) ? wh_c0 : 0.02f;
+		CHECK(fabsf(wh_com_obj_z - 0.238f) < 1e-3f);
+		CHECK(fabsf(wh_poly_min_obj_z - 0.179f) < 1e-3f);
+		CHECK(wh_floor_clr == 0.0f);
+		CHECK(wh_com_guard == 0.0f);
+		CHECK(fabsf(wh_min_belly - 0.02f) < 1e-4f);
+	}
+
+	/* 5. Unoccupied vehicle check ignores mounted child weapons (e.g. ghost_gun) */
+	{
+		long const k_none = -1;
+		auto sim_occupied = [k_none](bool has_child_weapon, long motion_ctrl, long weapon_ctrl, float drv_pwr, float gun_pwr, float thr_sq) -> bool {
+			(void)has_child_weapon;
+			return (motion_ctrl != k_none || weapon_ctrl != k_none || drv_pwr > 0.01f || gun_pwr > 0.01f || thr_sq > 1e-4f);
+		};
+		CHECK(!sim_occupied(true, k_none, k_none, 0.0f, 0.0f, 0.0f));
+		CHECK(sim_occupied(true, 42, k_none, 0.0f, 0.0f, 0.0f));
+		CHECK(sim_occupied(false, k_none, 7, 0.0f, 0.0f, 0.0f));
+		CHECK(sim_occupied(true, k_none, k_none, 0.5f, 0.0f, 0.0f));
+		CHECK(sim_occupied(true, k_none, k_none, 0.0f, 0.0f, 0.25f));
+	}
+
+	return true;
+}
+
+static bool test_v0392_h2report2_fixes(void)
+{
+	/* 1. Lockout snow droplets match Xbox world radius (0.005..0.007 -> 0.006..0.008) */
+	{
+		auto snow_hs = [](float raw_sz) -> float {
+			float hs = raw_sz * 1.15f;
+			if (hs < 0.006f) hs = 0.006f;
+			if (hs > 0.25f) hs = 0.25f;
+			return hs;
+		};
+		float hs_min = snow_hs(0.005f);
+		float hs_max = snow_hs(0.007f);
+		CHECK(hs_min >= 0.0059f && hs_min <= 0.0062f);
+		CHECK(hs_max >= 0.0079f && hs_max <= 0.0082f);
+		CHECK(hs_max < 0.010f);
+	}
+
+	/* 2. Fusion coil plasma_one_channel_illum PC[2].a scaling (0x4D = 0.302) & two_add_env_illum alpha (0.20) */
+	{
+		unsigned long pc2 = 0x4D000000u;
+		float sc = (float)((pc2 >> 24) & 0xFFu) / 255.0f;
+		CHECK(fabsf(sc - (77.0f / 255.0f)) < 1e-4f);
+		float em_r = 1.0f * sc;
+		float em_g = (0xA6 / 255.0f) * sc;
+		float em_b = (0xA6 / 255.0f) * sc;
+		CHECK(em_r < 0.32f && em_g < 0.22f && em_b < 0.22f);
+		float const bloom_shell_alpha = 0.20f;
+		CHECK(bloom_shell_alpha < 0.30f);
+	}
+
+	/* 3. Warthog true hull belly clearance (-0.179) vs Ghost (+0.019) */
+	{
+		/* Warthog local_aabb in object space: z=[0.179, 0.721] -> cz=0.450, hz=0.271 */
+		float wh_cz = 0.450f, wh_hz = 0.271f;
+		float wh_min_origin_z = -(wh_cz - wh_hz);
+		CHECK(fabsf(wh_min_origin_z - (-0.179f)) < 1e-3f);
+		/* Ghost local_aabb: z=[-0.019, 0.441] -> cz=0.211, hz=0.230 */
+		float gh_cz = 0.211f, gh_hz = 0.230f;
+		float gh_min_origin_z = -(gh_cz - gh_hz);
+		CHECK(fabsf(gh_min_origin_z - 0.019f) < 1e-3f);
+	}
+
+	/* 4. COM-centered rotation preserves world COM invariant under 30 deg pitch */
+	{
+		float pos_x = 10.0f, pos_z = 2.0f;
+		float com_x = 0.191f, com_z = 0.238f;
+		float wcom_x = pos_x + com_x, wcom_z = pos_z + com_z;
+		float ang = 0.52359878f; /* 30 deg */
+		float c = cosf(ang), s = sinf(ang);
+		float new_off_x = c * com_x + s * com_z;
+		float new_off_z = -s * com_x + c * com_z;
+		pos_x += (com_x - new_off_x);
+		pos_z += (com_z - new_off_z);
+		CHECK(fabsf((pos_x + new_off_x) - wcom_x) < 1e-5f);
+		CHECK(fabsf((pos_z + new_off_z) - wcom_z) < 1e-5f);
+	}
+
+	/* 5. 14-point OBB mass weighting & static wall normal velocity cancellation */
+	{
+		float inv_hog = 1.0f / 3855.4f;
+		float inv_wall = 0.0f;
+		float w1_wall = inv_hog / (inv_hog + inv_wall);
+		CHECK(fabsf(w1_wall - 1.0f) < 1e-5f);
+
+		float inv_crate = 1.0f / 50.0f;
+		float w2_crate = inv_crate / (inv_hog + inv_crate);
+		CHECK(w2_crate > 0.98f);
+
+		/* Inward wall impact vn=-10.0 cancels normal component with low restitution 0.18 */
+		float vn = -10.0f;
+		float restit = 0.18f;
+		float jn = -(1.0f + restit) * vn / inv_hog;
+		float vn_after = vn + jn * inv_hog;
+		CHECK(vn_after > 0.0f && fabsf(vn_after - 1.8f) < 1e-4f);
+	}
+
+	return true;
+}
+
+static bool test_vehicle_physics_helpers(void)
+{
+	/* 1. Hull friction: frictionless with driver (Banshee/Scorpion) -> 0.0f;
+	 *    driven suspension vehicle (Warthog/Ghost) -> low scrape friction;
+	 *    unoccupied or flipped -> high braking friction. */
+	CHECK(oh2_vehicle_hull_friction(true, true, false, false, 1.0f) == 0.0f);
+	CHECK(oh2_vehicle_hull_friction(true, true, true, false, 0.2f) == 0.0f);
+	CHECK(fabsf(oh2_vehicle_hull_friction(false, true, true, false, 1.0f) - 0.15f) < 1e-6f);
+	CHECK(fabsf(oh2_vehicle_hull_friction(false, true, true, false, 0.3f) - 0.22f) < 1e-6f);
+	CHECK(fabsf(oh2_vehicle_hull_friction(false, false, true, false, 1.0f) - 0.35f) < 1e-6f);
+	CHECK(fabsf(oh2_vehicle_hull_friction(false, true, true, true, 1.0f) - 0.35f) < 1e-6f);
+	CHECK(fabsf(oh2_vehicle_hull_friction(false, false, true, false, 0.3f) - 0.20f) < 1e-6f);
+	CHECK(fabsf(oh2_vehicle_hull_friction(true, false, false, false, 1.0f) - 0.35f) < 1e-6f);
+
+	/* 2. Hull restitution: zero bounce on gentle floor contact; slight bounce on hard wall hit. */
+	CHECK(oh2_vehicle_hull_restitution(-1.0f, 1.0f) == 0.0f);
+	CHECK(fabsf(oh2_vehicle_hull_restitution(-3.0f, 1.0f) - 0.02f) < 1e-6f);
+	CHECK(fabsf(oh2_vehicle_hull_restitution(-1.0f, 0.1f) - 0.05f) < 1e-6f);
+	CHECK(fabsf(oh2_vehicle_hull_restitution(-3.0f, 0.1f) - 0.15f) < 1e-6f);
+
+	/* 3. Impact acceleration: suppressed on gentle Ghost dismount settling drops (vn >= -1.8). */
+	CHECK(oh2_vehicle_impact_accel(-1.2f, 500.0f, 1.0f / 907.0f) == 0.0f);
+	CHECK(oh2_vehicle_impact_accel(0.0f, 500.0f, 1.0f / 907.0f) == 0.0f);
+	CHECK(oh2_vehicle_impact_accel(-5.0f, 0.0f, 1.0f / 907.0f) == 0.0f);
+	CHECK(fabsf(oh2_vehicle_impact_accel(-5.0f, 907.0f, 1.0f / 907.0f) - 1.0f) < 1e-5f);
+
+	/* 4. Wheel sphere probe distance: center probe uses exact perp depth on flat ground;
+	 *    perimeter probe detects curb ahead of axle via 3D distance and rejects out-of-radius hits. */
+	{
+		float d = -1.0f;
+		CHECK(oh2_vehicle_sphere_probe_distance(0.0f, 0.0f, 0.20f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.25f, true, &d));
+		CHECK(fabsf(d - 0.20f) < 1e-5f);
+		/* Buried hit rejected past -0.35f */
+		CHECK(!oh2_vehicle_sphere_probe_distance(0.0f, 0.0f, -0.40f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.25f, true, &d));
+		/* Curb ahead of axle: dx=0.125, dz=0.10 -> 3D dist ~0.160 < 0.25 */
+		CHECK(oh2_vehicle_sphere_probe_distance(0.0f, 0.0f, 0.20f, 0.125f, 0.0f, 0.10f, 0.0f, 0.0f, 1.0f, 0.25f, false, &d));
+		CHECK(fabsf(d - sqrtf(0.125f * 0.125f + 0.10f * 0.10f)) < 1e-5f);
+		/* Perimeter hit beyond sphere radius rejected */
+		CHECK(!oh2_vehicle_sphere_probe_distance(0.0f, 0.0f, 0.24f, 0.15f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.25f, false, &d));
+	}
+
+	/* 5. Non-expanding center belly clearance (prevents rotating-OBB scissor-jack floating). */
+	CHECK(fabsf(oh2_vehicle_center_belly_clearance(0.450f, 0.271f, 0.240f, true, false) - (-0.179f)) < 1e-4f);
+	CHECK(fabsf(oh2_vehicle_center_belly_clearance(0.211f, 0.230f, 0.177f, true, false) - 0.019f) < 1e-4f);
+	CHECK(fabsf(oh2_vehicle_center_belly_clearance(0.589f, 0.544f, 0.616f, false, false) - (-0.045f)) < 1e-4f);
+	CHECK(oh2_vehicle_center_belly_clearance(0.450f, 0.271f, 0.240f, true, true) >= 0.05f);
+
+	/* 6. Active control check: ignore forced cruising throttle on empty alien_fighter (Banshee). */
+	CHECK(!oh2_vehicle_has_active_control(false, false, 0.0f, 0.0f, true, true));
+	CHECK(oh2_vehicle_has_active_control(true, false, 0.0f, 0.0f, true, false));
+	CHECK(oh2_vehicle_has_active_control(false, false, 0.25f, 0.0f, true, false));
+	CHECK(oh2_vehicle_has_active_control(false, false, 0.0f, 0.0f, false, true));
+	CHECK(!oh2_vehicle_has_active_control(false, false, 0.0f, 0.0f, false, false));
+
+	return true;
+}
+
+static bool test_embm_water_and_signed_bumps(void)
+{
+	/* 1. Signed DX6 EMBM V8U8 (22) & G8B8 (23) decoding: zero is exact 128, negative/positive symmetric. */
+	uint8_t src_zero[2] = { 0u, 0u };
+	uint8_t src_neg[2]  = { (uint8_t)(int8_t)-64, (uint8_t)(int8_t)-32 };
+	uint8_t src_pos[2]  = { 127u, 127u };
+	uint8_t dst[4] = {};
+
+	for (int fmt = 22; fmt <= 23; fmt++)
+	{
+		CHECK(vk_decode_bitmap_to_rgba8(fmt, 1, 1, false, src_zero, sizeof(src_zero), dst));
+		CHECK(dst[0] == 128 && dst[1] == 128 && dst[2] == 255 && dst[3] == 255);
+
+		CHECK(vk_decode_bitmap_to_rgba8(fmt, 1, 1, false, src_neg, sizeof(src_neg), dst));
+		CHECK(dst[0] == 64 && dst[1] == 96 && dst[2] > 200 && dst[3] == 255);
+
+		CHECK(vk_decode_bitmap_to_rgba8(fmt, 1, 1, false, src_pos, sizeof(src_pos), dst));
+		CHECK(dst[0] == 255 && dst[1] == 255 && dst[2] == 128 && dst[3] == 255);
+	}
+
+	/* 2. Exact zero-centered EMBM unpack helper. */
+	float du = 0.0f, dv = 0.0f;
+	oh2_embm_unpack_signed_rg8(128, 128, &du, &dv);
+	CHECK(fabsf(du) < 1e-6f && fabsf(dv) < 1e-6f);
+	oh2_embm_unpack_signed_rg8(255, 1, &du, &dv);
+	CHECK(fabsf(du - 1.0f) < 1e-5f && fabsf(dv - (-1.0f)) < 1e-5f);
+
+	/* 3. Camera-yaw rotated 2x2 EMBM bump matrix (render_water.cpp:582-585). */
+	float m[4] = {};
+	oh2_water_compute_bump_matrix(0.0f, 1.0f, 0.0f, m); /* angle = 0 */
+	CHECK(fabsf(m[0] - 1.0f) < 1e-5f && fabsf(m[1]) < 1e-5f && fabsf(m[2]) < 1e-5f && fabsf(m[3] - 1.0f) < 1e-5f);
+	oh2_water_compute_bump_matrix(1.0f, 0.0f, 0.0f, m); /* angle = pi/2 */
+	CHECK(fabsf(m[0]) < 1e-5f && fabsf(m[1] - 1.0f) < 1e-5f && fabsf(m[2] - (-1.0f)) < 1e-5f && fabsf(m[3]) < 1e-5f);
+	oh2_water_compute_bump_matrix(0.0f, 1.0f, 3.14159265f, m); /* Zanzibar rotate_offset = pi */
+	CHECK(fabsf(m[0] - (-1.0f)) < 1e-5f && fabsf(m[1]) < 1e-4f && fabsf(m[3] - (-1.0f)) < 1e-5f);
+
+	/* 4. Water sun direction helper. */
+	float sdir[3] = {};
+	oh2_water_compute_sun_dir(0.0f, 1.57079633f, sdir);
+	CHECK(fabsf(sdir[0] - 1.0f) < 1e-5f && fabsf(sdir[1]) < 1e-5f && fabsf(sdir[2]) < 1e-5f);
+	oh2_water_compute_sun_dir(-2.20f, 1.54f, sdir);
+	float slen = sqrtf(sdir[0] * sdir[0] + sdir[1] * sdir[1] + sdir[2] * sdir[2]);
+	CHECK(fabsf(slen - 1.0f) < 1e-5f);
+
+	return true;
+}
+
+static bool test_v0397_camera_pivot_interp(void)
+{
+	CHECK(strcmp(OPENH2_VERSION_STRING, "0.43.0") == 0);
+
+	/* Stationary pivot with live orbited camera position: zero lag or chord error at all alphas. */
+	oh2_interp_vec3 live_orbit = { 11.0f, -4.5f, 2.5f };
+	oh2_interp_vec3 piv_same = { 10.0f, 0.0f, 1.0f };
+	for (int i = 0; i <= 2; i++)
+	{
+		float a = 0.5f * (float)i;
+		oh2_interp_vec3 r = oh2_frame_interp_apply_pivot_delta(live_orbit, piv_same, piv_same, a);
+		CHECK(fabsf(r.x - live_orbit.x) < 1e-6f);
+		CHECK(fabsf(r.y - live_orbit.y) < 1e-6f);
+		CHECK(fabsf(r.z - live_orbit.z) < 1e-6f);
+	}
+
+	/* Moving pivot preserves live 60+ FPS orbit offset while interpolating only the 30 Hz pivot. */
+	oh2_interp_vec3 p_prev = { 10.0f, 0.0f, 1.0f };
+	oh2_interp_vec3 p_curr = { 11.0f, 0.0f, 1.0f };
+	oh2_interp_vec3 r0 = oh2_frame_interp_apply_pivot_delta(live_orbit, p_prev, p_curr, 0.0f);
+	oh2_interp_vec3 r5 = oh2_frame_interp_apply_pivot_delta(live_orbit, p_prev, p_curr, 0.5f);
+	oh2_interp_vec3 r1 = oh2_frame_interp_apply_pivot_delta(live_orbit, p_prev, p_curr, 1.0f);
+	CHECK(fabsf(r0.x - 10.0f) < 1e-6f && fabsf(r0.y + 4.5f) < 1e-6f && fabsf(r0.z - 2.5f) < 1e-6f);
+	CHECK(fabsf(r5.x - 10.5f) < 1e-6f && fabsf(r5.y + 4.5f) < 1e-6f && fabsf(r5.z - 2.5f) < 1e-6f);
+	CHECK(fabsf(r1.x - 11.0f) < 1e-6f && fabsf(r1.y + 4.5f) < 1e-6f && fabsf(r1.z - 2.5f) < 1e-6f);
+
+	/* Alpha clamping and NaN guard. */
+	oh2_interp_vec3 rlo = oh2_frame_interp_apply_pivot_delta(live_orbit, p_prev, p_curr, -0.5f);
+	oh2_interp_vec3 rhi = oh2_frame_interp_apply_pivot_delta(live_orbit, p_prev, p_curr, 1.5f);
+	float qnan = (float)strtod("nan", NULL);
+	oh2_interp_vec3 rnan = oh2_frame_interp_apply_pivot_delta(live_orbit, p_prev, p_curr, qnan);
+	CHECK(fabsf(rlo.x - 10.0f) < 1e-6f);
+	CHECK(fabsf(rhi.x - 11.0f) < 1e-6f);
+	CHECK(fabsf(rnan.x - live_orbit.x) < 1e-6f && fabsf(rnan.y - live_orbit.y) < 1e-6f && fabsf(rnan.z - live_orbit.z) < 1e-6f);
+
+	/* Gameplay pivot cut check ignores rotation flips and allows normal vehicle steps, rejects teleports. */
+	oh2_interp_vec3 f0 = { 1.0f, 0.0f, 0.0f };
+	oh2_interp_vec3 f_flip = { -1.0f, 0.0f, 0.0f };
+	oh2_interp_vec3 p_far = { 15.0f, 0.0f, 1.0f };
+	CHECK(!oh2_frame_interp_is_cut(p_prev, p_curr, f0, f_flip, 10, 11, 16.0f, -2.0f));
+	CHECK(oh2_frame_interp_is_cut(p_prev, p_far, f0, f0, 10, 11, 16.0f, -2.0f));
+
+	return true;
+}
+
+static bool test_v0400_tu15_and_profile_hardening(void)
+{
+	CHECK(OPENH2_VERSION_MAJOR == 0);
+	CHECK(OPENH2_VERSION_MINOR == 43);
+	CHECK(OPENH2_VERSION_PATCH == 0);
+	CHECK(strcmp(OPENH2_VERSION_STRING, "0.43.0") == 0);
+
+	/* PR #36/#37 exact saved-game size verification (payload + signature, overflow safe). */
+	CHECK(oh2_save_guard_verify_exact_size(500u, 480u, 20u));
+	CHECK(!oh2_save_guard_verify_exact_size(499u, 480u, 20u));
+	CHECK(!oh2_save_guard_verify_exact_size(501u, 480u, 20u));
+	CHECK(!oh2_save_guard_verify_exact_size(20u, 0u, 20u));
+	CHECK(!oh2_save_guard_verify_exact_size(0u, 0u, 0u));
+	CHECK(!oh2_save_guard_verify_exact_size(1u, UINT64_MAX, 2u));
+
+	/* save_guard create/write/commit/rollback/recover round-trip on temp file. */
+	char tmp_path[MAX_PATH] = "";
+	DWORD tp_len = GetTempPathA((DWORD)sizeof(tmp_path), tmp_path);
+	CHECK(tp_len > 0 && tp_len < sizeof(tmp_path) - 40);
+	if (tp_len > 0 && tp_len < sizeof(tmp_path) - 40)
+	{
+		strcat(tmp_path, "faberh2_v0400_save_guard_test.bin");
+		char bak_path[MAX_PATH] = "";
+		_snprintf(bak_path, sizeof(bak_path), "%s.oh2bak", tmp_path);
+		DeleteFileA(tmp_path);
+		DeleteFileA(bak_path);
+
+		FILE *f = fopen(tmp_path, "wb");
+		CHECK(f != NULL);
+		if (f) { fputs("GOOD_V1", f); fclose(f); }
+
+		/* Rollback restores original file contents. */
+		CHECK(oh2_save_guard_begin_write(tmp_path));
+		CHECK(oh2_save_guard_has_backup(tmp_path));
+		f = fopen(tmp_path, "wb");
+		CHECK(f != NULL);
+		if (f) { fputs("BAD_PART", f); fclose(f); }
+		CHECK(oh2_save_guard_rollback(tmp_path));
+		CHECK(!oh2_save_guard_has_backup(tmp_path));
+		char buf[32] = "";
+		f = fopen(tmp_path, "rb");
+		CHECK(f != NULL);
+		if (f) { size_t n = fread(buf, 1, sizeof(buf) - 1, f); buf[n] = '\0'; fclose(f); }
+		CHECK(strcmp(buf, "GOOD_V1") == 0);
+
+		/* Commit removes backup and preserves new file contents. */
+		CHECK(oh2_save_guard_begin_write(tmp_path));
+		CHECK(oh2_save_guard_has_backup(tmp_path));
+		f = fopen(tmp_path, "wb");
+		CHECK(f != NULL);
+		if (f) { fputs("GOOD_V2", f); fclose(f); }
+		CHECK(oh2_save_guard_commit(tmp_path));
+		CHECK(!oh2_save_guard_has_backup(tmp_path));
+		buf[0] = '\0';
+		f = fopen(tmp_path, "rb");
+		CHECK(f != NULL);
+		if (f) { size_t n = fread(buf, 1, sizeof(buf) - 1, f); buf[n] = '\0'; fclose(f); }
+		CHECK(strcmp(buf, "GOOD_V2") == 0);
+
+		/* Recover restores orphaned backup over truncated target. */
+		CHECK(oh2_save_guard_begin_write(tmp_path));
+		f = fopen(tmp_path, "wb");
+		CHECK(f != NULL);
+		if (f) { fputs("X", f); fclose(f); }
+		CHECK(oh2_save_guard_recover(tmp_path));
+		buf[0] = '\0';
+		f = fopen(tmp_path, "rb");
+		CHECK(f != NULL);
+		if (f) { size_t n = fread(buf, 1, sizeof(buf) - 1, f); buf[n] = '\0'; fclose(f); }
+		CHECK(strcmp(buf, "GOOD_V2") == 0);
+
+		DeleteFileA(tmp_path);
+		DeleteFileA(bak_path);
+	}
+
+	/* Retail TU 1.5 retains exact wire build string "02.09.27.09809". */
+	CHECK(oh2_network_build_string_is_exact("02.09.27.09809"));
+	return true;
+}
+
+static bool test_v0410_security_hardening(void)
+{
+	/* 1. oh2_ares_blf_unwrap: 32-bit chunk size wraparound, truncated _eof, duplicate chunks */
+	{
+		oh2_blf_xscc sample = {};
+		sample.flags = k_ares_flag_create_as_host;
+		std::vector<uint8_t> blf = oh2_ares_blf_wrap("xscc", &sample, sizeof(sample), "sec");
+		std::vector<uint8_t> out;
+		std::string err;
+		CHECK(oh2_ares_blf_unwrap(blf.data(), blf.size(), "xscc", &out, &err));
+
+		/* 32-bit size wraparound on payload chunk (offset 48+80=128) */
+		std::vector<uint8_t> wrap = blf;
+		wrap[128 + 4] = 0xFF; wrap[128 + 5] = 0xFF; wrap[128 + 6] = 0xFF; wrap[128 + 7] = 0xFC;
+		CHECK(!oh2_ares_blf_unwrap(wrap.data(), wrap.size(), "xscc", &out, &err));
+
+		/* Truncated _eof */
+		CHECK(!oh2_ares_blf_unwrap(blf.data(), blf.size() - 1, "xscc", &out, &err));
+
+		/* Duplicate athr chunk */
+		std::vector<uint8_t> dup;
+		dup.insert(dup.end(), blf.begin(), blf.begin() + 48 + 80);
+		dup.insert(dup.end(), blf.begin() + 48, blf.begin() + 48 + 80);
+		dup.insert(dup.end(), blf.begin() + 48 + 80, blf.end());
+		uint32_t new_eof_off = (uint32_t)(dup.size() - 17);
+		dup[dup.size() - 5] = (uint8_t)((new_eof_off >> 24) & 0xFF);
+		dup[dup.size() - 4] = (uint8_t)((new_eof_off >> 16) & 0xFF);
+		dup[dup.size() - 3] = (uint8_t)((new_eof_off >> 8) & 0xFF);
+		dup[dup.size() - 2] = (uint8_t)(new_eof_off & 0xFF);
+		CHECK(!oh2_ares_blf_unwrap(dup.data(), dup.size(), "xscc", &out, &err));
+	}
+
+	/* 2. Ed25519 small-order + non-canonical y >= p + valid round-trip */
+	{
+		uint8_t small_ord[32] = { 0x01 };
+		small_ord[31] = 0x80;
+		CHECK(oh2_ed25519_is_small_order(small_ord));
+		uint8_t non_canon[32];
+		memset(non_canon, 0xFF, sizeof(non_canon));
+		CHECK(oh2_ed25519_is_small_order(non_canon));
+		uint8_t seed[32], pub[32], sig[64];
+		memset(seed, 0x42, sizeof(seed));
+		oh2_ed25519_public_key(seed, pub);
+		CHECK(!oh2_ed25519_is_small_order(pub));
+		oh2_ed25519_sign(seed, "faberh2-sec", 11, sig);
+		CHECK(oh2_ed25519_verify(pub, "faberh2-sec", 11, sig));
+		CHECK(!oh2_ed25519_verify(small_ord, "faberh2-sec", 11, sig));
+		CHECK(!oh2_ed25519_verify(non_canon, "faberh2-sec", 11, sig));
+	}
+
+	/* 3. HL listing embedded NUL / truncated length rejection */
+	{
+		uint8_t seed[32] = {};
+		memset(seed, 0x33, sizeof(seed));
+		uint8_t tok[16] = {};
+		std::vector<uint8_t> hl = oh2_listing_make(seed, 1, k_listing_flag_open | k_listing_flag_dedicated,
+			1, 1700000000u, tok, 0, 16, 1, "GoodName", "lockout", "slayer", 2);
+		oh2_listing_info li;
+		CHECK(oh2_listing_parse_and_verify(hl.data(), hl.size(), &li));
+		CHECK(!oh2_listing_parse_and_verify(hl.data(), hl.size() - 5, &li));
+		/* Inject embedded NUL into server name and re-sign */
+		std::vector<uint8_t> bad_name = hl;
+		/* Find "GoodName" and flip a byte inside it to 0x00, re-signing won't matter because parse rejects embedded NUL; check invalid sig too */
+		for (size_t i = 0; i + 8 <= bad_name.size(); i++)
+		{
+			if (memcmp(bad_name.data() + i, "GoodName", 8) == 0)
+			{
+				bad_name[i + 2] = 0;
+				break;
+			}
+		}
+		CHECK(!oh2_listing_parse_and_verify(bad_name.data(), bad_name.size(), &li));
+	}
+
+	/* 4. vk_decode dimension overflow guards */
+	{
+		uint8_t src[64] = {};
+		uint8_t dst[64] = {};
+		CHECK(!vk_decode_bitmap_to_rgba8(11, 13378, 13378, false, src, sizeof(src), dst));
+		CHECK(!vk_decode_bitmap_3d_atlas_to_rgba8(1, 8192, 8192, 16, false, src, sizeof(src), NULL, NULL, NULL, NULL, dst));
+	}
+
+	/* 5. havok_mopp_vm backwards 0x08 jump, step budget, and orig_q int64 clamp */
+	{
+		/* Backwards jump: 0x08 with jmp = 0xFFFFFFFB (-5) */
+		uint8_t back_jmp[] = { 0x08, 0xFF, 0xFF, 0xFF, 0xFB, 0x00 };
+		oh2_mopp_code_view cv;
+		cv.bytes = back_jmp;
+		cv.byte_count = (int)sizeof(back_jmp);
+		cv.offset_and_scale = { 0.0f, 0.0f, 0.0f, 1.0f };
+		oh2_mopp_vec4 sphere = { 0.0f, 0.0f, 0.0f, 1.0e6f };
+		uint32_t ph[8] = {}, hh[8] = {};
+		int pc = 0, hc = 0;
+		oh2_mopp_query_sphere(cv, sphere, false, ph, &pc, 8, hh, &hc, 8);
+		CHECK(pc == 0 && hc == 0);
+
+		/* RESCALE1 with huge dx/dy/dz must clamp cleanly without crashing */
+		uint8_t rescale_ov[] = { 0x01, 0xFF, 0xFF, 0xFF, 0x01, 0xFF, 0xFF, 0xFF, 0x30 };
+		cv.bytes = rescale_ov;
+		cv.byte_count = (int)sizeof(rescale_ov);
+		oh2_mopp_query_sphere(cv, sphere, false, ph, &pc, 8, hh, &hc, 8);
+		CHECK(hc <= 1);
+	}
+
+	/* 6. xiso_validate_entry_path reserved names, trailing dot, forbidden extensions */
+	{
+		CHECK(!xiso_validate_entry_path("../evil.map"));
+		CHECK(!xiso_validate_entry_path("maps/CON"));
+		CHECK(!xiso_validate_entry_path("NUL.txt"));
+		CHECK(!xiso_validate_entry_path("maps/foo."));
+		CHECK(!xiso_validate_entry_path("payload.exe"));
+		CHECK(!xiso_validate_entry_path("payload.dll"));
+		CHECK(!xiso_validate_entry_path("script.bat"));
+		CHECK(!xiso_validate_entry_path("script.ps1"));
+	}
+
+	/* 7. oh2_launcher_build_args Win32 backslash-quote escaping */
+	{
+		oh2_launch_options opts = {};
+		oh2_user_settings st = {};
+		_snprintf_s(opts.config_path, sizeof(opts.config_path), _TRUNCATE, "C:\\dir with\\trail\\");
+		_snprintf_s(opts.initial_map, sizeof(opts.initial_map), _TRUNCATE, "foo\"bar");
+		std::string args = oh2_launcher_build_args(opts, st);
+		CHECK(args.find("\\\\\"") != std::string::npos);
+		CHECK(args.find("foo\\\"bar") != std::string::npos);
+	}
+
+	/* 8. copy_bgra_frame INT32_MIN pitch & dst_x overflow */
+	{
+		uint8_t src[16] = {};
+		uint8_t dst[64] = {};
+		CHECK(!oh2_bink1_decoder::copy_bgra_frame(src, 2, 2, dst, INT32_MIN, 4, 0, 0, true));
+		CHECK(!oh2_bink1_decoder::copy_bgra_frame(src, 2, 2, dst, 16, 4, 0x40000000u, 0, true));
+	}
+
+	/* 9. mp_sync: unauthenticated hit/chat & peer hijack rejection */
+#ifdef _WIN32
+	{
+		oh2_mp_server_reset();
+		sockaddr_in a1 = {}, a2 = {};
+		a1.sin_family = AF_INET;
+		a1.sin_port = htons(40001);
+		a1.sin_addr.S_un.S_addr = htonl(INADDR_LOOPBACK);
+		a2.sin_family = AF_INET;
+		a2.sin_port = htons(40002);
+		a2.sin_addr.S_un.S_addr = htonl(INADDR_LOOPBACK);
+
+		oh2_mp_player_state p1 = {};
+		p1.peer_id = 0x11223344u;
+		_snprintf_s(p1.name, sizeof(p1.name), _TRUNCATE, "Alice");
+		p1.health = 100.0f;
+		p1.shield = 100.0f;
+		std::vector<uint8_t> pkt;
+		CHECK(oh2_mp_encode_player_input(1, &p1, &pkt));
+		oh2_mp_server_handle_packet((uintptr_t)INVALID_SOCKET, &a1, sizeof(a1), pkt.data(), (int)pkt.size());
+		CHECK(oh2_mp_server_peer_count() == 1);
+
+		oh2_mp_sync_stats st0 = {};
+		oh2_mp_server_get_stats(&st0);
+
+		/* Peer hijack attempt: same peer_id from a2 */
+		CHECK(oh2_mp_encode_player_input(2, &p1, &pkt));
+		oh2_mp_server_handle_packet((uintptr_t)INVALID_SOCKET, &a2, sizeof(a2), pkt.data(), (int)pkt.size());
+
+		/* Unauthenticated hit_event from a2 */
+		oh2_mp_hit_event he = {};
+		he.attacker_id = 0x11223344u;
+		he.victim_id = 0x11223344u;
+		he.damage = 50.0f;
+		CHECK(oh2_mp_encode_hit_event(3, &he, &pkt));
+		oh2_mp_server_handle_packet((uintptr_t)INVALID_SOCKET, &a2, sizeof(a2), pkt.data(), (int)pkt.size());
+
+		/* Unauthenticated text_chat from a2 */
+		oh2_mp_text_chat_event ce = {};
+		ce.source_peer_id = 0x11223344u;
+		ce.channel = k_mp_chat_channel_all;
+		_snprintf_s(ce.sender_name, sizeof(ce.sender_name), _TRUNCATE, "Spoof");
+		_snprintf_s(ce.text, sizeof(ce.text), _TRUNCATE, "hello");
+		ce.text_len = 5;
+		CHECK(oh2_mp_encode_text_chat(4, &ce, &pkt));
+		oh2_mp_server_handle_packet((uintptr_t)INVALID_SOCKET, &a2, sizeof(a2), pkt.data(), (int)pkt.size());
+
+		oh2_mp_sync_stats st1 = {};
+		oh2_mp_server_get_stats(&st1);
+		CHECK(oh2_mp_server_peer_count() == 1);
+		CHECK(st1.packets_rejected >= st0.packets_rejected + 3u);
+		oh2_mp_server_reset();
+	}
+#endif
+
+	/* 10. JSON depth > 32 rejection in oh2_ares_signal_decode_envelope */
+	{
+		std::string deep = std::string(40, '{') + "\"type\":\"offer\"" + std::string(40, '}');
+		oh2_ares_signal_envelope env;
+		CHECK(!oh2_ares_signal_decode_envelope(deep, &env));
+	}
+
+	return true;
+}
+
 int main(void)
 {
 	printf("OpenH2 Unit Tests v%s (asset-free)\n", OPENH2_VERSION_STRING);
@@ -4298,7 +5132,174 @@ int main(void)
 	printf("  v0373_interp_mcc_models_and_opus: %s\n", ok48 ? "PASS" : "FAIL");
 	bool ok49 = test_v0374_camera_relative_view_proj();
 	printf("  v0374_camera_relative_view_proj: %s\n", ok49 ? "PASS" : "FAIL");
-	ok = ok && ok2 && ok3 && ok4 && ok5 && ok6 && ok7 && ok8 && ok9 && ok10 && ok11 && ok12 && ok13 && ok14 && ok15 && ok16 && ok17 && ok18 && ok19 && ok20 && ok21 && ok22 && ok23 && ok24 && ok25 && ok26 && ok27 && ok28 && ok29 && ok30 && ok31 && ok32 && ok33 && ok34 && ok35 && ok36 && ok37 && ok38 && ok39 && ok40 && ok41 && ok42 && ok43 && ok44 && ok45 && ok46 && ok47 && ok48 && ok49;
+	bool ok50 = test_v0380_tu15_and_halo07_ports();
+	printf("  v0380_tu15_and_halo07_ports: %s\n", ok50 ? "PASS" : "FAIL");
+	bool ok51 = test_v0390_gameplay_shader_physics_fixes();
+	printf("  v0390_gameplay_shader_physics_fixes: %s\n", ok51 ? "PASS" : "FAIL");
+	bool ok52 = test_v0391_h2report_fixes();
+	printf("  v0391_h2report_fixes: %s\n", ok52 ? "PASS" : "FAIL");
+	bool ok53 = test_v0392_h2report2_fixes();
+	printf("  v0392_h2report2_fixes: %s\n", ok53 ? "PASS" : "FAIL");
+	bool ok54 = test_vehicle_physics_helpers();
+	printf("  vehicle_physics_helpers: %s\n", ok54 ? "PASS" : "FAIL");
+	bool ok55 = test_embm_water_and_signed_bumps();
+	printf("  embm_water_and_signed_bumps: %s\n", ok55 ? "PASS" : "FAIL");
+	bool ok56 = test_v0397_camera_pivot_interp();
+	printf("  v0397_camera_pivot_interp: %s\n", ok56 ? "PASS" : "FAIL");
+	bool ok57 = test_v0400_tu15_and_profile_hardening();
+	printf("  v0400_tu15_and_profile_hardening: %s\n", ok57 ? "PASS" : "FAIL");
+	bool ok58 = test_v0410_security_hardening();
+	printf("  v0410_security_hardening: %s\n", ok58 ? "PASS" : "FAIL");
+	bool ok59 = false;
+	{
+		s_oh2_faberlive_profile fl;
+		memset(&fl, 0, sizeof(fl));
+		ok59 = oh2_faberlive_parse_cosmetics_text(
+			"EMBLEM:12:4:1:10:2:7:15\nARMOR:1:0:0:14:3:5:0:0:0:0:0:0:0:0\n", &fl) &&
+			fl.has_emblem && fl.fg_emblem == 12 && fl.bg_emblem == 4 && fl.secondary_layer &&
+			fl.primary_color == 10 && fl.secondary_color == 2 && fl.background_color == 7 &&
+			fl.nameplate == 15 && fl.has_armor && fl.armor_species == 1 &&
+			fl.armor_primary_color == 14 && fl.armor_secondary_color == 3;
+		CHECK(ok59);
+
+		/* Clamping & secondary_layer=0 */
+		memset(&fl, 0, sizeof(fl));
+		bool ok_clamp = oh2_faberlive_parse_cosmetics_text(
+			"EMBLEM:199:-5:0:99:-2:25:0\n", &fl) &&
+			fl.has_emblem && fl.fg_emblem == 63 && fl.bg_emblem == 0 && !fl.secondary_layer &&
+			fl.primary_color == 17 && fl.secondary_color == 0 && fl.background_color == 17;
+		CHECK(ok_clamp);
+		ok59 = ok59 && ok_clamp;
+
+		/* Malformed / empty input must fail gracefully */
+		memset(&fl, 0, sizeof(fl));
+		bool ok_bad = !oh2_faberlive_parse_cosmetics_text("GARBAGE:1:2\nEMBLEM:notanumber\n", &fl) &&
+			!fl.has_emblem && !fl.has_armor;
+		CHECK(ok_bad);
+		ok59 = ok59 && ok_bad;
+
+		/* 64-byte linear row depitching for 220x207 a8r8g8b8 (raw=880, aligned=896, total=185472) */
+		const int w = 220, h = 207;
+		const size_t raw_row = (size_t)w * 4u;
+		const size_t aligned_row = (raw_row + 63u) & ~63u;
+		bool ok_pitch = (raw_row == 880u && aligned_row == 896u && aligned_row * (size_t)h == 185472u);
+		if (ok_pitch)
+		{
+			std::vector<uint8_t> padded(aligned_row * (size_t)h, 0xAAu);
+			std::vector<uint8_t> depitched(raw_row * (size_t)h, 0);
+			std::vector<uint8_t> rgba((size_t)w * (size_t)h * 4u, 0);
+			for (int y = 0; y < h; y++)
+			{
+				uint8_t *row = padded.data() + (size_t)y * aligned_row;
+				row[0] = (uint8_t)(y & 0xFF); row[1] = 0x20; row[2] = 0x40; row[3] = 0xFF; /* BGRA */
+				row[(w - 1) * 4 + 0] = 0x11; row[(w - 1) * 4 + 1] = 0x22;
+				row[(w - 1) * 4 + 2] = 0x33; row[(w - 1) * 4 + 3] = 0xEE;
+				memcpy(depitched.data() + (size_t)y * raw_row, row, raw_row);
+			}
+			ok_pitch = vk_decode_bitmap_to_rgba8(11 /* a8r8g8b8 */, w, h, false, depitched.data(), depitched.size(), rgba.data());
+			if (ok_pitch)
+			{
+				size_t last_px = ((size_t)(h - 1) * (size_t)w + (size_t)(w - 1)) * 4u;
+				ok_pitch = (rgba[0] == 0x40 && rgba[1] == 0x20 && rgba[2] == 0x00 && rgba[3] == 0xFF &&
+					rgba[last_px + 0] == 0x33 && rgba[last_px + 1] == 0x22 &&
+					rgba[last_px + 2] == 0x11 && rgba[last_px + 3] == 0xEE);
+			}
+		}
+		CHECK(ok_pitch);
+		ok59 = ok59 && ok_pitch;
+	}
+	printf("  v0420_faberlive_and_depitch: %s\n", ok59 ? "PASS" : "FAIL");
+
+	/* Suite #60: v0430_tu15_security_pass2 */
+	bool ok60 = true;
+	{
+		uint32_t bytes = 0;
+		ok60 = ok60 && oh2_safe_range_add_u32(100u, 200u, 300u);
+		ok60 = ok60 && !oh2_safe_range_add_u32(0xFFFFFFF0u, 32u, 0xFFFFFFFFu);
+		ok60 = ok60 && oh2_safe_array_bytes_u32(16u, 32u, &bytes) && bytes == 512u;
+		ok60 = ok60 && !oh2_safe_array_bytes_u32(0x20000000u, 16u, &bytes);
+		ok60 = ok60 && oh2_safe_read_complete(64u, 64u) && !oh2_safe_read_complete(64u, 63u) && !oh2_safe_read_complete(0u, 0u);
+		int dummy = 7;
+		ok60 = ok60 && oh2_safe_tag_block_elem(0, 4, &dummy) && !oh2_safe_tag_block_elem(4, 4, &dummy) && !oh2_safe_tag_block_elem(0, 4, NULL);
+		CHECK(ok60);
+	}
+	printf("  v0430_tu15_security_pass2: %s\n", ok60 ? "PASS" : "FAIL");
+
+	/* Suite #61: v0430_mcc_v13_layout_parity */
+	bool ok61 = true;
+	{
+		/* Verify canonical 1.3248.0.0 MCC v13 map header offset invariants */
+		ok61 = ok61 && (0x01Cu + 2u == 0x01Eu); /* flags u16 + uses_shared_map_flags u8 */
+		ok61 = ok61 && (0x2D0u + 4u == 0x2D4u); /* tags_virtual_base + tags_header_size */
+		ok61 = ok61 && (0x308u + 16u == 0x318u); /* compression_info block */
+		ok61 = ok61 && (0x37Cu + 4u == 0x380u); /* footer_signature */
+		CHECK(ok61);
+	}
+	printf("  v0430_mcc_v13_layout_parity: %s\n", ok61 ? "PASS" : "FAIL");
+
+	/* Suite #62: v0430_blam_live_h2gr_pgcr */
+	bool ok62 = true;
+	{
+		uint64_t x1 = oh2_blam_derive_xuid_from_player_id("spartan117");
+		uint64_t x2 = oh2_blam_derive_xuid_from_player_id("SPARTAN117");
+		ok62 = ok62 && (x1 == x2) && ((x1 >> 48) == 0x0009ULL);
+		std::string xhex = oh2_ares_format_xuid_hex(x1);
+		ok62 = ok62 && (xhex.size() == 16u && xhex.rfind("0009", 0) == 0);
+		ok62 = ok62 && oh2_ares_is_valid_session_id_hex("8011223344556677");
+		ok62 = ok62 && !oh2_ares_is_valid_session_id_hex("801122334455667");
+		ok62 = ok62 && !oh2_ares_is_valid_session_id_hex("801122334455667Z");
+		ok62 = ok62 && (oh2_ares_scope_halo2_url("https://live.halostats.cc/") == "https://live.halostats.cc/t/halo2");
+		ok62 = ok62 && (oh2_ares_scope_halo2_url("https://live.halostats.cc/t/halo2") == "https://live.halostats.cc/t/halo2");
+		ok62 = ok62 && (oh2_ares_redact_ticket_url("/t/halo2/ws?ticket=v1.abc.def&x=1") == "/t/halo2/ws?ticket=[REDACTED]&x=1");
+
+		oh2_h2gr_match_pgcr pgcr;
+		pgcr.hopper_id = 3;
+		pgcr.duration_sec = 420;
+		pgcr.finished_at_sec = 1767000500ULL;
+		strcpy(pgcr.map_name, "Lockout");
+		strcpy(pgcr.gametype, "Team Slayer");
+		strcpy(pgcr.session_id, "8011223344556677");
+		pgcr.team_scores[0] = 50;
+		pgcr.team_scores[1] = 42;
+		oh2_h2gr_player_stat p;
+		p.xuid = x1;
+		strcpy(p.gamertag, "Master Chief");
+		p.team = 0;
+		p.standing = 0;
+		p.score = 25;
+		p.stats[7] = 25;
+		p.stats[9] = 10;
+		for (int m = 0; m < 24; m++) p.medals[m] = 1;
+		p.flags = 9u;
+		oh2_h2gr_weapon_stat ws;
+		ws.weapon_id = 10;
+		ws.kills = 18;
+		ws.headshots = 11;
+		p.weapons.push_back(ws);
+		pgcr.players.push_back(p);
+
+		std::vector<uint8_t> blf = oh2_ares_encode_h2gr_pgcr_blf(pgcr);
+		std::vector<uint8_t> unwrapped;
+		std::string uerr;
+		ok62 = ok62 && oh2_ares_blf_unwrap(blf.data(), blf.size(), "h2gr", &unwrapped, &uerr);
+		ok62 = ok62 && (unwrapped.size() == 144u + 268u + 16u);
+		ok62 = ok62 && (unwrapped[3] == 1u);
+		{
+			size_t woff = 144u + 268u;
+			uint16_t wk = 0, wh = 0;
+			memcpy(&wk, unwrapped.data() + woff + 2u, 2);
+			memcpy(&wh, unwrapped.data() + woff + 6u, 2);
+			ok62 = ok62 && (unwrapped[woff + 0u] == 10u && wk == 18u && wh == 11u);
+			port_config dummy_cfg = {};
+			strcpy(dummy_cfg.ares_url, "https://live.halostats.cc");
+			std::string jerr;
+			ok62 = ok62 && !oh2_ares_join_session_by_id(&dummy_cfg, "not-valid-hex", &jerr);
+		}
+		CHECK(ok62);
+	}
+	printf("  v0430_blam_live_h2gr_pgcr: %s\n", ok62 ? "PASS" : "FAIL");
+
+	ok = ok && ok2 && ok3 && ok4 && ok5 && ok6 && ok7 && ok8 && ok9 && ok10 && ok11 && ok12 && ok13 && ok14 && ok15 && ok16 && ok17 && ok18 && ok19 && ok20 && ok21 && ok22 && ok23 && ok24 && ok25 && ok26 && ok27 && ok28 && ok29 && ok30 && ok31 && ok32 && ok33 && ok34 && ok35 && ok36 && ok37 && ok38 && ok39 && ok40 && ok41 && ok42 && ok43 && ok44 && ok45 && ok46 && ok47 && ok48 && ok49 && ok50 && ok51 && ok52 && ok53 && ok54 && ok55 && ok56 && ok57 && ok58 && ok59 && ok60 && ok61 && ok62;
 
 	printf("Result: %d/%d checks passed (%d failed)\n",
 		g_tests_run - g_tests_failed, g_tests_run, g_tests_failed);

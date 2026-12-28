@@ -51,6 +51,7 @@ struct port_config
 	uint64_t ares_xuid;
 	bool ares_matchmake;
 	bool ares_test;
+	char join_session_id[32];
 	/* Milestone 13: persistent config.toml & F10 options */
 	int window_width;
 	int window_height;
@@ -72,6 +73,8 @@ struct port_config
 	char dump_trace_path[512];
 	int network_compat_mode; /* 0 = retail (type 4 default), 1 = profile (type 3 fallback) */
 	bool utility_drive_cache;
+	bool tu15_mp_balance; /* true = Bungie TU1.5 v1.1 MP tag/netpoint balance (default); false = stock Xbox v1.0 */
+	bool xbox_authentic; /* true = authentic 2004 Xbox mode (keeps FaberLive profile sync isolated) */
 	bool show_options;
 	/* Per-player desktop bindings (outside Xbox profile saves) */
 	oh2_kbm_bindings kbm_bindings;
@@ -116,5 +119,12 @@ bool port_async_test_flag(bool volatile const *flag);
 bool port_use_high_precision_frame_time(void);
 double port_qpc_step_seconds(void);
 void port_qpc_reset(void);
+
+/* halo07-modeled achievement telemetry hooks implemented in port/src/networking/halostats_telemetry.cpp */
+void oh2_achievement_event_campaign_level_complete(char const *map_name, int difficulty, uint32_t duration_seconds, bool laso_active);
+void oh2_achievement_event_weapon_picked_up(char const *weapon_tag_name);
+void oh2_achievement_event_multiplayer_kill(char const *weapon_tag_name, bool dual_wielding, bool is_bxr_combo);
+void oh2_achievement_event_medal_received(char const *medal_key);
+void oh2_achievement_event_multiplayer_match_complete(bool won, int kills, int deaths, int assists);
 
 #endif // __PORT_RUNTIME_H__

@@ -11,6 +11,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <winhttp.h>
 
 #include "ares_live_client.h"
 #include "ed25519.h"
@@ -23,15 +24,80 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
 
-static char const k_multipart_boundary[] = "----OpenH2AresBoundary7M";
 static char const k_ws_guid[] = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 static char const k_blam_title_headers[] = "X-Blam-Title-Id: 4D530064\r\nX-Blam-Game-Id: 2\r\n";
+static std::mutex g_ticket_mtx;
+static std::string g_blam_live_ticket;
+
+static std::string get_ticket_copy(void)
+{
+	std::lock_guard<std::mutex> lk(g_ticket_mtx);
+	if (!g_blam_live_ticket.empty()) return g_blam_live_ticket;
+	char buf[1024] = {};
+	DWORD n = GetEnvironmentVariableA("HALO_FABER_BLAM_LIVE_TICKET", buf, (DWORD)sizeof(buf));
+	if (n > 0 && n < sizeof(buf)) return std::string(buf, n);
+	return "";
+}
+
+static std::string build_blam_headers(char const *extra_crlf)
+{
+	std::string hdrs = extra_crlf ? extra_crlf : "";
+	hdrs += k_blam_title_headers;
+	std::string tok = get_ticket_copy();
+	if (!tok.empty() && tok.size() <= 1024u)
+	{
+		bool clean = true;
+		for (unsigned char c : tok)
+		{
+			if (c <= 0x20u || c == 0x7Fu) { clean = false; break; }
+		}
+		if (clean) hdrs += "X-Faber-Ticket: " + tok + "\r\n";
+	}
+	return hdrs;
+}
+
+static bool has_ctrl_or_ws(std::string const &s)
+{
+	for (unsigned char c : s)
+	{
+		if (c <= 0x20u || c == 0x7Fu) return true;
+	}
+	return false;
+}
+
+static bool is_loopback_host(std::string const &host)
+{
+	return _stricmp(host.c_str(), "127.0.0.1") == 0 ||
+		_stricmp(host.c_str(), "localhost") == 0 ||
+		_stricmp(host.c_str(), "::1") == 0 ||
+		_stricmp(host.c_str(), "[::1]") == 0;
+}
+
+static bool allow_insecure_http_env(void)
+{
+	char allow_http[8] = "";
+	DWORD an = GetEnvironmentVariableA("HALO_FABER_ALLOW_INSECURE_HTTP", allow_http, (DWORD)sizeof(allow_http));
+	return (an == 1 && allow_http[0] == '1');
+}
+
+static std::wstring utf8_to_wide_ares(std::string const &s)
+{
+	if (s.empty()) return L"";
+	int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), NULL, 0);
+	if (n <= 0) return L"";
+	std::wstring w((size_t)n, L'\0');
+	MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), &w[0], n);
+	return w;
+}
 
 /* ---------- big-endian helpers */
 
@@ -117,18 +183,26 @@ void oh2_sha1(void const *data, size_t len, uint8_t out20[20])
 
 std::string trim_base_url(char const *base_url)
 {
-	std::string s = base_url ? base_url : "";
-	while (!s.empty() && s.back() == '/') s.pop_back();
-	return s;
+	return oh2_ares_scope_halo2_url(base_url);
 }
 
-bool parse_url_host_port(char const *base_url, std::string *out_host, uint16_t *out_port, std::string *out_base_path)
+bool parse_url_host_port(char const *base_url, std::string *out_host, uint16_t *out_port, std::string *out_base_path, bool *out_tls = nullptr)
 {
 	if (!base_url || !base_url[0]) return false;
 	std::string u = base_url;
+	bool is_tls = false;
 	size_t scheme_pos = u.find("://");
 	if (scheme_pos != std::string::npos)
 	{
+		std::string scheme = u.substr(0, scheme_pos);
+		if (_stricmp(scheme.c_str(), "https") == 0 || _stricmp(scheme.c_str(), "wss") == 0)
+		{
+			is_tls = true;
+		}
+		else if (_stricmp(scheme.c_str(), "http") != 0 && _stricmp(scheme.c_str(), "ws") != 0)
+		{
+			return false;
+		}
 		u = u.substr(scheme_pos + 3);
 	}
 	size_t slash_pos = u.find('/');
@@ -136,19 +210,21 @@ bool parse_url_host_port(char const *base_url, std::string *out_host, uint16_t *
 	std::string base_path = (slash_pos == std::string::npos) ? "" : u.substr(slash_pos);
 	while (!base_path.empty() && base_path.back() == '/') base_path.pop_back();
 
-	uint16_t port = k_ares_default_port;
+	uint16_t port = is_tls ? 443 : k_ares_default_port;
 	std::string host = hostport;
 	size_t colon = hostport.rfind(':');
 	if (colon != std::string::npos)
 	{
 		host = hostport.substr(0, colon);
 		int p = atoi(hostport.substr(colon + 1).c_str());
-		if (p > 0 && p <= 65535) port = (uint16_t)p;
+		if (p <= 0 || p > 65535) return false;
+		port = (uint16_t)p;
 	}
-	if (host.empty()) return false;
+	if (host.empty() || has_ctrl_or_ws(host) || has_ctrl_or_ws(base_path)) return false;
 	if (out_host) *out_host = host;
 	if (out_port) *out_port = port;
 	if (out_base_path) *out_base_path = base_path;
+	if (out_tls) *out_tls = is_tls;
 	return true;
 }
 
@@ -162,20 +238,20 @@ std::string json_escape(std::string const &s)
 		else if (c == '\n') out += "\\n";
 		else if (c == '\r') out += "\\r";
 		else if (c == '\t') out += "\\t";
+		else if (c < 0x20u)
+		{
+			char hex[8];
+			_snprintf_s(hex, sizeof(hex), _TRUNCATE, "\\u%04x", (unsigned)c);
+			out += hex;
+		}
 		else out.push_back((char)c);
 	}
 	return out;
 }
 
-bool json_extract_string(std::string const &json, char const *key, std::string *out)
+static bool json_parse_string_token(std::string const &json, size_t *io_pos, std::string *out)
 {
-	std::string needle = std::string("\"") + key + "\"";
-	size_t pos = json.find(needle);
-	if (pos == std::string::npos) return false;
-	pos = json.find(':', pos + needle.size());
-	if (pos == std::string::npos) return false;
-	pos++;
-	while (pos < json.size() && (json[pos] == ' ' || json[pos] == '\t' || json[pos] == '\r' || json[pos] == '\n')) pos++;
+	size_t pos = *io_pos;
 	if (pos >= json.size() || json[pos] != '"') return false;
 	pos++;
 	std::string val;
@@ -195,8 +271,67 @@ bool json_extract_string(std::string const &json, char const *key, std::string *
 		}
 		pos++;
 	}
-	if (out) *out = val;
+	if (pos >= json.size() || json[pos] != '"') return false;
+	*io_pos = pos + 1;
+	if (out) *out = std::move(val);
 	return true;
+}
+
+bool json_extract_string(std::string const &json, char const *key, std::string *out)
+{
+	if (!key || !key[0]) return false;
+	size_t pos = 0;
+	int depth = 0;
+	bool expect_key = false;
+	while (pos < json.size())
+	{
+		char c = json[pos];
+		if (c == ' ' || c == '\t' || c == '\r' || c == '\n') { pos++; continue; }
+		if (c == '{')
+		{
+			depth++;
+			if (depth > 32) return false;
+			expect_key = (depth == 1);
+			pos++;
+			continue;
+		}
+		if (c == '}')
+		{
+			if (depth == 0) return false;
+			depth--;
+			expect_key = false;
+			pos++;
+			continue;
+		}
+		if (c == ',' && depth == 1)
+		{
+			expect_key = true;
+			pos++;
+			continue;
+		}
+		if (c == '"')
+		{
+			std::string tok;
+			if (!json_parse_string_token(json, &pos, &tok)) return false;
+			if (depth == 1 && expect_key)
+			{
+				expect_key = false;
+				while (pos < json.size() && (json[pos] == ' ' || json[pos] == '\t' || json[pos] == '\r' || json[pos] == '\n')) pos++;
+				if (pos < json.size() && json[pos] == ':')
+				{
+					pos++;
+					while (pos < json.size() && (json[pos] == ' ' || json[pos] == '\t' || json[pos] == '\r' || json[pos] == '\n')) pos++;
+					if (tok == key && pos < json.size() && json[pos] == '"')
+					{
+						return json_parse_string_token(json, &pos, out);
+					}
+				}
+			}
+			continue;
+		}
+		pos++;
+	}
+	return false;
 }
 
 void set_err(std::string *out_err, std::string const &msg)
@@ -212,10 +347,18 @@ bool ares_post_blf(
 	std::string *out_err)
 {
 	std::string url = trim_base_url(base_url) + route;
+	uint8_t b_rand[8];
+	oh2_random_bytes(b_rand, sizeof(b_rand));
+	char boundary[48];
+	_snprintf_s(boundary, sizeof(boundary), _TRUNCATE,
+		"----OpenH2Ares_%02x%02x%02x%02x%02x%02x%02x%02x",
+		b_rand[0], b_rand[1], b_rand[2], b_rand[3],
+		b_rand[4], b_rand[5], b_rand[6], b_rand[7]);
+
 	std::string body;
 	body.reserve(blf_bytes.size() + 256);
 	body += "--";
-	body += k_multipart_boundary;
+	body += boundary;
 	body += "\r\nContent-Disposition: form-data; name=\"upload\"; filename=\"upload.blf\"\r\n";
 	body += "Content-Type: application/octet-stream\r\n\r\n";
 	if (!blf_bytes.empty())
@@ -223,10 +366,10 @@ bool ares_post_blf(
 		body.append((char const *)blf_bytes.data(), blf_bytes.size());
 	}
 	body += "\r\n--";
-	body += k_multipart_boundary;
+	body += boundary;
 	body += "--\r\n";
 
-	std::string headers = std::string("Content-Type: multipart/form-data; boundary=") + k_multipart_boundary + "\r\n" + k_blam_title_headers;
+	std::string headers = build_blam_headers((std::string("Content-Type: multipart/form-data; boundary=") + boundary + "\r\n").c_str());
 	if (!oh2_http_request("POST", url.c_str(), headers.c_str(), body.data(), body.size(), out_resp, 5000))
 	{
 		set_err(out_err, std::string("HTTP request failed: ") + url);
@@ -293,6 +436,195 @@ bool recv_exact_timeout(SOCKET s, uint8_t *buf, size_t len, int timeout_ms)
 }
 
 } // namespace
+
+uint64_t oh2_blam_derive_xuid_from_player_id(char const *player_id)
+{
+	uint64_t h = 0xCBF29CE484222325ULL;
+	if (player_id)
+	{
+		for (size_t i = 0; player_id[i] != '\0'; i++)
+		{
+			unsigned char c = (unsigned char)player_id[i];
+			if (c >= 'a' && c <= 'z') c = (unsigned char)(c - 'a' + 'A');
+			h ^= (uint64_t)c;
+			h *= 0x100000001B3ULL;
+		}
+	}
+	return 0x0009000000000000ULL | (h & 0x0000FFFFFFFFFFFFULL);
+}
+
+std::string oh2_ares_format_xuid_hex(uint64_t xuid)
+{
+	char buf[17];
+	_snprintf_s(buf, sizeof(buf), _TRUNCATE, "%016llX", (unsigned long long)xuid);
+	return std::string(buf);
+}
+
+bool oh2_ares_is_valid_session_id_hex(char const *s)
+{
+	if (!s) return false;
+	for (int i = 0; i < 16; i++)
+	{
+		unsigned char c = (unsigned char)s[i];
+		bool ok = ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'));
+		if (!ok) return false;
+	}
+	return s[16] == '\0';
+}
+
+std::string oh2_ares_scope_halo2_url(char const *base_url)
+{
+	std::string s = base_url ? base_url : "";
+	while (!s.empty() && s.back() == '/') s.pop_back();
+	if (s.empty()) return s;
+	if (s.size() >= 8 && _stricmp(s.c_str() + s.size() - 8, "/t/halo2") == 0) return s;
+	if (s.find("/t/") != std::string::npos) return s;
+	return s + "/t/halo2";
+}
+
+void oh2_ares_set_ticket(char const *ticket)
+{
+	std::lock_guard<std::mutex> lk(g_ticket_mtx);
+	g_blam_live_ticket = (ticket && ticket[0]) ? ticket : "";
+}
+
+std::string oh2_ares_redact_ticket_url(std::string const &url)
+{
+	size_t pos = url.find("ticket=");
+	if (pos == std::string::npos) return url;
+	size_t end = url.find('&', pos);
+	if (end == std::string::npos) end = url.size();
+	return url.substr(0, pos + 7) + "[REDACTED]" + url.substr(end);
+}
+
+std::vector<uint8_t> oh2_ares_encode_h2gr_pgcr_blf(oh2_h2gr_match_pgcr const &match)
+{
+	static const size_t k_hdr_size = 144;
+	static const size_t k_player_fixed = 268;
+	static const size_t k_weapon_size = 16;
+	size_t p_count = std::min<size_t>(16u, match.players.size());
+	size_t total = k_hdr_size;
+	for (size_t i = 0; i < p_count; i++)
+	{
+		size_t wc = std::min<size_t>(16u, match.players[i].weapons.size());
+		total += k_player_fixed + wc * k_weapon_size;
+	}
+	std::vector<uint8_t> body(total, 0);
+	uint16_t ver = 1;
+	uint8_t mode = match.is_campaign ? 1u : 0u;
+	uint8_t pc = (uint8_t)p_count;
+	memcpy(body.data() + 0, &ver, 2);
+	body[2] = mode;
+	body[3] = pc;
+	memcpy(body.data() + 4, &match.hopper_id, 4);
+	memcpy(body.data() + 8, &match.duration_sec, 4);
+	memcpy(body.data() + 12, &match.finished_at_sec, 8);
+	memcpy(body.data() + 20, match.map_name, std::min<size_t>(31u, strnlen(match.map_name, 31u)));
+	memcpy(body.data() + 52, match.gametype, std::min<size_t>(31u, strnlen(match.gametype, 31u)));
+	memcpy(body.data() + 84, match.session_id, std::min<size_t>(16u, strnlen(match.session_id, 16u)));
+	for (int t = 0; t < 8; t++)
+	{
+		memcpy(body.data() + 108 + (size_t)t * 4, &match.team_scores[t], 4);
+	}
+
+	size_t off = k_hdr_size;
+	for (size_t i = 0; i < p_count; i++)
+	{
+		oh2_h2gr_player_stat const &p = match.players[i];
+		memcpy(body.data() + off + 0, &p.xuid, 8);
+		memcpy(body.data() + off + 8, p.gamertag, std::min<size_t>(15u, strnlen(p.gamertag, 15u)));
+		memcpy(body.data() + off + 24, &p.team, 2);
+		memcpy(body.data() + off + 26, &p.standing, 2);
+		memcpy(body.data() + off + 28, &p.score, 4);
+		memcpy(body.data() + off + 32, p.stats, 45u * 4u);
+		memcpy(body.data() + off + 212, p.medals, 24u * 2u);
+		uint8_t wc = (uint8_t)std::min<size_t>(16u, p.weapons.size());
+		body[off + 260] = wc;
+		memcpy(body.data() + off + 264, &p.flags, 4);
+		off += k_player_fixed;
+		for (size_t w = 0; w < wc; w++)
+		{
+			oh2_h2gr_weapon_stat const &ws = p.weapons[w];
+			body[off + 0] = ws.weapon_id;
+			memcpy(body.data() + off + 2, &ws.kills, 2);
+			memcpy(body.data() + off + 4, &ws.deaths, 2);
+			memcpy(body.data() + off + 6, &ws.headshots, 2);
+			memcpy(body.data() + off + 8, &ws.shots_fired, 4);
+			memcpy(body.data() + off + 12, &ws.shots_hit, 4);
+			off += k_weapon_size;
+		}
+	}
+	return oh2_ares_blf_wrap("h2gr", body.data(), body.size(), "h2_pgcr");
+}
+
+bool oh2_ares_upload_pgcr_blf(char const *base_url, std::vector<uint8_t> const &blf_bytes, std::string *out_err)
+{
+	if (!base_url || !base_url[0] || blf_bytes.empty()) return false;
+	oh2_http_response resp;
+	return ares_post_blf(base_url, "/upload_server/stats.ashx", blf_bytes, &resp, out_err);
+}
+
+void oh2_ares_upload_pgcr_blf_async(std::vector<uint8_t> blf_bytes)
+{
+#ifndef OPENH2_UNIT_TEST
+	if (blf_bytes.empty()) return;
+	std::string url;
+	port_config const *cfg = port_get_config();
+	if (cfg && cfg->ares_url[0])
+	{
+		url = cfg->ares_url;
+	}
+	else
+	{
+		char url_buf[512] = {};
+		DWORD un = GetEnvironmentVariableA("HALO_FABER_BLAM_LIVE_URL", url_buf, (DWORD)sizeof(url_buf));
+		if (un == 0 || un >= sizeof(url_buf)) return;
+		url.assign(url_buf, un);
+	}
+	std::thread([url, blf_bytes = std::move(blf_bytes)]() {
+		std::string err;
+		oh2_ares_upload_pgcr_blf(url.c_str(), blf_bytes, &err);
+	}).detach();
+#else
+	(void)blf_bytes;
+#endif
+}
+
+bool oh2_ares_update_session_slots(
+	char const *base_url,
+	char const *session_id_hex,
+	int filled_pub,
+	int filled_priv,
+	char const *map_name,
+	char const *gametype,
+	char const *host_gt,
+	std::string *out_err)
+{
+	if (!base_url || !base_url[0] || !oh2_ares_is_valid_session_id_hex(session_id_hex))
+	{
+		set_err(out_err, "Invalid session_id for slot sync");
+		return false;
+	}
+	char body[512];
+	_snprintf_s(body, sizeof(body), _TRUNCATE,
+		"{\"sessionId\":\"%s\",\"filledPublicSlots\":%d,\"filledPrivateSlots\":%d,"
+		"\"mapName\":\"%s\",\"gametype\":\"%s\",\"hostGamertag\":\"%s\"}",
+		session_id_hex,
+		std::max(0, filled_pub),
+		std::max(0, filled_priv),
+		json_escape(map_name ? map_name : "").c_str(),
+		json_escape(gametype ? gametype : "").c_str(),
+		json_escape(host_gt ? host_gt : "").c_str());
+	std::string url = oh2_ares_scope_halo2_url(base_url) + "/api/session/slots";
+	std::string headers = build_blam_headers("Content-Type: application/json\r\n");
+	oh2_http_response resp;
+	if (!oh2_http_request("POST", url.c_str(), headers.c_str(), body, strlen(body), &resp, 5000))
+	{
+		set_err(out_err, "POST /api/session/slots failed");
+		return false;
+	}
+	return resp.status_code >= 200 && resp.status_code < 300;
+}
 
 /* ---------- public helpers */
 
@@ -456,25 +788,40 @@ bool oh2_ares_blf_unwrap(
 	}
 	size_t off = 0;
 	bool saw_blf = false, saw_athr = false, saw_payload = false, saw_eof = false;
-	while (off + 12 <= len)
+	while (len >= 12 && off <= len - 12)
 	{
 		char const *magic = (char const *)(bytes + off);
 		uint32_t size = read_be32(bytes + off + 4);
-		if (size < 12 || off + size > len)
+		if (size < 12 || (size_t)size > len - off)
 		{
 			set_err(out_err, "Invalid BLF chunk size");
 			return false;
 		}
-		if (memcmp(magic, "_blf", 4) == 0 && off == 0)
+		if (memcmp(magic, "_blf", 4) == 0)
 		{
+			if (off != 0 || saw_blf)
+			{
+				set_err(out_err, "Duplicate or misplaced BLF _blf chunk");
+				return false;
+			}
 			saw_blf = true;
 		}
 		else if (memcmp(magic, "athr", 4) == 0)
 		{
+			if (saw_athr)
+			{
+				set_err(out_err, "Duplicate BLF athr chunk");
+				return false;
+			}
 			saw_athr = true;
 		}
 		else if (expected_magic4 && memcmp(magic, expected_magic4, 4) == 0)
 		{
+			if (saw_payload)
+			{
+				set_err(out_err, "Duplicate BLF payload chunk");
+				return false;
+			}
 			if (out_payload)
 			{
 				out_payload->assign(bytes + off + 12, bytes + off + size);
@@ -483,7 +830,7 @@ bool oh2_ares_blf_unwrap(
 		}
 		else if (memcmp(magic, "_eof", 4) == 0)
 		{
-			if (size < 17)
+			if (size < 17 || off > len - 17)
 			{
 				set_err(out_err, "Invalid BLF _eof chunk size");
 				return false;
@@ -512,8 +859,9 @@ bool oh2_ares_blf_unwrap(
 bool oh2_ares_get_ip(char const *base_url, std::string *out_ip, std::string *out_err)
 {
 	std::string url = trim_base_url(base_url) + "/ip";
+	std::string headers = build_blam_headers(NULL);
 	oh2_http_response resp;
-	if (!oh2_http_request("GET", url.c_str(), k_blam_title_headers, NULL, 0, &resp, 5000))
+	if (!oh2_http_request("GET", url.c_str(), headers.c_str(), NULL, 0, &resp, 5000))
 	{
 		set_err(out_err, "GET /ip failed");
 		return false;
@@ -555,8 +903,9 @@ bool oh2_ares_session_modify(char const *base_url, oh2_blf_xscm const &req, std:
 bool oh2_ares_session_search(char const *base_url, char const *transport, oh2_blf_xssr *out_resp, std::string *out_err)
 {
 	std::string url = trim_base_url(base_url) + "/api/session/search?transport=" + (transport && transport[0] ? transport : "direct");
+	std::string headers = build_blam_headers(NULL);
 	oh2_http_response resp;
-	if (!oh2_http_request("GET", url.c_str(), k_blam_title_headers, NULL, 0, &resp, 5000))
+	if (!oh2_http_request("GET", url.c_str(), headers.c_str(), NULL, 0, &resp, 5000))
 	{
 		set_err(out_err, "GET /api/session/search failed");
 		return false;
@@ -868,6 +1217,7 @@ bool oh2_ares_signal_on_envelope(
 	std::string *out_reply_json)
 {
 	if (!s || env.type.empty()) return false;
+	if (env.local_peer_id.size() > k_ares_host_peer_id_len || env.target_peer_id.size() > k_ares_host_peer_id_len) return false;
 	if (out_reply_json) out_reply_json->clear();
 
 	if (env.type == "registered")
@@ -919,6 +1269,7 @@ bool oh2_ares_signal_on_envelope(
 		{
 			return false;
 		}
+		if (s->remote_candidates.size() >= 64) return false;
 		s->remote_candidates.push_back(env.ice);
 		s->candidates_exchanged++;
 		if (s->state != k_ares_sig_connected) s->state = k_ares_sig_ice_gathering;
@@ -946,9 +1297,19 @@ bool oh2_ares_signal_on_envelope(
 
 struct oh2_ares_ws
 {
-	SOCKET sock;
+	SOCKET sock = INVALID_SOCKET;
+	HINTERNET hsession = NULL;
+	HINTERNET hconn = NULL;
+	HINTERNET hws = NULL;
 	std::string peer_id;
-	bool wsa_owned;
+	bool wsa_owned = false;
+
+	/* WinHTTP WS background reader queue so timeout_ms == 0 never blocks main loop */
+	std::mutex rx_mtx;
+	std::condition_variable rx_cv;
+	std::deque<std::string> rx_queue;
+	bool rx_closed = false;
+	std::thread rx_thread;
 };
 
 static bool ws_send_frame(SOCKET s, uint8_t opcode, uint8_t const *payload, size_t len)
@@ -957,95 +1318,237 @@ static bool ws_send_frame(SOCKET s, uint8_t opcode, uint8_t const *payload, size
 	return send_all(s, frame.data(), frame.size());
 }
 
+static bool ws_verify_http101_headers(std::string const &hdrs, std::string const &expected_accept)
+{
+	size_t line_end = hdrs.find("\r\n");
+	if (line_end == std::string::npos) return false;
+	std::string status = hdrs.substr(0, line_end);
+	if (status.size() < 13 || _strnicmp(status.c_str(), "HTTP/1.1 101 ", 13) != 0)
+	{
+		return false;
+	}
+	bool accept_ok = false;
+	size_t pos = line_end + 2;
+	while (pos < hdrs.size())
+	{
+		size_t next = hdrs.find("\r\n", pos);
+		if (next == std::string::npos || next == pos) break;
+		std::string line = hdrs.substr(pos, next - pos);
+		pos = next + 2;
+		size_t colon = line.find(':');
+		if (colon == std::string::npos) continue;
+		std::string name = line.substr(0, colon);
+		if (_stricmp(name.c_str(), "Sec-WebSocket-Accept") == 0)
+		{
+			size_t v = colon + 1;
+			while (v < line.size() && (line[v] == ' ' || line[v] == '\t')) v++;
+			size_t ve = line.size();
+			while (ve > v && (line[ve - 1] == ' ' || line[ve - 1] == '\t')) ve--;
+			accept_ok = (line.substr(v, ve - v) == expected_accept);
+			break;
+		}
+	}
+	return accept_ok;
+}
+
+bool oh2_ares_ws_connect_redirect_safe(HINTERNET hreq)
+{
+	DWORD redir = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+	return WinHttpSetOption(hreq, WINHTTP_OPTION_REDIRECT_POLICY, &redir, sizeof(redir)) == TRUE;
+}
+
 oh2_ares_ws *oh2_ares_ws_connect_and_register(char const *base_url, char const *peer_id, std::string *out_err)
 {
+	std::string scoped = oh2_ares_scope_halo2_url(base_url);
 	std::string host, base_path;
 	uint16_t port = k_ares_default_port;
-	if (!parse_url_host_port(base_url, &host, &port, &base_path))
+	bool is_tls = false;
+	if (!parse_url_host_port(scoped.c_str(), &host, &port, &base_path, &is_tls))
 	{
 		set_err(out_err, "Invalid ares URL for WebSocket");
 		return NULL;
 	}
-	if (!peer_id || strlen(peer_id) < 8)
+	if (!is_tls && !is_loopback_host(host) && !allow_insecure_http_env())
+	{
+		set_err(out_err, "Refusing insecure ws:// to non-loopback host");
+		return NULL;
+	}
+	std::string ws_ticket = get_ticket_copy();
+	std::string ws_path = base_path + "/ws";
+	if (!ws_ticket.empty() && ws_ticket.size() <= 1024u && !has_ctrl_or_ws(ws_ticket))
+	{
+		ws_path += "?ticket=" + ws_ticket;
+	}
+	if (!peer_id)
 	{
 		set_err(out_err, "Ares peer_id must be 8..128 chars");
 		return NULL;
 	}
-
-	WSADATA wsa = {};
-	if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0)
+	size_t peer_len = strlen(peer_id);
+	if (peer_len < 8 || peer_len > k_ares_host_peer_id_len || has_ctrl_or_ws(peer_id))
 	{
-		set_err(out_err, "WSAStartup failed");
-		return NULL;
-	}
-
-	char port_str[16];
-	_snprintf_s(port_str, sizeof(port_str), _TRUNCATE, "%u", (unsigned)port);
-	struct addrinfo hints = {};
-	hints.ai_family = AF_INET;
-	hints.ai_socktype = SOCK_STREAM;
-	struct addrinfo *res = NULL;
-	if (getaddrinfo(host.c_str(), port_str, &hints, &res) != 0 || !res)
-	{
-		WSACleanup();
-		set_err(out_err, "Failed to resolve Ares WS host");
-		return NULL;
-	}
-
-	SOCKET s = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
-	if (s == INVALID_SOCKET || connect(s, res->ai_addr, (int)res->ai_addrlen) != 0)
-	{
-		if (s != INVALID_SOCKET) closesocket(s);
-		freeaddrinfo(res);
-		WSACleanup();
-		set_err(out_err, "TCP connect to Ares /ws failed");
-		return NULL;
-	}
-	freeaddrinfo(res);
-
-	uint8_t key_raw[16];
-	oh2_random_bytes(key_raw, sizeof(key_raw));
-	std::string ws_key = oh2_base64_encode(key_raw, sizeof(key_raw));
-
-	std::string expected_accept = oh2_ws_compute_accept(ws_key.c_str());
-
-	std::string req = "GET " + base_path + "/ws HTTP/1.1\r\n";
-	req += "Host: " + host + ":" + port_str + "\r\n";
-	req += "Upgrade: websocket\r\n";
-	req += "Connection: Upgrade\r\n";
-	req += "Sec-WebSocket-Key: " + ws_key + "\r\n";
-	req += "Sec-WebSocket-Version: 13\r\n";
-	req += k_blam_title_headers;
-	req += "\r\n";
-	if (!send_all(s, (uint8_t const *)req.data(), req.size()))
-	{
-		closesocket(s);
-		WSACleanup();
-		set_err(out_err, "Failed sending WS upgrade request");
-		return NULL;
-	}
-
-	std::string hdrs;
-	char ch = 0;
-	DWORD start = GetTickCount();
-	while (hdrs.size() < 4096 && hdrs.find("\r\n\r\n") == std::string::npos)
-	{
-		if ((int)(GetTickCount() - start) > 5000) break;
-		if (!recv_exact_timeout(s, (uint8_t *)&ch, 1, 2000)) break;
-		hdrs.push_back(ch);
-	}
-	if (hdrs.find("101") == std::string::npos || hdrs.find(expected_accept) == std::string::npos)
-	{
-		closesocket(s);
-		WSACleanup();
-		set_err(out_err, "WS upgrade rejected or Sec-WebSocket-Accept mismatch");
+		set_err(out_err, "Ares peer_id must be 8..128 printable chars");
 		return NULL;
 	}
 
 	oh2_ares_ws *ws = new oh2_ares_ws();
-	ws->sock = s;
 	ws->peer_id = peer_id;
-	ws->wsa_owned = true;
+
+	if (is_tls)
+	{
+		std::wstring ua = utf8_to_wide_ares("OpenH2/" OPENH2_VERSION_STRING);
+		ws->hsession = WinHttpOpen(ua.c_str(), WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+		if (!ws->hsession)
+		{
+			delete ws;
+			set_err(out_err, "WinHttpOpen failed for wss://");
+			return NULL;
+		}
+		WinHttpSetTimeouts(ws->hsession, 5000, 5000, 5000, 5000);
+		std::wstring whost = utf8_to_wide_ares(host);
+		ws->hconn = WinHttpConnect(ws->hsession, whost.c_str(), port, 0);
+		std::wstring wpath = utf8_to_wide_ares(ws_path);
+		HINTERNET hreq = ws->hconn ? WinHttpOpenRequest(ws->hconn, L"GET", wpath.c_str(), NULL, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE) : NULL;
+		if (!hreq)
+		{
+			oh2_ares_ws_close(ws);
+			set_err(out_err, "WinHttpOpenRequest failed for wss://");
+			return NULL;
+		}
+		oh2_ares_ws_connect_redirect_safe(hreq);
+		BOOL ok = WinHttpSetOption(hreq, WINHTTP_OPTION_UPGRADE_TO_WEB_SOCKET, NULL, 0);
+		std::wstring whdrs = utf8_to_wide_ares(build_blam_headers(""));
+		if (ok) ok = WinHttpSendRequest(hreq, whdrs.c_str(), (DWORD)-1L, WINHTTP_NO_REQUEST_DATA, 0, 0, 0);
+		if (ok) ok = WinHttpReceiveResponse(hreq, NULL);
+		if (ok) ws->hws = WinHttpWebSocketCompleteUpgrade(hreq, 0);
+		WinHttpCloseHandle(hreq);
+		if (!ws->hws)
+		{
+			oh2_ares_ws_close(ws);
+			set_err(out_err, "WinHttpWebSocketCompleteUpgrade failed");
+			return NULL;
+		}
+
+		ws->rx_thread = std::thread([ws]() {
+			std::vector<char> buf(64 * 1024);
+			std::string acc;
+			for (;;)
+			{
+				DWORD got = 0;
+				WINHTTP_WEB_SOCKET_BUFFER_TYPE bt = WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE;
+				DWORD err = WinHttpWebSocketReceive(ws->hws, buf.data(), (DWORD)buf.size(), &got, &bt);
+				if (err != NO_ERROR || bt == WINHTTP_WEB_SOCKET_CLOSE_BUFFER_TYPE)
+				{
+					break;
+				}
+				if (bt == WINHTTP_WEB_SOCKET_UTF8_FRAGMENT_BUFFER_TYPE || bt == WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE)
+				{
+					if (acc.size() + got > 256u * 1024u) break;
+					acc.append(buf.data(), got);
+					if (bt == WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE)
+					{
+						{
+							std::lock_guard<std::mutex> lk(ws->rx_mtx);
+							if (ws->rx_queue.size() < 64)
+							{
+								ws->rx_queue.push_back(std::move(acc));
+							}
+						}
+						acc.clear();
+						ws->rx_cv.notify_one();
+					}
+				}
+			}
+			std::lock_guard<std::mutex> lk(ws->rx_mtx);
+			ws->rx_closed = true;
+			ws->rx_cv.notify_all();
+		});
+	}
+	else
+	{
+		if (!is_loopback_host(host) && !allow_insecure_http_env())
+		{
+			delete ws;
+			set_err(out_err, "Insecure ws:// blocked for non-loopback host (use wss:// or HALO_FABER_ALLOW_INSECURE_HTTP=1)");
+			return NULL;
+		}
+		WSADATA wsa = {};
+		if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0)
+		{
+			delete ws;
+			set_err(out_err, "WSAStartup failed");
+			return NULL;
+		}
+
+		char port_str[16];
+		_snprintf_s(port_str, sizeof(port_str), _TRUNCATE, "%u", (unsigned)port);
+		struct addrinfo hints = {};
+		hints.ai_family = AF_INET;
+		hints.ai_socktype = SOCK_STREAM;
+		struct addrinfo *res = NULL;
+		if (getaddrinfo(host.c_str(), port_str, &hints, &res) != 0 || !res)
+		{
+			WSACleanup();
+			delete ws;
+			set_err(out_err, "Failed to resolve Ares WS host");
+			return NULL;
+		}
+
+		SOCKET s = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
+		if (s == INVALID_SOCKET || connect(s, res->ai_addr, (int)res->ai_addrlen) != 0)
+		{
+			if (s != INVALID_SOCKET) closesocket(s);
+			freeaddrinfo(res);
+			WSACleanup();
+			delete ws;
+			set_err(out_err, "TCP connect to Ares /ws failed");
+			return NULL;
+		}
+		freeaddrinfo(res);
+
+		uint8_t key_raw[16];
+		oh2_random_bytes(key_raw, sizeof(key_raw));
+		std::string ws_key = oh2_base64_encode(key_raw, sizeof(key_raw));
+		std::string expected_accept = oh2_ws_compute_accept(ws_key.c_str());
+
+		std::string req = "GET " + ws_path + " HTTP/1.1\r\n";
+		req += "Host: " + host + ":" + port_str + "\r\n";
+		req += "Upgrade: websocket\r\n";
+		req += "Connection: Upgrade\r\n";
+		req += "Sec-WebSocket-Key: " + ws_key + "\r\n";
+		req += "Sec-WebSocket-Version: 13\r\n";
+		req += build_blam_headers("");
+		req += "\r\n";
+		if (!send_all(s, (uint8_t const *)req.data(), req.size()))
+		{
+			closesocket(s);
+			WSACleanup();
+			delete ws;
+			set_err(out_err, "Failed sending WS upgrade request");
+			return NULL;
+		}
+
+		std::string hdrs;
+		char ch = 0;
+		DWORD start = GetTickCount();
+		while (hdrs.size() < 4096 && hdrs.find("\r\n\r\n") == std::string::npos)
+		{
+			if ((int)(GetTickCount() - start) > 5000) break;
+			if (!recv_exact_timeout(s, (uint8_t *)&ch, 1, 2000)) break;
+			hdrs.push_back(ch);
+		}
+		if (!ws_verify_http101_headers(hdrs, expected_accept))
+		{
+			closesocket(s);
+			WSACleanup();
+			delete ws;
+			set_err(out_err, "WS upgrade rejected or Sec-WebSocket-Accept mismatch");
+			return NULL;
+		}
+
+		ws->sock = s;
+		ws->wsa_owned = true;
+	}
 
 	std::string reg = std::string("{\"type\":\"register\",\"peer_id\":\"") + json_escape(peer_id) + "\"}";
 	if (!oh2_ares_ws_send_json(ws, reg))
@@ -1066,13 +1569,38 @@ oh2_ares_ws *oh2_ares_ws_connect_and_register(char const *base_url, char const *
 
 bool oh2_ares_ws_send_json(oh2_ares_ws *ws, std::string const &json_text)
 {
-	if (!ws || ws->sock == INVALID_SOCKET) return false;
+	if (!ws) return false;
+	if (ws->hws)
+	{
+		DWORD err = WinHttpWebSocketSend(
+			ws->hws,
+			WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE,
+			(PVOID)json_text.data(),
+			(DWORD)json_text.size());
+		return err == NO_ERROR;
+	}
+	if (ws->sock == INVALID_SOCKET) return false;
 	return ws_send_frame(ws->sock, 0x1 /* text */, (uint8_t const *)json_text.data(), json_text.size());
 }
 
 bool oh2_ares_ws_recv_json(oh2_ares_ws *ws, std::string *out_json, int timeout_ms)
 {
-	if (!ws || ws->sock == INVALID_SOCKET) return false;
+	if (!ws) return false;
+	if (ws->hws)
+	{
+		std::unique_lock<std::mutex> lk(ws->rx_mtx);
+		if (ws->rx_queue.empty() && !ws->rx_closed && timeout_ms > 0)
+		{
+			ws->rx_cv.wait_for(lk, std::chrono::milliseconds(timeout_ms), [ws]() {
+				return !ws->rx_queue.empty() || ws->rx_closed;
+			});
+		}
+		if (ws->rx_queue.empty()) return false;
+		if (out_json) *out_json = std::move(ws->rx_queue.front());
+		ws->rx_queue.pop_front();
+		return true;
+	}
+	if (ws->sock == INVALID_SOCKET) return false;
 	DWORD start = GetTickCount();
 	for (;;)
 	{
@@ -1139,6 +1667,15 @@ bool oh2_ares_ws_recv_json(oh2_ares_ws *ws, std::string *out_json, int timeout_m
 void oh2_ares_ws_close(oh2_ares_ws *ws)
 {
 	if (!ws) return;
+	if (ws->hws)
+	{
+		WinHttpWebSocketClose(ws->hws, WINHTTP_WEB_SOCKET_SUCCESS_CLOSE_STATUS, NULL, 0);
+		if (ws->rx_thread.joinable()) ws->rx_thread.join();
+		WinHttpCloseHandle(ws->hws);
+		ws->hws = NULL;
+	}
+	if (ws->hconn) { WinHttpCloseHandle(ws->hconn); ws->hconn = NULL; }
+	if (ws->hsession) { WinHttpCloseHandle(ws->hsession); ws->hsession = NULL; }
 	if (ws->sock != INVALID_SOCKET)
 	{
 		ws_send_frame(ws->sock, 0x8 /* close */, NULL, 0);
@@ -1639,9 +2176,10 @@ bool oh2_ares_host_start(void)
 void oh2_ares_host_tick(void)
 {
 	if (!g_ares_host.active || !g_ares_host.ws) return;
-	std::string msg;
-	if (oh2_ares_ws_recv_json(g_ares_host.ws, &msg, 0))
+	for (int iter = 0; iter < 8; iter++)
 	{
+		std::string msg;
+		if (!oh2_ares_ws_recv_json(g_ares_host.ws, &msg, 0)) break;
 		oh2_ares_signal_envelope env;
 		if (oh2_ares_signal_decode_envelope(msg, &env))
 		{
@@ -1751,6 +2289,49 @@ bool oh2_ares_matchmake_join(port_config *cfg)
 		cfg->connect_address,
 		map_name.c_str(), variant_name.c_str(), server_name.c_str(),
 		(int)stats_queried);
+	return true;
+}
+
+bool oh2_ares_join_session_by_id(port_config *cfg, char const *session_id_hex, std::string *out_err)
+{
+	if (!cfg || !cfg->ares_url[0])
+	{
+		set_err(out_err, "BlamLive URL is not configured");
+		return false;
+	}
+	if (!oh2_ares_is_valid_session_id_hex(session_id_hex))
+	{
+		set_err(out_err, "Invalid session_id (expected 16 hex chars)");
+		return false;
+	}
+	oh2_ares_session_id sid = {};
+	for (int i = 0; i < 8; i++)
+	{
+		unsigned int byte_val = 0;
+		if (sscanf_s(session_id_hex + i * 2, "%2x", &byte_val) != 1)
+		{
+			set_err(out_err, "Invalid session_id hex byte");
+			return false;
+		}
+		sid.data[i] = (uint8_t)byte_val;
+	}
+	oh2_blf_xsir xsir = {};
+	if (!oh2_ares_session_get_by_id(cfg->ares_url, sid, &xsir, out_err))
+	{
+		return false;
+	}
+	std::string host_ip, map_name, variant_name, server_name;
+	uint16_t host_port = 0;
+	if (!oh2_ares_decode_secure_address(xsir.secure_address, &host_ip, &host_port, &map_name, &variant_name, &server_name) || host_port == 0)
+	{
+		set_err(out_err, "Failed to decode host address from xsir");
+		return false;
+	}
+	_snprintf_s(cfg->connect_address, sizeof(cfg->connect_address), _TRUNCATE, "%s:%u", host_ip.c_str(), (unsigned)host_port);
+	port_log("ares-client: joining session=%s host=%s map='%s' variant='%s' name='%s'",
+		oh2_ares_format_session_id(sid).c_str(),
+		cfg->connect_address,
+		map_name.c_str(), variant_name.c_str(), server_name.c_str());
 	return true;
 }
 

@@ -208,13 +208,15 @@ bool game_state_persistent_storage_exists(long saved_game_file_index)
 
 bool game_state_read_header_from_persistent_storage_nonblocking(long saved_game_file_index, void *header, unsigned long header_size, unsigned long buffer_size, s_saved_game_io_completion *completion)
 {
+	if (!header || header_size > buffer_size) return false;
 	return saved_game_file_read_auxilary_data_nonblocking(saved_game_file_index, header, header_size, NULL, buffer_size - header_size, completion);
 }
 
 bool game_state_write_to_persistent_storage_nonblocking(long saved_game_file_index, void *buffer, unsigned long header_size, unsigned long buffer_size, s_saved_game_io_completion *completion)
 {
+	if (!buffer || header_size > buffer_size) return false;
 	void *header_data = buffer;
-	void *remaining_data = buffer ? offset_pointer(buffer, header_size) : NULL;
+	void *remaining_data = offset_pointer(buffer, header_size);
 	return saved_game_file_write_auxilary_data_nonblocking(saved_game_file_index, header_data, header_size, remaining_data, buffer_size - header_size, completion);
 }
 
@@ -238,7 +240,10 @@ static void saved_game_read_file_internal(
 	if (file_open(file, FLAG(_permission_read_bit) | FLAG(_file_open_silent_bit), &err))
 	{
 		completion->error = _saved_game_file_error_corrupt;
-		if (file_read(file, data_size, true, data))
+		unsigned long actual_file_size = 0;
+		if (file_get_size(file, &actual_file_size) &&
+			oh2_save_guard_verify_exact_size((uint64_t)actual_file_size, (uint64_t)data_size, (uint64_t)sizeof(XCALCSIG_SIGNATURE)) &&
+			file_read(file, data_size, true, data))
 		{
 			HANDLE sig_h = XCalculateSignatureBegin(non_roamable ? XCALCSIG_FLAG_NON_ROAMABLE : 0);
 			if (sig_h != INVALID_HANDLE_VALUE)
@@ -745,7 +750,11 @@ static e_async_completion saved_game_read_auxilary_async_callback(s_async_task *
 				oh2_save_guard_recover(host_aux);
 			}
 			ctx->file_handle = CreateFileA(ctx->completion_reference->full_path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+			LARGE_INTEGER aux_fsz = {};
+			uint64_t expected_payload = (uint64_t)ctx->header_size + (uint64_t)ctx->data_size;
 			if (ctx->file_handle != INVALID_HANDLE_VALUE &&
+				GetFileSizeEx(ctx->file_handle, &aux_fsz) && aux_fsz.QuadPart >= 0 &&
+				oh2_save_guard_verify_exact_size((uint64_t)aux_fsz.QuadPart, expected_payload, (uint64_t)sizeof(XCALCSIG_SIGNATURE)) &&
 				(ctx->header_size == 0 ||
 					(ReadFile(ctx->file_handle, ctx->header, ctx->header_size, &bytes_read, NULL) && bytes_read == ctx->header_size)))
 			{
@@ -869,7 +878,9 @@ static e_async_completion saved_game_read_auxilary_async_callback(s_async_task *
 
 bool saved_game_async_queue_auxilary_read(char const *full_path, void *header, long header_size, void *data, long data_size, bool non_roamable, s_saved_game_io_completion *completion)
 {
-	if (!full_path || !completion) return false;
+	if (!full_path || !completion || header_size < 0 || data_size < 0) return false;
+	if ((uint64_t)header_size + (uint64_t)data_size > (uint64_t)0x7FFFFFFFu - sizeof(XCALCSIG_SIGNATURE)) return false;
+	if (header_size > 0 && !header) return false;
 	s_saved_game_read_auxilary_context ctx;
 	memset(&ctx, 0, sizeof(ctx));
 	ctx.header = header;
@@ -954,10 +965,6 @@ static e_async_completion saved_game_write_auxilary_async_callback(s_async_task 
 				}
 				if (ok) result = _async_completion_retry;
 			}
-			else
-			{
-				result = _async_completion_retry;
-			}
 		}
 		break;
 
@@ -966,6 +973,7 @@ static e_async_completion saved_game_write_auxilary_async_callback(s_async_task 
 		{
 			void *write_buffer = async_get_buffer(task, NULL);
 			long buffer_size = (long)async_get_buffer_size();
+			if (!write_buffer || buffer_size <= 0) break;
 			unsigned long total = ctx->header_size + ctx->data_size;
 			long offset = (long)total - buffer_size;
 			if (offset < 0) offset = 0;

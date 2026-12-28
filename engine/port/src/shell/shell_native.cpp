@@ -14,13 +14,16 @@
 #include "../networking/network_compat.h"
 #include "port/xiso_reader.h"
 #include "../platform/iso_setup_ui.h"
+#include "../platform/faberlive_profile.h"
 #include "port_version.h"
 #include "../config/config_toml.h"
 #include "../config/options_overlay.h"
 #include "../networking/ares_live_client.h"
 #include "../networking/ed25519.h"
+#include "../networking/halostats_telemetry.h" /* port: halo07 achievement telemetry */
 #include "../networking/master_browser.h"
 #include "../networking/mp_sync.h"
+#include "../content/custom_map_manager.h" /* port: halo07 custom map discovery */
 #include "rasterizer/xbox/rasterizer_xbox_main.h"
 #include "shell/shell.h"
 #include "shell/shell_xbox.h"
@@ -197,6 +200,7 @@ void port_on_frame_presented(void)
 		game_in_progress() &&
 		player_data != NULL)
 	{
+		oh2_faberlive_sync_profile_once();
 		bool applied_any = false;
 		c_data_iterator<player_datum> it;
 		it.begin(player_data);
@@ -363,10 +367,94 @@ void port_ensure_parent_dirs(char const *host_file_path)
 	}
 }
 
+static bool is_reserved_win32_device_name(char const *seg, size_t seg_len)
+{
+	/* Strip trailing spaces/dots and optional extension before comparing */
+	while (seg_len > 0 && (seg[seg_len - 1] == ' ' || seg[seg_len - 1] == '.')) seg_len--;
+	size_t base_len = seg_len;
+	for (size_t i = 0; i < seg_len; i++)
+	{
+		if (seg[i] == '.') { base_len = i; break; }
+	}
+	if (base_len == 3)
+	{
+		if (_strnicmp(seg, "CON", 3) == 0 || _strnicmp(seg, "PRN", 3) == 0 ||
+			_strnicmp(seg, "AUX", 3) == 0 || _strnicmp(seg, "NUL", 3) == 0)
+			return true;
+	}
+	else if (base_len == 4)
+	{
+		if ((_strnicmp(seg, "COM", 3) == 0 || _strnicmp(seg, "LPT", 3) == 0) &&
+			seg[3] >= '1' && seg[3] <= '9')
+			return true;
+	}
+	return false;
+}
+
+static bool is_safe_relative_subpath(char const *rel)
+{
+	if (!rel) return false;
+	if (!rel[0]) return true;
+	char const *seg_start = rel;
+	for (size_t i = 0; ; i++)
+	{
+		unsigned char c = (unsigned char)rel[i];
+		if (c == '\\' || c == '/' || c == '\0')
+		{
+			size_t seg_len = (size_t)((rel + i) - seg_start);
+			if (seg_len == 1 && seg_start[0] == '.') return false;
+			if (seg_len == 2 && seg_start[0] == '.' && seg_start[1] == '.') return false;
+			if (seg_len > 0 && is_reserved_win32_device_name(seg_start, seg_len)) return false;
+			if (c == '\0') break;
+			seg_start = rel + i + 1;
+		}
+		else
+		{
+			if (c < 0x20 || c == ':') return false;
+		}
+	}
+	return true;
+}
+
+static bool path_is_within_root(char const *candidate, char const *root)
+{
+	if (!candidate || !candidate[0] || !root || !root[0]) return false;
+	char cand_full[512] = "";
+	char root_full[512] = "";
+	DWORD cn = GetFullPathNameA(candidate, sizeof(cand_full), cand_full, NULL);
+	DWORD rn = GetFullPathNameA(root, sizeof(root_full), root_full, NULL);
+	if (cn == 0 || cn >= sizeof(cand_full) || rn == 0 || rn >= sizeof(root_full)) return false;
+	while (rn > 3 && (root_full[rn - 1] == '\\' || root_full[rn - 1] == '/')) root_full[--rn] = '\0';
+	while (cn > 3 && (cand_full[cn - 1] == '\\' || cand_full[cn - 1] == '/')) cand_full[--cn] = '\0';
+	if (cn < rn) return false;
+	if (_strnicmp(cand_full, root_full, rn) != 0) return false;
+	if (cn == rn) return true;
+	return cand_full[rn] == '\\' || cand_full[rn] == '/' || (rn == 3 && root_full[2] == '\\');
+}
+
+static bool is_safe_map_or_variant_name(std::string const &s)
+{
+	if (s.empty() || s.size() > 63) return false;
+	if (s[0] == '.' || s[0] == ' ') return false;
+	for (size_t i = 0; i < s.size(); i++)
+	{
+		unsigned char c = (unsigned char)s[i];
+		if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+			  (c >= '0' && c <= '9') || c == '_' || c == '-' || c == ' '))
+			return false;
+	}
+	return true;
+}
+
 bool port_translate_path_ex(char const *xbox_path, bool for_write, char *out_path, size_t out_size, bool *out_is_game_volume)
 {
 	if (out_is_game_volume) *out_is_game_volume = false;
 	if (!xbox_path || !out_path || out_size == 0) return false;
+	out_path[0] = '\0';
+
+	/* Reject UNC paths, Win32 device prefixes, and control characters */
+	if ((xbox_path[0] == '\\' && xbox_path[1] == '\\') || (xbox_path[0] == '/' && xbox_path[1] == '/'))
+		return false;
 
 	char const *user_root = g_port_cfg.user_dir[0] ? g_port_cfg.user_dir : ".";
 	char const *game_root = g_port_cfg.game_dir;
@@ -382,27 +470,29 @@ bool port_translate_path_ex(char const *xbox_path, bool for_write, char *out_pat
 
 	if (drive == 't' || drive == 'u' || drive == 'z' || drive == 'n')
 	{
+		if (!is_safe_relative_subpath(rest)) return false;
 		char const *sub = "user";
 		if (drive == 't') sub = "title";
 		else if (drive == 'u') sub = "user";
 		else if (drive == 'z') sub = "cache_z";
 		else if (drive == 'n') sub = "cache_n";
 
-		if (rest[0])
-		{
-			_snprintf_s(out_path, out_size, _TRUNCATE, "%s\\%s\\%s", user_root, sub, rest);
-		}
-		else
-		{
-			_snprintf_s(out_path, out_size, _TRUNCATE, "%s\\%s", user_root, sub);
-		}
+		char root_sub[512] = "";
+		if (_snprintf_s(root_sub, sizeof(root_sub), _TRUNCATE, "%s\\%s", user_root, sub) < 0)
+			return false;
+		int nw = rest[0]
+			? _snprintf_s(out_path, out_size, _TRUNCATE, "%s\\%s", root_sub, rest)
+			: _snprintf_s(out_path, out_size, _TRUNCATE, "%s", root_sub);
+		if (nw < 0) { out_path[0] = '\0'; return false; }
 		for (char *p = out_path; *p; p++) { if (*p == '/') *p = '\\'; }
+		if (!path_is_within_root(out_path, root_sub)) { out_path[0] = '\0'; return false; }
 		return true;
 	}
 
 	if (drive == 'd' || drive == 0)
 	{
 		while (*rest == '\\' || *rest == '/') rest++;
+		if (!is_safe_relative_subpath(rest)) return false;
 		if (!for_write && mcc_content_is_active())
 		{
 			if (mcc_content_resolve_font_path(xbox_path, out_path, out_size))
@@ -411,50 +501,72 @@ bool port_translate_path_ex(char const *xbox_path, bool for_write, char *out_pat
 				return true;
 			}
 		}
+		char const *root = NULL;
+		char root_buf[512] = "";
 		if (for_write)
 		{
 			if (out_is_game_volume) *out_is_game_volume = false;
-			if (rest[0])
-			{
-				_snprintf_s(out_path, out_size, _TRUNCATE, "%s\\logs\\%s", user_root, rest);
-			}
-			else
-			{
-				_snprintf_s(out_path, out_size, _TRUNCATE, "%s\\logs", user_root);
-			}
+			if (_snprintf_s(root_buf, sizeof(root_buf), _TRUNCATE, "%s\\logs", user_root) < 0) return false;
+			root = root_buf;
 		}
 		else
 		{
 			if (out_is_game_volume) *out_is_game_volume = true;
 			if (game_root && game_root[0])
 			{
-				if (rest[0])
-				{
-					_snprintf_s(out_path, out_size, _TRUNCATE, "%s\\%s", game_root, rest);
-				}
-				else
-				{
-					_snprintf_s(out_path, out_size, _TRUNCATE, "%s", game_root);
-				}
+				root = game_root;
 			}
 			else
 			{
-				if (rest[0])
-				{
-					_snprintf_s(out_path, out_size, _TRUNCATE, "%s\\logs\\%s", user_root, rest);
-				}
-				else
-				{
-					_snprintf_s(out_path, out_size, _TRUNCATE, "%s\\logs", user_root);
-				}
+				if (_snprintf_s(root_buf, sizeof(root_buf), _TRUNCATE, "%s\\logs", user_root) < 0) return false;
+				root = root_buf;
 			}
 		}
+		int nw = rest[0]
+			? _snprintf_s(out_path, out_size, _TRUNCATE, "%s\\%s", root, rest)
+			: _snprintf_s(out_path, out_size, _TRUNCATE, "%s", root);
+		if (nw < 0) { out_path[0] = '\0'; return false; }
 		for (char *p = out_path; *p; p++) { if (*p == '/') *p = '\\'; }
+		if (!path_is_within_root(out_path, root)) { out_path[0] = '\0'; return false; }
 		return true;
 	}
 
-	_snprintf_s(out_path, out_size, _TRUNCATE, "%s", xbox_path);
-	for (char *p = out_path; *p; p++) { if (*p == '/') *p = '\\'; }
+	/* Non-Xbox host drive (e.g. C:\): permit ONLY canonical paths strictly inside approved roots */
+	if (!is_safe_relative_subpath(rest)) return false;
+	char cand[512] = "";
+	DWORD fn = GetFullPathNameA(xbox_path, sizeof(cand), cand, NULL);
+	if (fn == 0 || fn >= sizeof(cand)) return false;
+
+	bool allowed = path_is_within_root(cand, user_root);
+	if (!allowed && !for_write)
+	{
+		if (game_root && game_root[0] && path_is_within_root(cand, game_root)) allowed = true;
+		else if (g_port_cfg.mcc_dir[0] && path_is_within_root(cand, g_port_cfg.mcc_dir)) allowed = true;
+		else if (mcc_content_is_active())
+		{
+			char const *fd = mcc_content_get_fonts_dir();
+			char const *md = mcc_content_get_maps_dir();
+			if (fd && fd[0] && path_is_within_root(cand, fd)) allowed = true;
+			else if (md && md[0] && path_is_within_root(cand, md)) allowed = true;
+		}
+		if (!allowed)
+		{
+			char custom_dir[512] = "";
+			if (_snprintf_s(custom_dir, sizeof(custom_dir), _TRUNCATE, "%s\\custom_maps", user_root) >= 0 &&
+				path_is_within_root(cand, custom_dir))
+				allowed = true;
+		}
+	}
+	if (!allowed)
+	{
+		out_path[0] = '\0';
+		return false;
+	}
+	if (_snprintf_s(out_path, out_size, _TRUNCATE, "%s", cand) < 0)
+	{
+		out_path[0] = '\0';
+		return false;
+	}
 	return true;
 }
 
@@ -669,11 +781,11 @@ static bool run_connect_udp(port_config *cfg)
 		port_log("client: connect failed (%s)", jr.error.c_str());
 		return false;
 	}
-	if (!cfg->initial_map[0] && !jr.map.empty())
+	if (!cfg->initial_map[0] && !jr.map.empty() && is_safe_map_or_variant_name(jr.map))
 	{
 		_snprintf_s(cfg->initial_map, sizeof(cfg->initial_map), _TRUNCATE, "%s", jr.map.c_str());
 	}
-	if (!jr.variant.empty())
+	if (!jr.variant.empty() && is_safe_map_or_variant_name(jr.variant))
 	{
 		_snprintf_s(cfg->variant_name, sizeof(cfg->variant_name), _TRUNCATE, "%s", jr.variant.c_str());
 	}
@@ -692,7 +804,7 @@ static bool run_ares_matchmake(port_config *cfg)
 
 static void print_usage(void)
 {
-	printf("FaberH2 Native v%s (target build 02.09.27.09809, Win32 x86)\n\n", OPENH2_VERSION_STRING);
+	printf("FaberH2 Native v%s (target build 02.09.27.09809_TU1.5, Win32 x86)\n\n", OPENH2_VERSION_STRING);
 	printf("Content options:\n");
 	printf("  --extract-iso <path>        Extract Xbox Halo 2 ISO once to game-dir, save config, and launch\n");
 	printf("  --game-dir <dir>            Extracted Xbox game directory (default: <exe_dir>\\game_data)\n");
@@ -719,6 +831,8 @@ static void print_usage(void)
 	printf("  --dump-trace <path>         Write schema-v1 simulation trace JSON on exit\n");
 	printf("  --fps <0|30|60|120|144|240> Frame rate cap (30=stock default, 0=uncapped)\n");
 	printf("  --interp / --no-interp      Enable/disable continuous sub-tick frame interpolation\n");
+	printf("  --tu15-balance / --no-tu15-balance Enable/disable TU1.5 v1.1 MP tag/netpoint balance\n");
+	printf("  --xbox-authentic            Authentic 2004 Xbox defaults (30 FPS, no interp, v1.0 balance)\n");
 	printf("  --res <WxH>                 Window resolution (e.g. 1280x720, 2560x1080)\n");
 	printf("  --fullscreen / --windowed   Borderless fullscreen or windowed mode\n");
 	printf("  --vsync / --no-vsync        Enable/disable Vulkan VSync (FIFO vs Immediate/Mailbox)\n\n");
@@ -800,10 +914,48 @@ static void persist_content_config(void)
 	}
 }
 
+static int list_custom_maps_helper(char const *user_dir, char const *game_dir)
+{
+	oh2_custom_map_manager_init(user_dir, game_dir);
+	oh2_custom_map_manager_start_synchronize();
+	oh2_custom_map_manager_wait_idle();
+	std::vector<oh2_custom_map_entry> custom_maps;
+	oh2_custom_map_manager_list_entries(&custom_maps);
+	if (!custom_maps.empty())
+	{
+		port_log("Discovered %u valid Halo 2 .map files (custom_map_manager):", (unsigned)custom_maps.size());
+		for (size_t ci = 0; ci < custom_maps.size(); ci++)
+		{
+			port_log("  [%s] v%d build='%s' size=%llu fnv1a=%016llX (%s)",
+				custom_maps[ci].name,
+				(int)custom_maps[ci].engine_version,
+				custom_maps[ci].build_number,
+				(unsigned long long)custom_maps[ci].file_size,
+				(unsigned long long)custom_maps[ci].content_fnv1a,
+				custom_maps[ci].full_path);
+		}
+	}
+	int found = (int)custom_maps.size();
+	oh2_custom_map_manager_shutdown();
+	return found;
+}
+
+static void try_join_session_helper(port_config *cfg)
+{
+	std::string jerr;
+	if (!oh2_ares_join_session_by_id(cfg, cfg->join_session_id, &jerr))
+	{
+		port_log("WARNING: --join-session '%s' failed (%s); continuing to main menu",
+			cfg->join_session_id, jerr.c_str());
+	}
+}
+
 /* ---------- entry point called from shell_main.cpp */
 
 int port_main(int argc, char **argv)
 {
+	SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+	SetDllDirectoryA("");
 	memset(&g_port_cfg, 0, sizeof(g_port_cfg));
 	char exe_dir[512] = "";
 	char default_game_dir[512] = "";
@@ -835,6 +987,7 @@ int port_main(int argc, char **argv)
 	g_port_cfg.raw_mouse_aim = true;
 	g_port_cfg.network_compat_mode = OH2_NET_COMPAT_RETAIL;
 	g_port_cfg.utility_drive_cache = true;
+	g_port_cfg.tu15_mp_balance = true;
 	g_port_cfg.master_volume = 1.0f;
 	g_port_cfg.max_frames = 0;
 	oh2_kbm_bindings_defaults(&g_port_cfg.kbm_bindings);
@@ -885,6 +1038,15 @@ int port_main(int argc, char **argv)
 	bool cli_game_dir = false;
 	bool cli_iso = false;
 	bool cli_extract_iso = false;
+	bool cli_tu15_explicit = false;
+	bool xbox_authentic_mode = false;
+	{
+		char env_xmode[16] = "";
+		if (GetEnvironmentVariableA("HALO_XBOX_MODE", env_xmode, (DWORD)sizeof(env_xmode)) > 0 && strcmp(env_xmode, "1") == 0)
+		{
+			xbox_authentic_mode = true;
+		}
+	}
 
 	for (int i = 1; i < argc; i++)
 	{
@@ -991,6 +1153,20 @@ int port_main(int argc, char **argv)
 		{
 			g_port_cfg.frame_interpolation = false;
 			g_port_cfg.fps_mode = (g_port_cfg.fps_cap == 60) ? 60 : 30;
+		}
+		else if (strcmp(argv[i], "--tu15-balance") == 0)
+		{
+			g_port_cfg.tu15_mp_balance = true;
+			cli_tu15_explicit = true;
+		}
+		else if (strcmp(argv[i], "--no-tu15-balance") == 0)
+		{
+			g_port_cfg.tu15_mp_balance = false;
+			cli_tu15_explicit = true;
+		}
+		else if (strcmp(argv[i], "--xbox-authentic") == 0)
+		{
+			xbox_authentic_mode = true;
 		}
 		else if (strcmp(argv[i], "--res") == 0 && i + 1 < argc)
 		{
@@ -1122,6 +1298,24 @@ int port_main(int argc, char **argv)
 		{
 			g_port_cfg.ares_test = true;
 		}
+		else if (strcmp(argv[i], "--join-session") == 0 && i + 1 < argc)
+		{
+			char const *sid_arg = argv[++i];
+			if (oh2_ares_is_valid_session_id_hex(sid_arg))
+			{
+				_snprintf_s(g_port_cfg.join_session_id, sizeof(g_port_cfg.join_session_id), _TRUNCATE, "%s", sid_arg);
+			}
+			else
+			{
+				port_log("WARNING: ignoring invalid --join-session value (expected 16 hex chars)");
+			}
+		}
+	}
+
+	g_port_cfg.xbox_authentic = xbox_authentic_mode;
+	if (xbox_authentic_mode && !cli_tu15_explicit)
+	{
+		g_port_cfg.tu15_mp_balance = false;
 	}
 
 	/* Fallback to FaberOnline Hub environment variable when neither CLI nor config.toml sets a URL. */
@@ -1134,13 +1328,63 @@ int port_main(int argc, char **argv)
 			_snprintf_s(g_port_cfg.ares_url, sizeof(g_port_cfg.ares_url), _TRUNCATE, "%s", env_blam);
 		}
 	}
+	if (!g_port_cfg.join_session_id[0])
+	{
+		char env_join[64] = {};
+		DWORD jn = GetEnvironmentVariableA("HALO_FABER_JOIN_SESSION", env_join, (DWORD)sizeof(env_join));
+		if (jn > 0 && jn < sizeof(env_join) && oh2_ares_is_valid_session_id_hex(env_join))
+		{
+			_snprintf_s(g_port_cfg.join_session_id, sizeof(g_port_cfg.join_session_id), _TRUNCATE, "%s", env_join);
+		}
+	}
+	if (g_port_cfg.ares_xuid == 0)
+	{
+		char env_xuid[64] = {};
+		DWORD xn = GetEnvironmentVariableA("HALO_FABER_XUID", env_xuid, (DWORD)sizeof(env_xuid));
+		if (xn > 0 && xn < sizeof(env_xuid))
+		{
+			g_port_cfg.ares_xuid = _strtoui64(env_xuid, NULL, 0);
+		}
+		if (g_port_cfg.ares_xuid == 0)
+		{
+			char env_pid[128] = {};
+			DWORD pn = GetEnvironmentVariableA("HALO_FABER_PLAYER_ID", env_pid, (DWORD)sizeof(env_pid));
+			if (pn > 0 && pn < sizeof(env_pid))
+			{
+				g_port_cfg.ares_xuid = oh2_blam_derive_xuid_from_player_id(env_pid);
+			}
+		}
+	}
+	/* Forward signed BlamLive ticket strictly in-memory (NEVER log ticket). */
+	{
+		char env_tok[1024] = {};
+		DWORD tn = GetEnvironmentVariableA("HALO_FABER_BLAM_LIVE_TICKET", env_tok, (DWORD)sizeof(env_tok));
+		if (tn > 0 && tn < sizeof(env_tok))
+		{
+			oh2_ares_set_ticket(env_tok);
+		}
+	}
 
-	/* Enforce explicit CLI override precedence over config.toml content keys. */
+	/* Enforce explicit CLI override precedence over config.toml content keys.
+	 * Preserve fallback_game_dir when --mcc-dir is passed so an invalid MCC path can
+	 * fall back cleanly to valid Xbox game_data instead of hard-failing startup. */
+	char fallback_game_dir[512] = "";
+	if (g_port_cfg.game_dir[0])
+	{
+		_snprintf_s(fallback_game_dir, sizeof(fallback_game_dir), _TRUNCATE, "%s", g_port_cfg.game_dir);
+	}
+	else
+	{
+		_snprintf_s(fallback_game_dir, sizeof(fallback_game_dir), _TRUNCATE, "%s", default_game_dir);
+	}
 	if (cli_mcc_dir)
 	{
-		g_port_cfg.game_dir[0] = '\0';
 		g_port_cfg.iso_path[0] = '\0';
 		g_port_cfg.extract_iso_path[0] = '\0';
+		if (!cli_game_dir)
+		{
+			g_port_cfg.game_dir[0] = '\0';
+		}
 	}
 	else if (cli_extract_iso)
 	{
@@ -1166,7 +1410,7 @@ int port_main(int argc, char **argv)
 
 	SetUnhandledExceptionFilter(unhandled_filter);
 
-	port_log("FaberH2 Native v%s (target build 02.09.27.09809, Win32 x86)", OPENH2_VERSION_STRING);
+	port_log("FaberH2 Native v%s (target build 02.09.27.09809_TU1.5, Win32 x86)", OPENH2_VERSION_STRING);
 	if (loaded_toml)
 	{
 		port_log("config: loaded '%s' (res=%dx%d, fs=%d, vsync=%d, fps_cap=%d, interp=%d, fov=%.1f, sens=%.2f, invert_y=%d, raw_mouse=%d, net=%s(%ld), vol=%.2f, mute=%d, name='%s')",
@@ -1214,6 +1458,11 @@ int port_main(int argc, char **argv)
 		}
 	}
 
+	if (g_port_cfg.join_session_id[0] && g_port_cfg.ares_url[0] && !g_port_cfg.connect_address[0])
+	{
+		try_join_session_helper(&g_port_cfg);
+	}
+
 	if (g_port_cfg.connect_address[0])
 	{
 		if (!run_connect_udp(&g_port_cfg))
@@ -1234,6 +1483,13 @@ int port_main(int argc, char **argv)
 		g_port_cfg.user_dir);
 
 	init_user_dirs();
+
+	/* port: halo07 achievement telemetry & custom map discovery */
+	{
+		char env_api[256] = "";
+		GetEnvironmentVariableA("HALO_FABER_API_URL", env_api, (DWORD)sizeof(env_api));
+		oh2_telemetry_init(g_port_cfg.user_dir, env_api, g_port_cfg.player_name);
+	}
 
 	/* Content resolution policy:
 	 *  - Interactive launches NEVER run Halo 2 directly from an Xbox .iso.
@@ -1261,12 +1517,27 @@ int port_main(int argc, char **argv)
 	}
 	else if (g_port_cfg.mcc_dir[0])
 	{
-		if (!mcc_content_initialize(g_port_cfg.mcc_dir))
+		if (mcc_content_initialize(g_port_cfg.mcc_dir))
+		{
+			_snprintf_s(g_port_cfg.mcc_dir, sizeof(g_port_cfg.mcc_dir), _TRUNCATE, "%s", mcc_content_get_root_dir());
+			g_port_cfg.mcc_mode = true;
+			g_port_cfg.game_dir[0] = '\0';
+			g_port_cfg.iso_path[0] = '\0';
+		}
+		else if (fallback_game_dir[0] && (cli_game_dir || xiso_validate_halo2_game_dir(fallback_game_dir)))
+		{
+			port_log("WARNING: invalid MCC halo2 dir '%s'; falling back to Xbox game directory '%s'",
+				g_port_cfg.mcc_dir, fallback_game_dir);
+			g_port_cfg.mcc_dir[0] = '\0';
+			_snprintf_s(g_port_cfg.game_dir, sizeof(g_port_cfg.game_dir), _TRUNCATE, "%s", fallback_game_dir);
+			canonicalize_host_path(g_port_cfg.game_dir, sizeof(g_port_cfg.game_dir));
+			g_port_cfg.iso_path[0] = '\0';
+		}
+		else
 		{
 			port_log("FATAL: failed to initialize MCC halo2 dir '%s'", g_port_cfg.mcc_dir);
 			return 1;
 		}
-		g_port_cfg.mcc_mode = true;
 	}
 	else if (g_port_cfg.game_dir[0] && (cli_game_dir || xiso_validate_halo2_game_dir(g_port_cfg.game_dir)))
 	{
@@ -1362,10 +1633,15 @@ int port_main(int argc, char **argv)
 		{
 			port_log("list-maps: MCC content not active (use --mcc-dir <halo2_dir>)");
 		}
+		count += list_custom_maps_helper(g_port_cfg.user_dir, g_port_cfg.game_dir);
+		oh2_telemetry_shutdown();
 		mcc_content_shutdown();
 		xiso_unmount();
 		return count > 0 ? 0 : 1;
 	}
+
+	oh2_custom_map_manager_init(g_port_cfg.user_dir, g_port_cfg.game_dir);
+	oh2_custom_map_manager_start_synchronize();
 
 	timeBeginPeriod(1);
 	rasterizer_preinitialize();
@@ -1420,6 +1696,8 @@ int port_main(int argc, char **argv)
 	}
 
 	oh2_ares_client_shutdown();
+	oh2_custom_map_manager_shutdown();
+	oh2_telemetry_shutdown();
 
 	physical_memory_stage_pop(_memory_stage_game_initialize);
 	physical_memory_dispose();

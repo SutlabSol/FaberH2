@@ -123,8 +123,9 @@ private:
 		return false;
 	}
 
-	bool parse_val(jval &out)
+	bool parse_val(jval &out, int depth = 0)
 	{
+		if (depth > 32) return false;
 		ws();
 		if (p_ >= s_.size()) return false;
 		char c = s_[p_];
@@ -143,7 +144,7 @@ private:
 				ws();
 				if (!eat(':')) return false;
 				jval v;
-				if (!parse_val(v)) return false;
+				if (!parse_val(v, depth + 1)) return false;
 				out.obj[k] = std::move(v);
 				ws();
 				if (eat('}')) return true;
@@ -160,7 +161,7 @@ private:
 			for (;;)
 			{
 				jval v;
-				if (!parse_val(v)) return false;
+				if (!parse_val(v, depth + 1)) return false;
 				out.arr.push_back(std::move(v));
 				ws();
 				if (eat(']')) return true;
@@ -226,7 +227,7 @@ static std::string sanitize_ascii(char const *src, size_t max_len)
 {
 	std::string out;
 	if (!src) return out;
-	for (size_t i = 0; src[i] && i < max_len; i++)
+	for (size_t i = 0; i < max_len && src[i]; i++)
 	{
 		unsigned char c = (unsigned char)src[i];
 		out.push_back((c >= 0x20 && c < 0x7f) ? (char)c : '?');
@@ -665,6 +666,12 @@ void oh2_dedicated_tick(void)
 		if (n == 35 && memcmp(buf, "OPCE-PROBE", 10) == 0 && buf[10] == 1)
 		{
 			uint8_t const *mkid = buf + 11;
+			uint8_t mkid_expected[8] = {};
+			if (!g_ded.master_ready || !oh2_hex_decode(g_ded.master_key_id, mkid_expected, 8) ||
+				memcmp(mkid, mkid_expected, 8) != 0)
+			{
+				continue;
+			}
 			uint8_t const *nonce = buf + 19;
 			uint8_t msg[5 + 8 + 16];
 			memcpy(msg, "probe", 5);
@@ -702,9 +709,20 @@ void oh2_dedicated_tick(void)
 		/* 3. Client Join: "OH2-JOIN"(8) | nonce(8) | player_name... */
 		else if (n >= 16 && memcmp(buf, "OH2-JOIN", 8) == 0)
 		{
+			static DWORD s_last_join_ms = 0;
+			static uint32_t s_last_join_ip = 0;
+			DWORD now_ms = GetTickCount();
+			if (from.sin_addr.S_un.S_addr == s_last_join_ip && (now_ms - s_last_join_ms) < 250u)
+			{
+				continue;
+			}
+			s_last_join_ip = from.sin_addr.S_un.S_addr;
+			s_last_join_ms = now_ms;
 			std::string pname = (n > 16) ? sanitize_ascii((char const *)(buf + 16), (size_t)std::min(n - 16, 32)) : "Spartan";
 			if (pname.size() > (size_t)(n - 16)) pname.resize((size_t)(n - 16));
-			g_ded.connected_clients++;
+			int cur_players = oh2_mp_server_peer_count();
+			if (cur_players < 0) cur_players = 0;
+			g_ded.connected_clients = cur_players;
 			g_ded.joins_accepted++;
 			std::string json = "{";
 			json += "\"ok\":true";
@@ -748,6 +766,9 @@ void oh2_dedicated_shutdown(void)
 		closesocket(g_ded.udp_sock);
 		g_ded.udp_sock = INVALID_SOCKET;
 	}
+	SecureZeroMemory(g_ded.op_seed, sizeof(g_ded.op_seed));
+	SecureZeroMemory(g_ded.host_seed, sizeof(g_ded.host_seed));
+	SecureZeroMemory(g_ded.listing_token, sizeof(g_ded.listing_token));
 	port_log("dedicated: shutdown (publishes=%d, probes_answered=%d, pings=%d, joins=%d)",
 		g_ded.publishes, g_ded.probes_answered, g_ded.pings_answered, g_ded.joins_accepted);
 	g_ded.active = false;
@@ -909,7 +930,14 @@ bool oh2_browser_fetch_servers(
 
 /* ---------- Direct UDP Client Connect */
 
-static bool verify_signed_reply(uint8_t const *buf, int len, char const *expected_magic, uint8_t const nonce8[8], jval *out_json, char out_host_key_id[17])
+static bool verify_signed_reply(
+	uint8_t const *buf,
+	int len,
+	char const *expected_magic,
+	uint8_t const nonce8[8],
+	jval *out_json,
+	char out_host_key_id[17],
+	char const *expected_host_key_id = nullptr)
 {
 	if (!buf || len < 8 + 8 + 2 + 64 + 32) return false;
 	if (memcmp(buf, expected_magic, 8) != 0) return false;
@@ -922,13 +950,34 @@ static bool verify_signed_reply(uint8_t const *buf, int len, char const *expecte
 	if (oh2_ed25519_is_small_order(pub)) return false;
 	if (!oh2_ed25519_verify(pub, buf, payload_end, sig)) return false;
 
+	char computed_id[17] = {};
+	oh2_ed25519_key_id(pub, computed_id);
+	if (expected_host_key_id && expected_host_key_id[0] &&
+		_stricmp(computed_id, expected_host_key_id) != 0)
+	{
+		return false;
+	}
+
 	std::string jstr((char const *)(buf + 18), (size_t)jlen);
 	if (out_json && !json_parser(jstr).parse(*out_json)) return false;
-	if (out_host_key_id) oh2_ed25519_key_id(pub, out_host_key_id);
+	if (out_host_key_id) memcpy(out_host_key_id, computed_id, 17);
 	return true;
 }
 
-bool oh2_client_connect_udp(char const *address_port, char const *player_name, oh2_join_result *out)
+static bool is_safe_join_name(std::string const &s)
+{
+	if (s.empty() || s.size() > 63 || s[0] == '.' || s[0] == ' ') return false;
+	for (size_t i = 0; i < s.size(); i++)
+	{
+		unsigned char c = (unsigned char)s[i];
+		if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+			  (c >= '0' && c <= '9') || c == '_' || c == '-' || c == ' '))
+			return false;
+	}
+	return true;
+}
+
+bool oh2_client_connect_udp(char const *address_port, char const *player_name, oh2_join_result *out, char const *expected_host_key_id)
 {
 	if (out) *out = oh2_join_result{};
 	if (!ensure_wsa()) { if (out) out->error = "WSAStartup failed"; return false; }
@@ -971,7 +1020,11 @@ bool oh2_client_connect_udp(char const *address_port, char const *player_name, o
 	jval pong_json;
 	char hkid[17] = {};
 	int n = recvfrom(s, (char *)rx, sizeof(rx), 0, (sockaddr *)&from, &from_len);
-	if (n > 0 && verify_signed_reply(rx, n, "OH2-PONG", ping_nonce, &pong_json, hkid))
+	if (n > 0 &&
+		from.sin_family == AF_INET &&
+		from.sin_addr.S_un.S_addr == dst.sin_addr.S_un.S_addr &&
+		from.sin_port == dst.sin_port &&
+		verify_signed_reply(rx, n, "OH2-PONG", ping_nonce, &pong_json, hkid, expected_host_key_id))
 	{
 		rtt_ms = (int)(GetTickCount() - t0);
 		port_log("client: OH2-PONG from %s (%dms, host_key=%s, map='%s', players=%d/%d)",
@@ -998,7 +1051,11 @@ bool oh2_client_connect_udp(char const *address_port, char const *player_name, o
 		sendto(s, (char const *)join_pkt.data(), (int)join_pkt.size(), 0, (sockaddr const *)&dst, sizeof(dst));
 		from_len = sizeof(from);
 		n = recvfrom(s, (char *)rx, sizeof(rx), 0, (sockaddr *)&from, &from_len);
-		if (n > 0 && verify_signed_reply(rx, n, "OH2-JACK", join_nonce, &jack_json, hkid))
+		if (n > 0 &&
+			from.sin_family == AF_INET &&
+			from.sin_addr.S_un.S_addr == dst.sin_addr.S_un.S_addr &&
+			from.sin_port == dst.sin_port &&
+			verify_signed_reply(rx, n, "OH2-JACK", join_nonce, &jack_json, hkid, expected_host_key_id))
 		{
 			joined = jack_json.get("ok") && jack_json.get("ok")->as_bool();
 			break;
@@ -1314,11 +1371,17 @@ static void launch_joined_match(oh2_join_result const &jr, char const *addr)
 	g_ui.visible = false;
 	if (!jr.map.empty())
 	{
+		if (!is_safe_join_name(jr.map))
+		{
+			port_log("client: rejected unsafe remote map name '%s'", jr.map.c_str());
+			return;
+		}
 		extern void main_game_launch(char const *map_name);
 		extern void main_game_launch_set_multiplayer_splitscreen_count(long splitscreen_count);
 		extern void main_game_launch_set_multiplayer_variant(char const *variant_name);
 		main_game_launch_set_multiplayer_splitscreen_count(1);
-		main_game_launch_set_multiplayer_variant(jr.variant.empty() ? "slayer" : jr.variant.c_str());
+		std::string safe_var = is_safe_join_name(jr.variant) ? jr.variant : std::string("slayer");
+		main_game_launch_set_multiplayer_variant(safe_var.c_str());
 		main_game_launch(jr.map.c_str());
 	}
 }
@@ -1358,7 +1421,7 @@ bool oh2_browser_on_key(int vk_code)
 			if (!srv.address.empty())
 			{
 				oh2_join_result jr;
-				if (oh2_client_connect_udp(srv.address.c_str(), "Spartan", &jr))
+				if (oh2_client_connect_udp(srv.address.c_str(), "Spartan", &jr, srv.host_key_id.c_str()))
 				{
 					launch_joined_match(jr, srv.address.c_str());
 				}

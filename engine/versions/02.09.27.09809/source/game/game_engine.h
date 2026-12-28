@@ -157,6 +157,7 @@ private:
 /* ---------- prototypes */
 
 bool game_engine_has_teams(void);
+void game_engine_fixup_multiplayer_tags(void); /* port: TU1.5 v1.1 retail MP balance patch */
 void game_engine_multiplayer_weapon_picked_up(long weapon_index, long unit_index);
 void game_engine_multiplayer_weapon_dropped(long weapon_index, long unit_index);
 void game_engine_multiplayer_weapon_handle_player_change(long weapon_index);

@@ -69,6 +69,13 @@ bool oh2_http_request(
 
 	bool is_https = (uc.nScheme == INTERNET_SCHEME_HTTPS);
 	bool is_local = (_wcsicmp(host, L"127.0.0.1") == 0 || _wcsicmp(host, L"localhost") == 0 || _wcsicmp(host, L"::1") == 0);
+	if (!is_https && !is_local)
+	{
+		char allow_http[8] = "";
+		DWORD an = GetEnvironmentVariableA("HALO_FABER_ALLOW_INSECURE_HTTP", allow_http, (DWORD)sizeof(allow_http));
+		if (!(an == 1 && allow_http[0] == '1'))
+			return false;
+	}
 
 	std::wstring full_path = path[0] ? path : L"/";
 	if (extra[0]) full_path += extra;
@@ -99,6 +106,9 @@ bool oh2_http_request(
 		return false;
 	}
 
+	DWORD redir_policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+	WinHttpSetOption(req, WINHTTP_OPTION_REDIRECT_POLICY, &redir_policy, sizeof(redir_policy));
+
 	std::wstring whdrs = utf8_to_wide(extra_headers_crlf ? extra_headers_crlf : "");
 	LPCWSTR hdr_ptr = whdrs.empty() ? WINHTTP_NO_ADDITIONAL_HEADERS : whdrs.c_str();
 	DWORD hdr_len = whdrs.empty() ? 0 : (DWORD)-1L;
@@ -114,6 +124,7 @@ bool oh2_http_request(
 
 	if (ok)
 	{
+		static size_t const k_max_http_body_bytes = 8u * 1024u * 1024u;
 		DWORD status = 0;
 		DWORD status_sz = sizeof(status);
 		if (WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
@@ -129,12 +140,29 @@ bool oh2_http_request(
 		for (;;)
 		{
 			DWORD avail = 0;
-			if (!WinHttpQueryDataAvailable(req, &avail) || avail == 0) break;
+			if (!WinHttpQueryDataAvailable(req, &avail))
+			{
+				ok = FALSE;
+				out_resp->body.clear();
+				break;
+			}
+			if (avail == 0) break;
 			size_t cur = out_resp->body.size();
-			out_resp->body.resize(cur + avail);
+			if ((size_t)avail > k_max_http_body_bytes - cur)
+			{
+				ok = FALSE;
+				out_resp->body.clear();
+				break;
+			}
+			out_resp->body.resize(cur + (size_t)avail);
 			DWORD got = 0;
-			if (!WinHttpReadData(req, &out_resp->body[cur], avail, &got)) break;
-			out_resp->body.resize(cur + got);
+			if (!WinHttpReadData(req, &out_resp->body[cur], avail, &got))
+			{
+				ok = FALSE;
+				out_resp->body.clear();
+				break;
+			}
+			out_resp->body.resize(cur + (size_t)got);
 			if (got == 0) break;
 		}
 	}

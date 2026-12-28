@@ -1,23 +1,45 @@
-#include <string.h>
+#include "bitmaps/tiff_file.h"
+#include <stddef.h>
 
-/* Clean-room compatibility helpers for libtiff (bcopy, bzero, and unused reader helpers). */
+/* Phase 3A: 1992 libtiff has been retired in native builds.
+ * Safe stubs satisfy TU 1.5 callers (main_screenshot.cpp, rasterizer_text.cpp).
+ */
 
-extern "C" {
-
-void bcopy(void const *src, void *dst, unsigned int len)
+bool tiff_get_bounds(s_file_reference const *, unsigned long *width, unsigned long *height)
 {
-	memmove(dst, src, len);
+	if (width) *width = 0;
+	if (height) *height = 0;
+	return false;
 }
 
-void bzero(void *dst, unsigned int len)
+char const *tiff_export(s_file_reference const *, bitmap_data *)
 {
-	memset(dst, 0, len);
+	return "tiff export disabled";
 }
 
-void TIFFCvtIEEEFloatToNative(void *, unsigned int, float *) {}
-void TIFFCvtNativeToIEEEFloat(void *, unsigned int, float *) {}
-int  TIFFGetFieldDefaulted(void *, unsigned int, ...) { return 0; }
-int  TIFFReadRGBAImage(void *, unsigned int, unsigned int, unsigned int *, int) { return 0; }
-int  TIFFReadScanline(void *, void *, unsigned int, unsigned short) { return -1; }
+char const *tiff_import(s_file_reference const *, bitmap_data **bitmap_reference, rectangle2d const *, short)
+{
+	if (bitmap_reference) *bitmap_reference = NULL;
+	return "tiff export disabled";
+}
 
-} // extern "C"
+char const *tiff_export_raw(s_file_reference const *, bitmap_data *)
+{
+	return "tiff export disabled";
+}
+
+char const *tiff_export_begin_tiled(s_file_reference const *, long, long, long, long, void **handle)
+{
+	if (handle) *handle = NULL;
+	return "tiff export disabled";
+}
+
+char const *tiff_export_add_tile(void *, bitmap_data *, long, long)
+{
+	return "tiff export disabled";
+}
+
+char const *tiff_export_end_tiled(void *)
+{
+	return "tiff export disabled";
+}

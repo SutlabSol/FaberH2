@@ -740,13 +740,21 @@ void hkListShape::releaseChildShape(hkShapeKey key)
 
 void hkListShape::getAabb(hkTransform const &localToWorld, hkReal tolerance, hkAabb &out) const
 {
+	static thread_local int s_depth = 0;
+	if (s_depth >= 32)
+	{
+		write_degenerate_aabb(out, localToWorld, tolerance);
+		return;
+	}
+	s_depth++;
 	int count = m_childInfo.getSize();
+	if (count < 0 || count > 4096) count = 0;
 	bool has_any = false;
 	oh2_hk_aabb accum = { { 0.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 0.0f } };
 	for (int i = 0; i < count; ++i)
 	{
 		hkShape const *child = m_childInfo[i].m_shape;
-		if (!child) continue;
+		if (!child || child == this) continue;
 		hkAabb child_box;
 		child->getAabb(localToWorld, tolerance, child_box);
 		oh2_hk_aabb c = read_aabb(child_box);
@@ -760,6 +768,7 @@ void hkListShape::getAabb(hkTransform const &localToWorld, hkReal tolerance, hkA
 			oh2_geom_aabb_merge(accum, c, &accum);
 		}
 	}
+	s_depth--;
 	if (!has_any)
 	{
 		write_degenerate_aabb(out, localToWorld, tolerance);

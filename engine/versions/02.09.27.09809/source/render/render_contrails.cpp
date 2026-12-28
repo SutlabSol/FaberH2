@@ -64,7 +64,23 @@ inline real contrail_fade(contrail_definition *contrail_definition, short fade_m
 		real_vector3d camera_vector;
 
 		vector_from_points3d(world_point, &render.camera.position, &camera_vector);
+#ifdef OPENH2_NATIVE
+		/* port: guard against zero-length camera/normal vectors so plasma contrail fades never produce NaN */
+		{
+			real cam_mag = magnitude3d(&camera_vector);
+			real nrm_mag = magnitude3d(world_normal);
+			if (cam_mag > k_real_epsilon && nrm_mag > k_real_epsilon)
+			{
+				fade = fabs(dot_product3d(&camera_vector, world_normal) / (cam_mag * nrm_mag));
+			}
+			else
+			{
+				fade = 1.0f;
+			}
+		}
+#else
 		fade = fabs(dot_product3d(&camera_vector, world_normal) / magnitude3d(&camera_vector));
+#endif
 
 		if (TEST_FLAG(contrail_definition->flags, _contrail_fades_slowly_bit))
 		{
@@ -351,6 +367,66 @@ static bool contrail_vertex_builder(void *data, unsigned long size, void *contex
 				point_vector.k = next_point->position.z - contrail_point->position.z;
 			}
 
+#ifdef OPENH2_NATIVE
+			/* port: contrails_update runs before objects_move, so tick-1 points can coincide; fall back to next distinct point or owner forward vector */
+			if (magnitude_squared3d(&point_vector) < k_real_epsilon * k_real_epsilon)
+			{
+				long scan_idx = contrail_point->next_contrail_point_index;
+				while (scan_idx != NONE)
+				{
+					contrail_point_datum *scan_pt = contrail_point_get(scan_idx);
+					real_vector3d cand = {
+						scan_pt->position.x - contrail_point->position.x,
+						scan_pt->position.y - contrail_point->position.y,
+						scan_pt->position.z - contrail_point->position.z
+					};
+					if (magnitude_squared3d(&cand) >= k_real_epsilon * k_real_epsilon)
+					{
+						point_vector = cand;
+						break;
+					}
+					scan_idx = scan_pt->next_contrail_point_index;
+				}
+			}
+			if (magnitude_squared3d(&point_vector) < k_real_epsilon * k_real_epsilon && contrail->object_index != NONE)
+			{
+				object_datum *owner = object_try_and_get(contrail->object_index);
+				if (owner && magnitude_squared3d(&owner->object.forward) >= k_real_epsilon * k_real_epsilon)
+				{
+					point_vector = owner->object.forward;
+				}
+			}
+			if (magnitude_squared3d(&point_vector) < k_real_epsilon * k_real_epsilon)
+			{
+				point_vector = render.camera.forward;
+			}
+			cross_product3d(&camera_vector, &point_vector, &vector);
+			if (magnitude_squared3d(&vector) < k_real_epsilon * k_real_epsilon)
+			{
+				cross_product3d(&render.camera.up, &point_vector, &vector);
+			}
+			if (magnitude_squared3d(&vector) < k_real_epsilon * k_real_epsilon)
+			{
+				vector = render.camera.up;
+			}
+			normalize3d(&vector);
+			point0.x = contrail_point->position.x - width * vector.i;
+			point0.y = contrail_point->position.y - width * vector.j;
+			point0.z = contrail_point->position.z - width * vector.k;
+			point1.x = width * vector.i + contrail_point->position.x;
+			point1.y = width * vector.j + contrail_point->position.y;
+			point1.z = width * vector.k + contrail_point->position.z;
+
+			if (submit_context->compute_normals)
+			{
+				cross_product3d(&point_vector, &vector, &normal);
+				if (magnitude_squared3d(&normal) < k_real_epsilon * k_real_epsilon)
+				{
+					normal = render.camera.forward;
+				}
+				normalize3d(&normal);
+			}
+#else
 			cross_product3d(&camera_vector, &point_vector, &vector);
 			normalize3d(&vector);
 			point0.x = contrail_point->position.x - width * vector.i;
@@ -365,6 +441,7 @@ static bool contrail_vertex_builder(void *data, unsigned long size, void *contex
 				cross_product3d(&point_vector, &vector, &normal);
 				normalize3d(&normal);
 			}
+#endif
 			break;
 		}
 		default:

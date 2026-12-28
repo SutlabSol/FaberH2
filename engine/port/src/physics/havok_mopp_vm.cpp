@@ -208,7 +208,8 @@ static void collect_subtree_keys(
 	bool emit_ranges,
 	uint32_t *hits,
 	int *hits_count,
-	int hits_cap)
+	int hits_cap,
+	int *io_guard)
 {
 	struct s_mini { int pc; uint32_t key_offset; };
 	s_mini stack[k_mopp_max_stack];
@@ -218,17 +219,16 @@ static void collect_subtree_keys(
 	bool have_any = false;
 	uint32_t first_k = 0u;
 	uint32_t last_k = 0u;
-	int guard = 0;
 
-	while (sp > 0 && guard < 131072)
+	while (sp > 0 && *io_guard < 131072)
 	{
 		s_mini f = stack[--sp];
 		int pc = f.pc;
 		uint32_t ko = f.key_offset;
 
-		while (pc >= 0 && pc < byte_count && guard < 131072)
+		while (pc >= 0 && pc < byte_count && *io_guard < 131072)
 		{
-			++guard;
+			++(*io_guard);
 			uint8_t op = bytes[pc++];
 			if (op == 0x00)
 			{
@@ -249,19 +249,26 @@ static void collect_subtree_keys(
 			{
 				if (pc + 2 > byte_count) break;
 				uint32_t jmp = read_u16_be(bytes + pc);
-				pc += 2 + (int)jmp;
+				pc += 2;
+				if (jmp > (uint32_t)(byte_count - pc)) break;
+				pc += (int)jmp;
 			}
 			else if (op == 0x07)
 			{
 				if (pc + 3 > byte_count) break;
 				uint32_t jmp = read_u24_be(bytes + pc);
-				pc += 3 + (int)jmp;
+				pc += 3;
+				if (jmp > (uint32_t)(byte_count - pc)) break;
+				pc += (int)jmp;
 			}
 			else if (op == 0x08)
 			{
 				if (pc + 4 > byte_count) break;
 				uint32_t jmp = read_u32_be(bytes + pc);
-				pc += 4 + (int)jmp;
+				pc += 4;
+				/* Forbid backwards or out-of-bounds 32-bit jumps. */
+				if (jmp > (uint32_t)(byte_count - pc)) break;
+				pc += (int)jmp;
 			}
 			else if (op == 0x09)
 			{
@@ -470,7 +477,7 @@ static void run_mopp_query(
 			}
 			if (tr == k_mopp_inside)
 			{
-				collect_subtree_keys(bytes, byte_count, pc, ko, optimized_ranges, hits, hits_count, hits_cap);
+				collect_subtree_keys(bytes, byte_count, pc, ko, optimized_ranges, hits, hits_count, hits_cap, &guard);
 				break;
 			}
 			amask = next_mask;
@@ -484,9 +491,12 @@ static void run_mopp_query(
 			{
 				/* Havok 2.x RESCALE1..4: all four consume 3 operand bytes (dx, dy, dz) and shift local space. */
 				if (pc + 3 > byte_count) break;
-				orig_q[0] += (int32_t)bytes[pc]     << shift;
-				orig_q[1] += (int32_t)bytes[pc + 1] << shift;
-				orig_q[2] += (int32_t)bytes[pc + 2] << shift;
+				int64_t ox = (int64_t)orig_q[0] + ((int64_t)bytes[pc]     << shift);
+				int64_t oy = (int64_t)orig_q[1] + ((int64_t)bytes[pc + 1] << shift);
+				int64_t oz = (int64_t)orig_q[2] + ((int64_t)bytes[pc + 2] << shift);
+				orig_q[0] = (ox < 0) ? 0 : (ox > (int64_t)k_mopp_coord_max ? (int32_t)k_mopp_coord_max : (int32_t)ox);
+				orig_q[1] = (oy < 0) ? 0 : (oy > (int64_t)k_mopp_coord_max ? (int32_t)k_mopp_coord_max : (int32_t)oy);
+				orig_q[2] = (oz < 0) ? 0 : (oz > (int64_t)k_mopp_coord_max ? (int32_t)k_mopp_coord_max : (int32_t)oz);
 				int k = (int)op;
 				shift = (shift > k) ? (shift - k) : 0;
 				pc += 3;
@@ -500,19 +510,26 @@ static void run_mopp_query(
 			{
 				if (pc + 2 > byte_count) break;
 				uint32_t jmp = read_u16_be(bytes + pc);
-				pc += 2 + (int)jmp;
+				pc += 2;
+				if (jmp > (uint32_t)(byte_count - pc)) break;
+				pc += (int)jmp;
 			}
 			else if (op == 0x07)
 			{
 				if (pc + 3 > byte_count) break;
 				uint32_t jmp = read_u24_be(bytes + pc);
-				pc += 3 + (int)jmp;
+				pc += 3;
+				if (jmp > (uint32_t)(byte_count - pc)) break;
+				pc += (int)jmp;
 			}
 			else if (op == 0x08)
 			{
 				if (pc + 4 > byte_count) break;
 				uint32_t jmp = read_u32_be(bytes + pc);
-				pc += 4 + (int)jmp;
+				pc += 4;
+				/* Forbid backwards or out-of-bounds 32-bit jumps. */
+				if (jmp > (uint32_t)(byte_count - pc)) break;
+				pc += (int)jmp;
 			}
 			else if (op == 0x09)
 			{

@@ -9,13 +9,12 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <bcrypt.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
 
 #include "port/port_runtime.h"
-
-extern "C" BOOLEAN WINAPI SystemFunction036(PVOID RandomBuffer, ULONG RandomBufferLength);
 
 #pragma pack(push, 1)
 struct OH2_XNADDR
@@ -160,14 +159,10 @@ int __stdcall XNetCleanup(void)
 int __stdcall XNetRandom(BYTE *pb, unsigned int cb)
 {
 	if (!pb || cb == 0) return 0;
-	if (!SystemFunction036(pb, cb))
+	if (cb > 0x7FFFFFFFu) return WSAEINVAL;
+	if (BCryptGenRandom(NULL, (PUCHAR)pb, (ULONG)cb, BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0)
 	{
-		uint32_t s = (uint32_t)GetTickCount() ^ (uint32_t)GetCurrentProcessId() ^ 0x9E3779B9u;
-		for (unsigned int i = 0; i < cb; i++)
-		{
-			s = s * 1664525u + 1013904223u;
-			pb[i] = (BYTE)(s >> 24);
-		}
+		return WSAENOBUFS;
 	}
 	return 0;
 }
@@ -195,12 +190,14 @@ int __stdcall XNetRegisterKey(OH2_XNKID const *pxnkid, OH2_XNKEY const *pxnkey)
 		}
 		if (!g_key_table[i].used && free_idx < 0) free_idx = i;
 	}
-	if (free_idx >= 0)
+	if (free_idx < 0)
 	{
-		g_key_table[free_idx].used = true;
-		g_key_table[free_idx].xnkid = *pxnkid;
-		g_key_table[free_idx].xnkey = *pxnkey;
+		LeaveCriticalSection(&g_xnet_lock);
+		return WSA_NOT_ENOUGH_MEMORY;
 	}
+	g_key_table[free_idx].used = true;
+	g_key_table[free_idx].xnkid = *pxnkid;
+	g_key_table[free_idx].xnkey = *pxnkey;
 	LeaveCriticalSection(&g_xnet_lock);
 	return 0;
 }
@@ -249,13 +246,15 @@ int __stdcall XNetXnAddrToInAddr(OH2_XNADDR const *pxna, OH2_XNKID const *pxnkid
 		}
 		if (!g_addr_table[i].used && free_idx < 0) free_idx = i;
 	}
-	if (free_idx >= 0)
+	if (free_idx < 0)
 	{
-		g_addr_table[free_idx].used = true;
-		g_addr_table[free_idx].ina = target;
-		g_addr_table[free_idx].xnaddr = *pxna;
-		if (pxnkid) g_addr_table[free_idx].xnkid = *pxnkid;
+		LeaveCriticalSection(&g_xnet_lock);
+		return WSA_NOT_ENOUGH_MEMORY;
 	}
+	g_addr_table[free_idx].used = true;
+	g_addr_table[free_idx].ina = target;
+	g_addr_table[free_idx].xnaddr = *pxna;
+	if (pxnkid) g_addr_table[free_idx].xnkid = *pxnkid;
 	LeaveCriticalSection(&g_xnet_lock);
 	return 0;
 }
@@ -375,7 +374,11 @@ int __stdcall XNetQosLookup(
 	void *hEvent,
 	OH2_XNQOS **ppxnqos)
 {
-	if (!ppxnqos) return WSAEINVAL;
+	if (!ppxnqos || cxna > 1024u)
+	{
+		if (hEvent) SetEvent((HANDLE)hEvent);
+		return WSAEINVAL;
+	}
 	unsigned int n = cxna > 0 ? cxna : 1;
 	size_t alloc_sz = sizeof(OH2_XNQOS) + (size_t)(n - 1) * sizeof(OH2_XNQOSINFO);
 	OH2_XNQOS *qos = (OH2_XNQOS *)calloc(1, alloc_sz);

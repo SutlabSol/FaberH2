@@ -30,6 +30,7 @@
 #include "models/render_models.h"
 #include "objects/objects.h"
 #include "objects/object_definitions.h"
+#include "creatures/creatures.h"
 #include "units/bipeds.h"
 #include "units/biped_definitions.h"
 #include "units/vehicles.h"
@@ -384,7 +385,7 @@ static void fixup_structure_bsp_instanced_geometry_physics(structure_bsp *sbsp)
 				TAG_BLOCK_GET_ELEMENT(&gdef->bsp_physics, pi, s_collision_bsp_physics_definition);
 			if (cphys)
 			{
-				cphys->collision_geometry_shape.m_bsp = &gdef->collision_bsp;
+				cphys->collision_geometry_shape.m_bsp = &gdef->bsp;
 			}
 		}
 	}
@@ -425,15 +426,15 @@ static unsigned int encode_native_environment_shape_key(collision_result const *
 			structure_instanced_geometry_definition *gdef =
 				TAG_BLOCK_GET_ELEMENT(&global_structure_bsp->instanced_geometry_definitions, inst->definition_block_index, structure_instanced_geometry_definition);
 			if (gdef && gdef->bsp_physics.count > 0 && gdef->bsp_physics.address != NULL &&
-				gdef->collision_bsp.surfaces.address != NULL &&
-				col->surface_index >= 0 && col->surface_index < gdef->collision_bsp.surfaces.count &&
+				gdef->bsp.surfaces.address != NULL &&
+				col->surface_index >= 0 && col->surface_index < gdef->bsp.surfaces.count &&
 				col->surface_index < (1 << 13))
 			{
 				s_collision_bsp_physics_definition *cphys0 =
 					TAG_BLOCK_GET_ELEMENT(&gdef->bsp_physics, 0, s_collision_bsp_physics_definition);
-				if (cphys0 && cphys0->collision_geometry_shape.m_bsp != &gdef->collision_bsp)
+				if (cphys0 && cphys0->collision_geometry_shape.m_bsp != &gdef->bsp)
 				{
-					cphys0->collision_geometry_shape.m_bsp = &gdef->collision_bsp;
+					cphys0->collision_geometry_shape.m_bsp = &gdef->bsp;
 				}
 				return (unsigned int)col->instanced_geometry_instance_index |
 					((unsigned int)col->surface_index << 16) | (5u << 29);
@@ -1119,6 +1120,42 @@ void havok_components_disconnect_from_havok_world()
 	}
 }
 
+static bool native_phmo_rb_matches_active_permutation(
+	long object_index,
+	s_model_definition const *mdef,
+	s_physics_model_rigid_body const *rb)
+{
+	if (!rb) return false;
+	if (!mdef || mdef->runtime_regions.count <= 0 || !mdef->runtime_regions.address || rb->region_index < 0)
+		return true;
+	long region_count = 0;
+	char *region_permutation_indices = NULL;
+	object_get_region_information(object_index, &region_count, &region_permutation_indices, NULL, NULL);
+	if (!region_permutation_indices || region_count <= 0)
+		return true;
+	for (long region_index = 0; region_index < mdef->runtime_regions.count; region_index++)
+	{
+		s_model_region const *region = TAG_BLOCK_GET_ELEMENT(&mdef->runtime_regions, region_index, s_model_region const);
+		if (!region) continue;
+		if (region->physics_region_index == rb->region_index)
+		{
+			if (region_index < region_count &&
+				region_permutation_indices[region_index] != NONE &&
+				region_permutation_indices[region_index] >= 0 &&
+				region_permutation_indices[region_index] < region->permutations.count)
+			{
+				s_model_permutation const *perm = TAG_BLOCK_GET_ELEMENT(
+					&region->permutations,
+					region_permutation_indices[region_index],
+					s_model_permutation const);
+				return perm != NULL && perm->physics_permutation_index == rb->permutation_index;
+			}
+			return false;
+		}
+	}
+	return false;
+}
+
 static void init_native_body_from_object(
 	long abs_idx,
 	long hc_index,
@@ -1152,6 +1189,7 @@ static void init_native_body_from_object(
 	body.ignores_gravity = body.is_keyframed;
 	long chosen_rb_idx = NONE;
 	short chosen_node_idx = NONE;
+	bool has_phantoms = false;
 	body.mass = 100.0f;
 	body.radius = 0.25f;
 	body.local_bottom_z = 0.0f;
@@ -1197,9 +1235,60 @@ static void init_native_body_from_object(
 				s_physics_model_definition const *pdef = physics_model_definition_get(mdef->physics_model.index);
 				if (pdef)
 				{
+					if (pdef->phantoms.count > 0 || pdef->phantom_types.count > 0)
+					{
+						has_phantoms = true;
+					}
 					if (is_finite_f(pdef->mass) && pdef->mass > 0.05f) body.mass = pdef->mass;
 					if (pdef->rigid_bodies.count > 0 && pdef->rigid_bodies.address)
 					{
+						/* Node-bound rigid bodies (e.g. Warthog hull at node 0, z=+0.420) store COM and shapes
+						 * in render_model_node space; transform them into object space to match body.transform. */
+						render_model_definition const *rmdef = (mdef->render_model.index != NONE)
+							? render_model_definition_get(mdef->render_model.index) : NULL;
+						auto get_rb_node_offset = [&](s_physics_model_rigid_body const *rb, float &ox, float &oy, float &oz) {
+							ox = oy = oz = 0.0f;
+							if (!rb || rb->node_index < 0) return;
+							if (rmdef && rb->node_index < rmdef->nodes.count && rmdef->nodes.address)
+							{
+								render_model_node const *nd = TAG_BLOCK_GET_ELEMENT(&rmdef->nodes, rb->node_index, render_model_node const);
+								if (nd)
+								{
+									real_matrix4x3 node_to_obj = {};
+									matrix4x3_inverse(&nd->default_inverse_matrix, &node_to_obj);
+									if (is_finite_p3(node_to_obj.position))
+									{
+										ox = node_to_obj.position.x;
+										oy = node_to_obj.position.y;
+										oz = node_to_obj.position.z;
+										return;
+									}
+								}
+							}
+							if (is_finite_p3(rb->bounding_sphere_model_position))
+							{
+								ox = rb->bounding_sphere_model_position.x;
+								oy = rb->bounding_sphere_model_position.y;
+								oz = rb->bounding_sphere_model_position.z;
+							}
+						};
+
+						/* Filter rigid bodies by active model region/permutation (matching havok_utilities.cpp:195-225)
+						 * so intact and destroyed permutations are never summed together. */
+						bool rb_active[k_maximum_rigid_bodies_per_physics_model];
+						long rb_cap = std::min<long>(pdef->rigid_bodies.count, k_maximum_rigid_bodies_per_physics_model);
+						long matched_rb_count = 0;
+						for (long rbi = 0; rbi < rb_cap; rbi++)
+						{
+							s_physics_model_rigid_body const *rb = TAG_BLOCK_GET_ELEMENT(&pdef->rigid_bodies, rbi, s_physics_model_rigid_body);
+							rb_active[rbi] = native_phmo_rb_matches_active_permutation(object_index, mdef, rb);
+							if (rb_active[rbi]) matched_rb_count++;
+						}
+						if (matched_rb_count == 0)
+						{
+							for (long rbi = 0; rbi < rb_cap; rbi++) rb_active[rbi] = true;
+						}
+
 						/* Select the primary/root chassis rigid body (prefer node_index == 0, else largest dynamic mass).
 						 * On multi-body vehicles like the Warthog, rigid_bodies[0] can be a tiny child node while
 						 * rigid_bodies[1] holds the 3794 kg chassis. */
@@ -1209,6 +1298,7 @@ static void init_native_body_from_object(
 						float max_fallback_mass = -1.0f;
 						float dyn_mass_sum = 0.0f;
 						long dyn_count = 0;
+						long fixed_count = 0;
 						long keyframed_count = 0;
 						long early_mover_idx = NONE;
 						long first_keyframed_idx = NONE;
@@ -1216,10 +1306,15 @@ static void init_native_body_from_object(
 						float max_rad = 0.0f;
 						for (long rbi = 0; rbi < pdef->rigid_bodies.count; rbi++)
 						{
+							if (rbi < k_maximum_rigid_bodies_per_physics_model && !rb_active[rbi]) continue;
 							s_physics_model_rigid_body const *rb = TAG_BLOCK_GET_ELEMENT(&pdef->rigid_bodies, rbi, s_physics_model_rigid_body);
 							if (!rb) continue;
 							if (early_mover_idx == NONE && TEST_BIT(rb->flags, _rigid_body_flags_best_early_mover_choice_bit))
 								early_mover_idx = rbi;
+							if (rb->motion_type == _rigid_body_motion_type_fixed)
+							{
+								fixed_count++;
+							}
 							if (rb->motion_type == _rigid_body_motion_type_keyframed)
 							{
 								keyframed_count++;
@@ -1233,9 +1328,12 @@ static void init_native_body_from_object(
 							{
 								dyn_mass_sum += rm;
 								dyn_count++;
-								float rcx = rb->center_of_mass(0) + rb->center_of_mass_offset.i;
-								float rcy = rb->center_of_mass(1) + rb->center_of_mass_offset.j;
-								float rcz = rb->center_of_mass(2) + rb->center_of_mass_offset.k;
+								/* center_of_mass already includes center_of_mass_offset (physics_model_definitions.cpp:1444). */
+								float nox = 0.0f, noy = 0.0f, noz = 0.0f;
+								get_rb_node_offset(rb, nox, noy, noz);
+								float rcx = rb->center_of_mass(0) + nox;
+								float rcy = rb->center_of_mass(1) + noy;
+								float rcz = rb->center_of_mass(2) + noz;
 								if (is_finite_f(rcx) && is_finite_f(rcy) && is_finite_f(rcz))
 								{
 									com_wx += rcx * rm;
@@ -1258,6 +1356,7 @@ static void init_native_body_from_object(
 							float best_dyn = -1.0f;
 							for (long rbi = 0; rbi < pdef->rigid_bodies.count; rbi++)
 							{
+								if (rbi < k_maximum_rigid_bodies_per_physics_model && !rb_active[rbi]) continue;
 								s_physics_model_rigid_body const *rb = TAG_BLOCK_GET_ELEMENT(&pdef->rigid_bodies, rbi, s_physics_model_rigid_body);
 								if (!rb || rb->motion_type == _rigid_body_motion_type_fixed) continue;
 								float rm = (is_finite_f(rb->mass) && rb->mass > 0.0f) ? rb->mass : 0.0f;
@@ -1269,10 +1368,17 @@ static void init_native_body_from_object(
 						chosen_rb_idx = root_idx;
 
 						s_physics_model_rigid_body const *rb_root = TAG_BLOCK_GET_ELEMENT(&pdef->rigid_bodies, root_idx, s_physics_model_rigid_body);
+						bool has_constraints = (pdef->node_constraint_edges.count > 0 ||
+							pdef->hinge_constraints.count > 0 ||
+							pdef->limited_hinge_constraints.count > 0 ||
+							pdef->ragdoll_constraints.count > 0 ||
+							pdef->ball_and_socket_constraints.count > 0 ||
+							pdef->stiff_spring_constraints.count > 0);
 						if (rb_root)
 						{
 							chosen_node_idx = rb_root->node_index;
-							if (rb_root->motion_type == _rigid_body_motion_type_fixed && dyn_count == 0 && keyframed_count == 0)
+							if ((rb_root->motion_type == _rigid_body_motion_type_fixed && dyn_count == 0 && keyframed_count == 0) ||
+								(otype != _object_type_biped && otype != _object_type_vehicle && fixed_count > 0 && has_constraints))
 							{
 								body.is_fixed = true;
 								body.is_keyframed = true;
@@ -1284,8 +1390,8 @@ static void init_native_body_from_object(
 								body.is_keyframed = true;
 								body.ignores_gravity = true;
 							}
-							if (dyn_mass_sum > 0.05f && dyn_count > 1)
-								body.mass = std::max<float>(body.mass, dyn_mass_sum);
+							if (dyn_mass_sum > 0.05f)
+								body.mass = dyn_mass_sum;
 							else if (is_finite_f(rb_root->mass) && rb_root->mass > 0.05f)
 								body.mass = rb_root->mass;
 							if (max_rad > 0.05f)
@@ -1302,9 +1408,11 @@ static void init_native_body_from_object(
 							}
 							else
 							{
-								float cx = rb_root->center_of_mass(0) + rb_root->center_of_mass_offset.i;
-								float cy = rb_root->center_of_mass(1) + rb_root->center_of_mass_offset.j;
-								float cz = rb_root->center_of_mass(2) + rb_root->center_of_mass_offset.k;
+								float nox = 0.0f, noy = 0.0f, noz = 0.0f;
+								get_rb_node_offset(rb_root, nox, noy, noz);
+								float cx = rb_root->center_of_mass(0) + nox;
+								float cy = rb_root->center_of_mass(1) + noy;
+								float cz = rb_root->center_of_mass(2) + noz;
 								if (is_finite_f(cx) && is_finite_f(cy) && is_finite_f(cz))
 								{
 									body.center_of_mass.i = cx;
@@ -1313,11 +1421,15 @@ static void init_native_body_from_object(
 								}
 							}
 							/* Compute exact local AABB & bottom Z across boxes, spheres, pills, multi_spheres, and polyhedra. */
+							float root_ox = 0.0f, root_oy = 0.0f, root_oz = 0.0f;
+							get_rb_node_offset(rb_root, root_ox, root_oy, root_oz);
 							bool found_shape_z = false;
 							float min_shape_z = 1e6f;
 							float aabb_min[3] = { 1e6f, 1e6f, 1e6f };
 							float aabb_max[3] = { -1e6f, -1e6f, -1e6f };
 							auto expand_local_aabb = [&](float x0, float y0, float z0, float x1, float y1, float z1) {
+								x0 += root_ox; y0 += root_oy; z0 += root_oz;
+								x1 += root_ox; y1 += root_oy; z1 += root_oz;
 								if (!is_finite_f(x0) || !is_finite_f(y0) || !is_finite_f(z0) ||
 									!is_finite_f(x1) || !is_finite_f(y1) || !is_finite_f(z1)) return;
 								if (x0 < aabb_min[0]) aabb_min[0] = x0;
@@ -1434,13 +1546,15 @@ static void init_native_body_from_object(
 							bool found_inertia = false;
 							for (long rbi = 0; rbi < pdef->rigid_bodies.count; rbi++)
 							{
+								if (rbi < k_maximum_rigid_bodies_per_physics_model && !rb_active[rbi]) continue;
 								s_physics_model_rigid_body const *rb = TAG_BLOCK_GET_ELEMENT(&pdef->rigid_bodies, rbi, s_physics_model_rigid_body);
 								if (!rb) continue;
 								if (dyn_count > 0 && rb->motion_type == _rigid_body_motion_type_fixed) continue;
-								float iscale = (is_finite_f(rb->inertia_tensor_scale) && rb->inertia_tensor_scale > 0.01f) ? rb->inertia_tensor_scale : 1.0f;
-								float rix = rb->inertia_tensor.m_col0(0) * iscale;
-								float riy = rb->inertia_tensor.m_col1(1) * iscale;
-								float riz = rb->inertia_tensor.m_col2(2) * iscale;
+								/* physics_model_definitions.cpp:1451 already bakes inertia_tensor_scale into
+								 * rb->inertia_tensor; havok_component.cpp:3821,3884 uses it directly. */
+								float rix = rb->inertia_tensor.m_col0(0);
+								float riy = rb->inertia_tensor.m_col1(1);
+								float riz = rb->inertia_tensor.m_col2(2);
 								if (is_finite_f(rix) && is_finite_f(riy) && is_finite_f(riz) && rix > 0.01f && riy > 0.01f && riz > 0.01f)
 								{
 									sum_ix += rix;
@@ -1448,9 +1562,11 @@ static void init_native_body_from_object(
 									sum_iz += riz;
 									if (dyn_count > 1 && is_finite_f(rb->mass) && rb->mass > 0.0f)
 									{
-										float dx = (rb->center_of_mass(0) + rb->center_of_mass_offset.i) - body.center_of_mass.i;
-										float dy = (rb->center_of_mass(1) + rb->center_of_mass_offset.j) - body.center_of_mass.j;
-										float dz = (rb->center_of_mass(2) + rb->center_of_mass_offset.k) - body.center_of_mass.k;
+										float nox = 0.0f, noy = 0.0f, noz = 0.0f;
+										get_rb_node_offset(rb, nox, noy, noz);
+										float dx = (rb->center_of_mass(0) + nox) - body.center_of_mass.i;
+										float dy = (rb->center_of_mass(1) + noy) - body.center_of_mass.j;
+										float dz = (rb->center_of_mass(2) + noz) - body.center_of_mass.k;
 										if (is_finite_f(dx) && is_finite_f(dy) && is_finite_f(dz))
 										{
 											sum_ix += rb->mass * (dy * dy + dz * dz);
@@ -1547,8 +1663,13 @@ inertia_done:
 		}
 	}
 
-	SET_BIT(hc->m_flags, c_havok_component::_has_dynamic_rigid_bodies_bit, !body.is_fixed);
+	SET_BIT(hc->m_flags, c_havok_component::_has_dynamic_rigid_bodies_bit, !body.is_fixed && !body.is_keyframed);
 	SET_BIT(hc->m_flags, c_havok_component::_is_keyframed_bit, body.is_keyframed);
+	SET_BIT(hc->m_flags, c_havok_component::_has_phantom_shape_in_at_least_one_rigid_body_bit, has_phantoms);
+	if (has_phantoms)
+	{
+		obj->object.physics_flags.set(_object_has_havok_shape_phantoms_bit, true);
+	}
 	SET_BIT(hc->m_flags, c_havok_component::_ignores_gravity_bit, body.is_character ? !char_is_dead : body.ignores_gravity);
 	SET_BIT(hc->m_flags, c_havok_component::_has_infinite_inertia_tensor_bit, body.is_character);
 	SET_BIT(hc->m_flags, c_havok_component::_records_contact_points_bit, true);
@@ -2176,7 +2297,11 @@ void havok_object_set_velocities(long object_index, real_vector3d const *linear,
 		body->angular_velocity = *angular;
 		body->pre_sim_angular_velocity = *angular;
 	}
-	if (force_active) body->active = true;
+	if (force_active)
+	{
+		if (!body->active) object_set_at_rest(object_index, false);
+		body->active = true;
+	}
 }
 
 bool havok_object_apply_acceleration(
@@ -2209,6 +2334,7 @@ bool havok_object_apply_acceleration(
 		body->angular_velocity.k += ang_accel->k;
 		obj->object.angular_velocity = body->angular_velocity;
 	}
+	if (!body->active) object_set_at_rest(object_index, false);
 	body->active = true;
 	if (out_obj) *out_obj = object_index;
 	if (out_lin) *out_lin = body->linear_velocity;
@@ -2217,6 +2343,38 @@ bool havok_object_apply_acceleration(
 }
 
 /* ---------- Per-tick real collision physics update */
+
+static void rotate_diag_tensor_to_world(real_matrix3x3 const &R, real_matrix3x3 const &D, real_matrix3x3 *out);
+
+static long find_vehicle_child_turret(object_datum const *obj)
+{
+	if (!obj) return NONE;
+	long child = obj->object.first_child_object_index;
+	int guard = 0;
+	while (child != NONE && guard++ < 16)
+	{
+		object_datum const *cobj = object_try_and_get(child);
+		if (!cobj) break;
+		if (object_get_type(child) == _object_type_vehicle) return child;
+		child = cobj->object.next_object_index;
+	}
+	return NONE;
+}
+
+static bool is_native_vehicle_occupied(object_datum const *obj, long object_index)
+{
+	if (!obj) return false;
+	unit_datum const *u = (unit_datum const *)obj;
+	vehicle_definition const *vdef = (vehicle_definition const *)tag_get(VEHICLE_DEFINITION_TAG, obj->definition_index);
+	bool is_alien_fighter = (vdef && vdef->vehicle.type == _vehicle_type_alien_fighter);
+	return oh2_vehicle_has_active_control(
+		u->unit.motion_control_unit_index != NONE,
+		u->unit.weapon_control_unit_index != NONE,
+		u->unit.seat_power[_powered_seat_driver],
+		u->unit.seat_power[_powered_seat_gunner],
+		is_alien_fighter,
+		vehicle_should_override_deactivation(object_index));
+}
 
 static void integrate_rotation_rodrigues(real_matrix3x3 &m, real_vector3d const &omega, float dt);
 
@@ -2237,6 +2395,15 @@ void havok_update()
 	for (long i = 0; i < c_havok_component::k_maximum_havok_component_count; i++)
 	{
 		s_native_havok_body &body = g_native_bodies[i];
+		if (body.in_use && body.connected && !body.is_fixed && !body.is_keyframed && body.is_vehicle && !body.active)
+		{
+			object_datum *wobj = object_try_and_get(body.object_index);
+			if (wobj && wobj->object.parent_object_index == NONE && is_native_vehicle_occupied(wobj, body.object_index))
+			{
+				body.active = true;
+				object_set_at_rest(body.object_index, false);
+			}
+		}
 		if (!body.in_use || !body.active || !body.connected || body.is_fixed || body.is_keyframed)
 			continue;
 
@@ -2443,24 +2610,37 @@ void havok_update()
 
 		g_phys_dynamic_steps++;
 		bool hit_ground = false;
+		bool rot_changed = false;
 		real_point3d new_pos = pos;
 		real_vector3d vel = body.linear_velocity;
 
 		if (!body.is_character)
 		{
 			bool veh_has_suspension = false;
-			float veh_gravity_scale = 1.0f;
+			long veh_fp_count = 0;
+			long veh_ag_count = 0;
+			vehicle_definition const *vdef_cached = NULL;
+			bool veh_occupied = false;
+			float veh_driver_power = 0.0f;
+			bool veh_frictionless = false;
+			bool veh_aligned_with_ground = true;
+			bool veh_rot_integrated = false;
 			if (body.is_vehicle)
 			{
-				vehicle_definition const *vdef = (vehicle_definition const *)tag_get(VEHICLE_DEFINITION_TAG, obj->definition_index);
-				if (vdef)
+				vdef_cached = (vehicle_definition const *)tag_get(VEHICLE_DEFINITION_TAG, obj->definition_index);
+				if (vdef_cached)
 				{
-					s_havok_vehicle_physics_definition const &vphys = vdef->vehicle.physics;
-					veh_has_suspension = (vphys.friction_points.count > 0 || vphys.anti_gravity_points.count > 0);
-					if (is_finite_f(vphys.gravity_scale) && vphys.gravity_scale > 0.0f)
-					{
-						veh_gravity_scale = vphys.gravity_scale;
-					}
+					s_havok_vehicle_physics_definition const &vphys = vdef_cached->vehicle.physics;
+					veh_fp_count = vphys.friction_points.count;
+					veh_ag_count = vphys.anti_gravity_points.count;
+					veh_has_suspension = (veh_fp_count > 0 || veh_ag_count > 0);
+				}
+				veh_occupied = is_native_vehicle_occupied(obj, body.object_index);
+				vehicle_datum const *vdat = vehicle_try_and_get(body.object_index);
+				if (vdat) veh_driver_power = vdat->unit.seat_power[_powered_seat_driver];
+				if (vdef_cached && vdef_cached->vehicle.flags.test(_vehicle_frictionless_with_driver_bit) && veh_occupied)
+				{
+					veh_frictionless = true;
 				}
 			}
 
@@ -2477,94 +2657,420 @@ void havok_update()
 			}
 			float wall_clearance = std::min<float>(body.radius * 0.35f, 0.20f);
 
-			if (!body.ignores_gravity) vel.k -= gravity * veh_gravity_scale * dt;
-			clamp_vector_len(vel, 40.0f);
+			if (!body.ignores_gravity)
+			{
+				real_vector3d grav_acc = { 0.0f, 0.0f, -gravity * dt };
+				if (body.is_vehicle && vdef_cached && vehicle_try_and_get(body.object_index) != NULL)
+				{
+					vehicle_adjust_gravity(body.object_index, &grav_acc);
+				}
+				vel.i += grav_acc.i;
+				vel.j += grav_acc.j;
+				vel.k += grav_acc.k;
+			}
+			clamp_vector_len(vel, body.is_vehicle ? 100.0f : 40.0f);
 
 			real_vector3d delta = { vel.i * dt, vel.j * dt, vel.k * dt };
 			float dlen_sq = delta.i * delta.i + delta.j * delta.j + delta.k * delta.k;
-			if (veh_has_suspension)
+			if (body.is_vehicle)
 			{
-				/* Suspension/antigrav vehicles manage vertical ride height through their wheel/hover springs.
-				 * Only test chassis sweep against walls/steep slopes (n.k <= 0.65) and enforce a non-bouncing
-				 * belly-pan floor stop so rigid-body restitution never fights the springs. */
-				if (dlen_sq > 1e-8f)
+				/* Full 3D vehicle chassis solver (including Banshee):
+				 * 1) High-speed biped splatter sweep (never bounces heavy chassis)
+				 * 2) COM-pivoted unoccupied hover leveling & rotation BEFORE collision resolution
+				 * 3) Static BSP anti-tunneling center guard
+				 * 4) 2-iteration 14-point OBB hull perimeter solver (8 corners + 6 face centers) with rigid-body impulses
+				 * 5) True hull belly-pan stop preserving full Warthog suspension travel */
+				long const turret_idx = find_vehicle_child_turret(obj);
+				float com_lift = std::max<float>(0.35f, body.center_of_mass.k);
+				float vspd_sq = vel.i * vel.i + vel.j * vel.j + vel.k * vel.k;
+
+				if (dlen_sq > 1e-8f && vspd_sq > 1.5f * 1.5f)
 				{
-					real_vector3d const &up = body.transform.matrix3x3.up;
-					float com_lift = std::max<float>(0.35f, body.center_of_mass.k);
-					real_point3d sweep_start = { pos.x + up.i * com_lift, pos.y + up.j * com_lift, pos.z + up.k * com_lift };
-					float vspd_sq = vel.i * vel.i + vel.j * vel.j + vel.k * vel.k;
-					unsigned long sweep_flags = k_native_dynamic_body_collision_flags;
-					if (vspd_sq > 1.5f * 1.5f)
+					real_vector3d const &up_pre = body.transform.matrix3x3.up;
+					bool veh_flipped_pre = (up_pre.k < 0.35f);
+					real_point3d bs = veh_flipped_pre
+						? real_point3d{ pos.x, pos.y, pos.z + 0.35f }
+						: real_point3d{ pos.x + up_pre.i * com_lift, pos.y + up_pre.j * com_lift, pos.z + up_pre.k * com_lift };
+					unsigned long bip_flags = FLAG(_collision_test_objects_bit) |
+						FLAG(_collision_test_objects_bipeds_bit) |
+						FLAG(_collision_test_ignore_dead_bipeds_bit) |
+						FLAG(_collision_test_front_facing_surfaces_bit);
+					collision_result bcol = {};
+					if (collision_test_vector(bip_flags, &bs, &delta, body.object_index, turret_idx, &bcol) &&
+						bcol.object_index != NONE &&
+						object_get_ultimate_parent(bcol.object_index) != body.object_index &&
+						object_get_type(bcol.object_index) == _object_type_biped)
 					{
-						sweep_flags |= FLAG(_collision_test_objects_bipeds_bit) | FLAG(_collision_test_ignore_dead_bipeds_bit);
-					}
-					collision_result col;
-					if (collision_test_vector(sweep_flags, &sweep_start, &delta, body.object_index, NONE, &col) &&
-						is_finite_p3(col.point) && is_finite_v3(col.plane.n))
-					{
-						/* Moving vehicle vs biped: deliver knockback/splatter without bouncing the heavy chassis back. */
-						if (col.object_index != NONE && object_get_type(col.object_index) == _object_type_biped)
+						g_phys_collision_hits++;
+						object_datum *hit_bip = object_try_and_get(bcol.object_index);
+						if (hit_bip && hit_bip->object.havok_component_index != NONE)
 						{
-							g_phys_collision_hits++;
-							object_datum *hit_bip = object_try_and_get(col.object_index);
-							if (hit_bip && hit_bip->object.havok_component_index != NONE)
+							s_native_havok_body *bbody = get_native_body_by_hc_index(hit_bip->object.havok_component_index);
+							if (bbody)
 							{
-								s_native_havok_body *bbody = get_native_body_by_hc_index(hit_bip->object.havok_component_index);
-								if (bbody)
-								{
-									bbody->linear_velocity.i += vel.i * 0.85f;
-									bbody->linear_velocity.j += vel.j * 0.85f;
-									bbody->linear_velocity.k = std::max<float>(bbody->linear_velocity.k, 2.2f);
-									clamp_vector_len(bbody->linear_velocity, 22.0f);
-									bbody->active = true;
-								}
+								bbody->linear_velocity.i += vel.i * 0.85f;
+								bbody->linear_velocity.j += vel.j * 0.85f;
+								bbody->linear_velocity.k = std::max<float>(bbody->linear_velocity.k, 2.2f);
+								clamp_vector_len(bbody->linear_velocity, 22.0f);
+								if (!bbody->active) object_set_at_rest(bbody->object_index, false);
+								bbody->active = true;
 							}
-							push_contact_point(hc, &body, &col, 0.0f, sqrtf(vspd_sq));
-							new_pos.x += delta.i;
-							new_pos.y += delta.j;
-							new_pos.z += delta.k;
 						}
-						else if (col.plane.n.k <= 0.65f)
-						{
-							g_phys_collision_hits++;
-							new_pos.x = (col.point.x - up.i * com_lift) + col.plane.n.i * wall_clearance;
-							new_pos.y = (col.point.y - up.j * com_lift) + col.plane.n.j * wall_clearance;
-							new_pos.z = (col.point.z - up.k * com_lift) + col.plane.n.k * wall_clearance;
-							float vn = vel.i * col.plane.n.i + vel.j * col.plane.n.j + vel.k * col.plane.n.k;
-							if (vn < 0.0f)
-							{
-								vel.i -= 1.05f * vn * col.plane.n.i;
-								vel.j -= 1.05f * vn * col.plane.n.j;
-								vel.k -= 1.05f * vn * col.plane.n.k;
-							}
-							float dv = std::max<float>(0.0f, -(actual_pre_vel.i * col.plane.n.i + actual_pre_vel.j * col.plane.n.j + actual_pre_vel.k * col.plane.n.k));
-							push_contact_point(hc, &body, &col, 0.0f, dv);
-						}
-						else
-						{
-							new_pos.x += delta.i;
-							new_pos.y += delta.j;
-							new_pos.z += delta.k;
-						}
-					}
-					else
-					{
-						new_pos.x += delta.i;
-						new_pos.y += delta.j;
-						new_pos.z += delta.k;
+						push_contact_point(hc, &body, &bcol, 0.0f, sqrtf(vspd_sq));
 					}
 				}
+
+				/* Advance candidate position */
+				new_pos.x += delta.i;
+				new_pos.y += delta.j;
+				new_pos.z += delta.k;
+
+				/* Apply unoccupied powered-off hover/antigrav terrain alignment pivoted around world COM
+				 * BEFORE collision resolution so corners can never be tilted back underground. */
+				if (!veh_occupied && veh_driver_power <= 0.05f && body.on_ground && veh_has_suspension && veh_fp_count == 0)
+				{
+					if (vdef_cached && veh_ag_count >= 3 && vdef_cached->vehicle.physics.anti_gravity_points.address)
+					{
+						s_havok_vehicle_physics_definition const &vphys = vdef_cached->vehicle.physics;
+						real_vector3d avg_n = { 0.0f, 0.0f, 0.0f };
+						real_point3d hit_pts[3] = {};
+						int hits = 0;
+						for (long ai = 0; ai < veh_ag_count && ai < 3; ai++)
+						{
+							s_anti_gravity_point_definition const *ap = TAG_BLOCK_GET_ELEMENT(&vphys.anti_gravity_points, ai, s_anti_gravity_point_definition const);
+							if (!ap) continue;
+							object_marker mk = {};
+							if (object_get_markers_by_string_id(body.object_index, ap->marker_name, &mk, 1) > 0 && is_finite_p3(mk.matrix.position))
+							{
+								real_point3d ps = { mk.matrix.position.x, mk.matrix.position.y, mk.matrix.position.z + 0.40f };
+								real_vector3d pd = { 0.0f, 0.0f, -1.20f };
+								collision_result ac = {};
+								if (collision_test_vector(k_native_dynamic_body_collision_flags, &ps, &pd, body.object_index, NONE, &ac) &&
+									is_finite_p3(ac.point) && is_finite_v3(ac.plane.n) && ac.plane.n.k > 0.45f)
+								{
+									hit_pts[hits] = ac.point;
+									avg_n.i += ac.plane.n.i;
+									avg_n.j += ac.plane.n.j;
+									avg_n.k += ac.plane.n.k;
+									hits++;
+								}
+							}
+						}
+						real_vector3d g_nrm = { 0.0f, 0.0f, 1.0f };
+						if (hits == 3)
+						{
+							real_vector3d e1 = { hit_pts[1].x - hit_pts[0].x, hit_pts[1].y - hit_pts[0].y, hit_pts[1].z - hit_pts[0].z };
+							real_vector3d e2 = { hit_pts[2].x - hit_pts[0].x, hit_pts[2].y - hit_pts[0].y, hit_pts[2].z - hit_pts[0].z };
+							real_vector3d pn = { e1.j * e2.k - e1.k * e2.j, e1.k * e2.i - e1.i * e2.k, e1.i * e2.j - e1.j * e2.i };
+							float plen = sqrtf(pn.i * pn.i + pn.j * pn.j + pn.k * pn.k);
+							if (plen > 1e-3f)
+							{
+								if (pn.k < 0.0f) { pn.i = -pn.i; pn.j = -pn.j; pn.k = -pn.k; }
+								if (pn.k / plen > 0.5f) { g_nrm.i = pn.i / plen; g_nrm.j = pn.j / plen; g_nrm.k = pn.k / plen; }
+							}
+							else
+							{
+								float nlen = sqrtf(avg_n.i * avg_n.i + avg_n.j * avg_n.j + avg_n.k * avg_n.k);
+								if (nlen > 1e-3f) { g_nrm.i = avg_n.i / nlen; g_nrm.j = avg_n.j / nlen; g_nrm.k = avg_n.k / nlen; }
+							}
+						}
+						else if (hits > 0)
+						{
+							float nlen = sqrtf(avg_n.i * avg_n.i + avg_n.j * avg_n.j + avg_n.k * avg_n.k);
+							if (nlen > 1e-3f) { g_nrm.i = avg_n.i / nlen; g_nrm.j = avg_n.j / nlen; g_nrm.k = avg_n.k / nlen; }
+						}
+						real_vector3d target_up = (body.transform.matrix3x3.up.k >= 0.20f)
+							? g_nrm
+							: real_vector3d{ -g_nrm.i, -g_nrm.j, -g_nrm.k };
+						float dot_u = body.transform.matrix3x3.up.i * target_up.i +
+							body.transform.matrix3x3.up.j * target_up.j +
+							body.transform.matrix3x3.up.k * target_up.k;
+						veh_aligned_with_ground = (dot_u > 0.998f);
+						if (!veh_aligned_with_ground)
+						{
+							real_matrix3x3 const &R_ab = body.transform.matrix3x3;
+							float old_ax = R_ab.forward.i * body.center_of_mass.i + R_ab.left.i * body.center_of_mass.j + R_ab.up.i * body.center_of_mass.k;
+							float old_ay = R_ab.forward.j * body.center_of_mass.i + R_ab.left.j * body.center_of_mass.j + R_ab.up.j * body.center_of_mass.k;
+							float old_az = R_ab.forward.k * body.center_of_mass.i + R_ab.left.k * body.center_of_mass.j + R_ab.up.k * body.center_of_mass.k;
+							float blend = std::min<float>(1.0f, 8.0f * dt);
+							real_vector3d nu = {
+								body.transform.matrix3x3.up.i + (target_up.i - body.transform.matrix3x3.up.i) * blend,
+								body.transform.matrix3x3.up.j + (target_up.j - body.transform.matrix3x3.up.j) * blend,
+								body.transform.matrix3x3.up.k + (target_up.k - body.transform.matrix3x3.up.k) * blend
+							};
+							float nul = sqrtf(nu.i * nu.i + nu.j * nu.j + nu.k * nu.k);
+							if (nul > 1e-4f) { nu.i /= nul; nu.j /= nul; nu.k /= nul; }
+							real_vector3d nf = body.transform.matrix3x3.forward;
+							float fdot = nf.i * nu.i + nf.j * nu.j + nf.k * nu.k;
+							nf.i -= nu.i * fdot; nf.j -= nu.j * fdot; nf.k -= nu.k * fdot;
+							float nfl = sqrtf(nf.i * nf.i + nf.j * nf.j + nf.k * nf.k);
+							if (nfl > 1e-4f) { nf.i /= nfl; nf.j /= nfl; nf.k /= nfl; }
+							else { nf = { 1.0f, 0.0f, 0.0f }; }
+							real_vector3d nl = { nu.j * nf.k - nu.k * nf.j, nu.k * nf.i - nu.i * nf.k, nu.i * nf.j - nu.j * nf.i };
+							float nll = sqrtf(nl.i * nl.i + nl.j * nl.j + nl.k * nl.k);
+							if (nll > 1e-4f) { nl.i /= nll; nl.j /= nll; nl.k /= nll; }
+							body.transform.matrix3x3.forward = nf;
+							body.transform.matrix3x3.left = nl;
+							body.transform.matrix3x3.up = nu;
+							float new_ax = nf.i * body.center_of_mass.i + nl.i * body.center_of_mass.j + nu.i * body.center_of_mass.k;
+							float new_ay = nf.j * body.center_of_mass.i + nl.j * body.center_of_mass.j + nu.j * body.center_of_mass.k;
+							float new_az = nf.k * body.center_of_mass.i + nl.k * body.center_of_mass.j + nu.k * body.center_of_mass.k;
+							new_pos.x += (old_ax - new_ax);
+							new_pos.y += (old_ay - new_ay);
+							new_pos.z += (old_az - new_az);
+							rot_changed = true;
+						}
+					}
+				}
+
+				/* Integrate vehicle rotation around world COM BEFORE hull/belly-pan collision resolution
+				 * so angular motion never sweeps a corner back underground after floor resolution. */
+				{
+					real_matrix3x3 const &R_pre = body.transform.matrix3x3;
+					float old_com_ox = R_pre.forward.i * body.center_of_mass.i + R_pre.left.i * body.center_of_mass.j + R_pre.up.i * body.center_of_mass.k;
+					float old_com_oy = R_pre.forward.j * body.center_of_mass.i + R_pre.left.j * body.center_of_mass.j + R_pre.up.j * body.center_of_mass.k;
+					float old_com_oz = R_pre.forward.k * body.center_of_mass.i + R_pre.left.k * body.center_of_mass.j + R_pre.up.k * body.center_of_mass.k;
+					integrate_rotation_rodrigues(body.transform.matrix3x3, body.angular_velocity, dt);
+					real_matrix3x3 const &R_post = body.transform.matrix3x3;
+					float new_com_ox = R_post.forward.i * body.center_of_mass.i + R_post.left.i * body.center_of_mass.j + R_post.up.i * body.center_of_mass.k;
+					float new_com_oy = R_post.forward.j * body.center_of_mass.i + R_post.left.j * body.center_of_mass.j + R_post.up.j * body.center_of_mass.k;
+					float new_com_oz = R_post.forward.k * body.center_of_mass.i + R_post.left.k * body.center_of_mass.j + R_post.up.k * body.center_of_mass.k;
+					new_pos.x += (old_com_ox - new_com_ox);
+					new_pos.y += (old_com_oy - new_com_oy);
+					new_pos.z += (old_com_oz - new_com_oz);
+					veh_rot_integrated = true;
+				}
+
+				/* Refresh orientation & hull center offset after COM-pivoted rotation */
+				real_matrix3x3 const &R_veh = body.transform.matrix3x3;
+				real_vector3d const &up = R_veh.up;
+				bool veh_flipped = (up.k < 0.35f);
+
+				float c_off_x = body.has_local_aabb
+					? (R_veh.forward.i * body.local_aabb_center.i + R_veh.left.i * body.local_aabb_center.j + R_veh.up.i * body.local_aabb_center.k)
+					: (veh_flipped ? 0.0f : (up.i * com_lift));
+				float c_off_y = body.has_local_aabb
+					? (R_veh.forward.j * body.local_aabb_center.i + R_veh.left.j * body.local_aabb_center.j + R_veh.up.j * body.local_aabb_center.k)
+					: (veh_flipped ? 0.0f : (up.j * com_lift));
+				float c_off_z = body.has_local_aabb
+					? (R_veh.forward.k * body.local_aabb_center.i + R_veh.left.k * body.local_aabb_center.j + R_veh.up.k * body.local_aabb_center.k)
+					: (veh_flipped ? 0.35f : (up.k * com_lift));
+				if (dlen_sq > 1e-8f)
+				{
+					real_point3d old_c = { pos.x + c_off_x, pos.y + c_off_y, pos.z + c_off_z };
+					real_vector3d move_c = { new_pos.x - pos.x, new_pos.y - pos.y, new_pos.z - pos.z };
+					collision_result ccol = {};
+					if (collision_test_vector(_collision_test_structure_geometry_flags | FLAG(_collision_test_front_facing_surfaces_bit),
+						&old_c, &move_c, body.object_index, turret_idx, &ccol) &&
+						is_finite_p3(ccol.point) && is_finite_v3(ccol.plane.n))
+					{
+						g_phys_collision_hits++;
+						float const c_sep = 0.15f;
+						new_pos.x = (ccol.point.x - c_off_x) + ccol.plane.n.i * c_sep;
+						new_pos.y = (ccol.point.y - c_off_y) + ccol.plane.n.j * c_sep;
+						new_pos.z = (ccol.point.z - c_off_z) + ccol.plane.n.k * c_sep;
+						float vn = vel.i * ccol.plane.n.i + vel.j * ccol.plane.n.j + vel.k * ccol.plane.n.k;
+						if (vn < 0.0f)
+						{
+							vel.i -= vn * ccol.plane.n.i;
+							vel.j -= vn * ccol.plane.n.j;
+							vel.k -= vn * ccol.plane.n.k;
+						}
+						if (ccol.plane.n.k > 0.55f) hit_ground = true;
+						push_contact_point(hc, &body, &ccol, 0.0f, (vn < -1.8f) ? -vn : 0.0f);
+					}
+				}
+
+				/* 2-iteration 14-point OBB hull perimeter solver (8 corners + 6 face centers) */
+				if (body.has_local_aabb)
+				{
+					float const hx = body.local_aabb_half_extents.i;
+					float const hy = body.local_aabb_half_extents.j;
+					float const hz = body.local_aabb_half_extents.k;
+					float const lpts[14][3] = {
+						{  hx,  hy,  hz }, {  hx,  hy, -hz }, {  hx, -hy,  hz }, {  hx, -hy, -hz },
+						{ -hx,  hy,  hz }, { -hx,  hy, -hz }, { -hx, -hy,  hz }, { -hx, -hy, -hz },
+						{  hx, 0.0f, 0.0f }, { -hx, 0.0f, 0.0f },
+						{ 0.0f,  hy, 0.0f }, { 0.0f, -hy, 0.0f },
+						{ 0.0f, 0.0f,  hz }, { 0.0f, 0.0f, -hz }
+					};
+					float const inv_m1 = 1.0f / std::max<float>(1.0f, body.mass);
+					real_matrix3x3 invI1;
+					rotate_diag_tensor_to_world(R_veh, body.local_inv_inertia, &invI1);
+					unsigned long const hull_flags = k_native_dynamic_body_collision_flags | FLAG(_collision_test_front_facing_surfaces_bit);
+					float com_ox = R_veh.forward.i * body.center_of_mass.i + R_veh.left.i * body.center_of_mass.j + R_veh.up.i * body.center_of_mass.k;
+					float com_oy = R_veh.forward.j * body.center_of_mass.i + R_veh.left.j * body.center_of_mass.j + R_veh.up.j * body.center_of_mass.k;
+					float com_oz = R_veh.forward.k * body.center_of_mass.i + R_veh.left.k * body.center_of_mass.j + R_veh.up.k * body.center_of_mass.k;
+
+					for (int hull_iter = 0; hull_iter < 2; hull_iter++)
+					{
+						real_point3d hull_c = { new_pos.x + c_off_x, new_pos.y + c_off_y, new_pos.z + c_off_z };
+						real_point3d world_com = { new_pos.x + com_ox, new_pos.y + com_oy, new_pos.z + com_oz };
+						for (int pi = 0; pi < 14; pi++)
+						{
+							real_vector3d ray = {
+								R_veh.forward.i * lpts[pi][0] + R_veh.left.i * lpts[pi][1] + R_veh.up.i * lpts[pi][2],
+								R_veh.forward.j * lpts[pi][0] + R_veh.left.j * lpts[pi][1] + R_veh.up.j * lpts[pi][2],
+								R_veh.forward.k * lpts[pi][0] + R_veh.left.k * lpts[pi][1] + R_veh.up.k * lpts[pi][2]
+							};
+							float ray_len = sqrtf(ray.i * ray.i + ray.j * ray.j + ray.k * ray.k);
+							if (ray_len < 0.05f) continue;
+							collision_result hcol = {};
+							if (!collision_test_vector(hull_flags, &hull_c, &ray, body.object_index, turret_idx, &hcol) ||
+								hcol.t >= 0.999f || !is_finite_p3(hcol.point) || !is_finite_v3(hcol.plane.n))
+							{
+								continue;
+							}
+							if (hcol.object_index != NONE && object_get_ultimate_parent(hcol.object_index) == body.object_index)
+								continue;
+							real_vector3d const &n = hcol.plane.n;
+							float rdotn = ray.i * n.i + ray.j * n.j + ray.k * n.k;
+							if (rdotn >= -0.05f * ray_len) continue;
+							float pw_x = hull_c.x + ray.i, pw_y = hull_c.y + ray.j, pw_z = hull_c.z + ray.k;
+							float pen = -((pw_x - hcol.point.x) * n.i + (pw_y - hcol.point.y) * n.j + (pw_z - hcol.point.z) * n.k);
+							if (!is_finite_f(pen) || pen <= 0.002f) continue;
+							if (pen > 0.50f) pen = 0.50f;
+
+							s_native_havok_body *other = NULL;
+							if (hcol.object_index != NONE)
+							{
+								object_datum *oobj = object_try_and_get(hcol.object_index);
+								if (oobj && oobj->object.havok_component_index != NONE)
+								{
+									s_native_havok_body *cand = get_native_body_by_hc_index(oobj->object.havok_component_index);
+									if (cand && !cand->is_fixed && !cand->is_keyframed && !cand->is_character)
+										other = cand;
+								}
+							}
+							float inv_m2 = other ? (1.0f / std::max<float>(1.0f, other->mass)) : 0.0f;
+							float inv_sum = inv_m1 + inv_m2;
+							float w1 = (inv_sum > 1e-9f) ? (inv_m1 / inv_sum) : 1.0f;
+							float w2 = (inv_sum > 1e-9f) ? (inv_m2 / inv_sum) : 0.0f;
+							float push = pen + 0.002f;
+							float p1 = push * w1;
+							if (!veh_occupied && veh_driver_power <= 0.05f && n.k > 0.60f && !other)
+							{
+								/* Pure vertical separation on static sloped floors prevents parked vehicles from creeping downhill. */
+								float pz = p1 / n.k;
+								new_pos.z += pz;
+								hull_c.z += pz;
+								world_com.z += pz;
+							}
+							else
+							{
+								new_pos.x += n.i * p1; new_pos.y += n.j * p1; new_pos.z += n.k * p1;
+								hull_c.x += n.i * p1;  hull_c.y += n.j * p1;  hull_c.z += n.k * p1;
+								world_com.x += n.i * p1; world_com.y += n.j * p1; world_com.z += n.k * p1;
+							}
+							if (other)
+							{
+								float p2 = push * w2;
+								other->transform.position.x -= n.i * p2;
+								other->transform.position.y -= n.j * p2;
+								other->transform.position.z -= n.k * p2;
+								if (!other->active) object_set_at_rest(other->object_index, false);
+								other->active = true;
+							}
+
+							real_vector3d r1 = { hcol.point.x - world_com.x, hcol.point.y - world_com.y, hcol.point.z - world_com.z };
+							real_vector3d v1 = {
+								vel.i + (body.angular_velocity.j * r1.k - body.angular_velocity.k * r1.j),
+								vel.j + (body.angular_velocity.k * r1.i - body.angular_velocity.i * r1.k),
+								vel.k + (body.angular_velocity.i * r1.j - body.angular_velocity.j * r1.i)
+							};
+							real_vector3d v2 = other ? other->linear_velocity : real_vector3d{ 0.0f, 0.0f, 0.0f };
+							real_vector3d vrel = { v1.i - v2.i, v1.j - v2.j, v1.k - v2.k };
+							float vn = vrel.i * n.i + vrel.j * n.j + vrel.k * n.k;
+							float jn = 0.0f;
+							if (vn < 0.0f)
+							{
+								real_vector3d rn = { r1.j * n.k - r1.k * n.j, r1.k * n.i - r1.i * n.k, r1.i * n.j - r1.j * n.i };
+								real_vector3d invI_rn = {
+									invI1.forward.i * rn.i + invI1.left.i * rn.j + invI1.up.i * rn.k,
+									invI1.forward.j * rn.i + invI1.left.j * rn.j + invI1.up.j * rn.k,
+									invI1.forward.k * rn.i + invI1.left.k * rn.j + invI1.up.k * rn.k
+								};
+								real_vector3d ang_v = {
+									invI_rn.j * r1.k - invI_rn.k * r1.j,
+									invI_rn.k * r1.i - invI_rn.i * r1.k,
+									invI_rn.i * r1.j - invI_rn.j * r1.i
+								};
+								float ang_term = std::max<float>(0.0f, n.i * ang_v.i + n.j * ang_v.j + n.k * ang_v.k);
+								float ang_scale = 1.0f;
+								if (!veh_occupied && veh_driver_power <= 0.05f)
+								{
+									if (fabsf(vn) < 1.5f) ang_scale = 0.0f;
+									else if (n.k > 0.60f) ang_scale = 0.20f;
+									else ang_scale = 0.50f;
+								}
+								float denom = std::max<float>(1e-6f, inv_m1 + inv_m2 + ang_term * ang_scale);
+								float restit = oh2_vehicle_hull_restitution(vn, n.k);
+								jn = -(1.0f + restit) * vn / denom;
+								vel.i += n.i * (jn * inv_m1);
+								vel.j += n.j * (jn * inv_m1);
+								vel.k += n.k * (jn * inv_m1);
+								if (!veh_occupied && veh_driver_power <= 0.05f && n.k > 0.60f && vel.k > 0.0f && vel.k < 0.25f)
+								{
+									vel.k = 0.0f;
+								}
+								body.angular_velocity.i += invI_rn.i * (jn * ang_scale);
+								body.angular_velocity.j += invI_rn.j * (jn * ang_scale);
+								body.angular_velocity.k += invI_rn.k * (jn * ang_scale);
+								clamp_vector_len(body.angular_velocity, 16.0f);
+								if (other)
+								{
+									other->linear_velocity.i -= n.i * (jn * inv_m2);
+									other->linear_velocity.j -= n.j * (jn * inv_m2);
+									other->linear_velocity.k -= n.k * (jn * inv_m2);
+									clamp_vector_len(other->linear_velocity, 30.0f);
+								}
+								real_vector3d vt = { vrel.i - n.i * vn, vrel.j - n.j * vn, vrel.k - n.k * vn };
+								float vt_len = sqrtf(vt.i * vt.i + vt.j * vt.j + vt.k * vt.k);
+								if (vt_len > 0.05f)
+								{
+									float mu = oh2_vehicle_hull_friction(veh_frictionless, veh_occupied, veh_has_suspension, veh_flipped, n.k);
+									float jt = std::min<float>(vt_len / denom, mu * jn);
+									float tx = vt.i / vt_len, ty = vt.j / vt_len, tz = vt.k / vt_len;
+									vel.i -= tx * (jt * inv_m1);
+									vel.j -= ty * (jt * inv_m1);
+									vel.k -= tz * (jt * inv_m1);
+									if (other)
+									{
+										other->linear_velocity.i += tx * (jt * inv_m2);
+										other->linear_velocity.j += ty * (jt * inv_m2);
+										other->linear_velocity.k += tz * (jt * inv_m2);
+									}
+								}
+							}
+							if (n.k > 0.55f) hit_ground = true;
+							push_contact_point(hc, &body, &hcol, 0.0f, oh2_vehicle_impact_accel(vn, jn, inv_m1));
+							g_phys_collision_hits++;
+						}
+					}
+				}
+
 				if (!body.ignores_gravity)
 				{
-					float probe_up = std::max<float>(0.45f, body.center_of_mass.k);
-					real_point3d probe_start = { new_pos.x, new_pos.y, new_pos.z + probe_up };
-					float probe_len = probe_up + 0.25f;
-					real_vector3d down = { 0.0f, 0.0f, -probe_len };
+					float top_z = std::max<float>(pos.z, new_pos.z) + std::max<float>(0.65f, body.radius * 0.5f);
+					float bot_z = std::min<float>(pos.z, new_pos.z) - 0.50f;
+					real_point3d probe_start = { new_pos.x, new_pos.y, top_z };
+					real_vector3d down = { 0.0f, 0.0f, bot_z - top_z };
 					collision_result gcol;
-					if (collision_test_vector(k_native_dynamic_body_collision_flags, &probe_start, &down, body.object_index, NONE, &gcol) &&
+					if (collision_test_vector(k_native_dynamic_body_collision_flags, &probe_start, &down, body.object_index, turret_idx, &gcol) &&
+						(gcol.object_index == NONE || object_get_ultimate_parent(gcol.object_index) != body.object_index) &&
 						is_finite_p3(gcol.point) && gcol.plane.n.k > 0.55f && gcol.point.z <= probe_start.z - 0.02f)
 					{
-						float belly_z = gcol.point.z + 0.02f;
+						/* Non-expanding center-bottom clearance prevents rotating OBB projections
+						 * from jacking tilted vehicles upward into the sky (Warthog/Banshee scissor-jack fix). */
+						float min_belly_clear = body.has_local_aabb
+							? oh2_vehicle_center_belly_clearance(
+								body.local_aabb_center.k,
+								body.local_aabb_half_extents.k,
+								body.center_of_mass.k,
+								veh_has_suspension,
+								veh_flipped)
+							: (veh_flipped ? 0.15f : floor_clearance);
+						float belly_z = gcol.point.z + min_belly_clear;
 						if (new_pos.z < belly_z)
 						{
 							new_pos.z = belly_z;
@@ -2577,6 +3083,16 @@ void havok_update()
 							hit_ground = true;
 						}
 					}
+				}
+				if (veh_flipped && hit_ground)
+				{
+					float fd_lin = expf(-4.0f * dt);
+					float fd_ang = expf(-5.0f * dt);
+					vel.i *= fd_lin;
+					vel.j *= fd_lin;
+					body.angular_velocity.i *= fd_ang;
+					body.angular_velocity.j *= fd_ang;
+					body.angular_velocity.k *= fd_ang;
 				}
 			}
 			else
@@ -2670,6 +3186,38 @@ void havok_update()
 				}
 			}
 
+			if (hit_ground && !body.is_vehicle)
+			{
+				/* Surface friction & rolling drag so debris/rocks/vehicle chunks settle instead of sliding forever. */
+				float g_drag = expf(-5.5f * dt);
+				float a_drag = expf(-6.5f * dt);
+				vel.i *= g_drag;
+				vel.j *= g_drag;
+				float hspd = sqrtf(vel.i * vel.i + vel.j * vel.j);
+				float coulomb = 6.0f * dt;
+				if (hspd <= coulomb)
+				{
+					vel.i = 0.0f;
+					vel.j = 0.0f;
+				}
+				else
+				{
+					float scale = (hspd - coulomb) / hspd;
+					vel.i *= scale;
+					vel.j *= scale;
+				}
+				body.angular_velocity.i *= a_drag;
+				body.angular_velocity.j *= a_drag;
+				body.angular_velocity.k *= a_drag;
+				if (sqrtf(vel.i * vel.i + vel.j * vel.j) < 0.08f && fabsf(vel.k) < 0.15f)
+				{
+					vel.i = vel.j = 0.0f;
+				}
+				if (body.angular_velocity.i * body.angular_velocity.i + body.angular_velocity.j * body.angular_velocity.j + body.angular_velocity.k * body.angular_velocity.k < 0.15f * 0.15f)
+				{
+					body.angular_velocity.i = body.angular_velocity.j = body.angular_velocity.k = 0.0f;
+				}
+			}
 			float lin_damp = expf(-body.linear_damping * dt);
 			float ang_damp = expf(-body.angular_damping * dt);
 			vel.i *= lin_damp;
@@ -2678,33 +3226,62 @@ void havok_update()
 			body.angular_velocity.i *= ang_damp;
 			body.angular_velocity.j *= ang_damp;
 			body.angular_velocity.k *= ang_damp;
-			clamp_vector_len(body.angular_velocity, 12.0f);
+			clamp_vector_len(body.angular_velocity, body.is_vehicle ? 50.0f : 12.0f);
 
 			float speed_sq = vel.i * vel.i + vel.j * vel.j + vel.k * vel.k;
 			float ang_sq = body.angular_velocity.i * body.angular_velocity.i + body.angular_velocity.j * body.angular_velocity.j + body.angular_velocity.k * body.angular_velocity.k;
 			/* Never auto-sleep active/occupied vehicles so Banshees, Ghosts, and Warthogs respond continuously.
-			 * For parked unoccupied vehicles, apply strong idle damping so they settle rock-steady on hills. */
-			bool veh_occupied = false;
-			if (body.is_vehicle)
+			 * For parked unoccupied vehicles, apply strong ground friction/drag and settle cleanly to rest. */
+			if (body.is_vehicle && !veh_occupied && veh_driver_power <= 0.05f && hit_ground)
 			{
-				unit_datum const *u = (unit_datum const *)obj;
-				bool has_throttle = (u->unit.throttle.i * u->unit.throttle.i + u->unit.throttle.j * u->unit.throttle.j + u->unit.throttle.k * u->unit.throttle.k) > 1e-4f;
-				veh_occupied = (obj->object.first_child_object_index != NONE || has_throttle);
-				if (!veh_occupied && hit_ground && speed_sq < 0.06f * 0.06f && ang_sq < 0.06f * 0.06f)
+				if (veh_fp_count == 0)
+				{
+					/* Unoccupied powered-off hover/antigrav vehicle (e.g. Ghost): strong ground friction + angular drag */
+					float g_drag = expf(-6.5f * dt);
+					float a_drag = expf(-10.0f * dt);
+					vel.i *= g_drag;
+					vel.j *= g_drag;
+					float hspd = sqrtf(vel.i * vel.i + vel.j * vel.j);
+					float coulomb = 5.0f * dt;
+					if (hspd <= coulomb) { vel.i = 0.0f; vel.j = 0.0f; }
+					else { float sc = (hspd - coulomb) / hspd; vel.i *= sc; vel.j *= sc; }
+					body.angular_velocity.i *= a_drag;
+					body.angular_velocity.j *= a_drag;
+					body.angular_velocity.k *= a_drag;
+				}
+				else if (speed_sq < 0.25f * 0.25f && ang_sq < 0.25f * 0.25f)
 				{
 					float vd = expf(-8.63f * dt);
 					vel.i *= vd; vel.j *= vd; vel.k *= vd;
 					body.angular_velocity.i *= vd; body.angular_velocity.j *= vd; body.angular_velocity.k *= vd;
-					speed_sq = vel.i * vel.i + vel.j * vel.j + vel.k * vel.k;
-					ang_sq = body.angular_velocity.i * body.angular_velocity.i + body.angular_velocity.j * body.angular_velocity.j + body.angular_velocity.k * body.angular_velocity.k;
 				}
+				speed_sq = vel.i * vel.i + vel.j * vel.j + vel.k * vel.k;
+				ang_sq = body.angular_velocity.i * body.angular_velocity.i + body.angular_velocity.j * body.angular_velocity.j + body.angular_velocity.k * body.angular_velocity.k;
 			}
-			integrate_rotation_rodrigues(body.transform.matrix3x3, body.angular_velocity, dt);
-			if (hit_ground && !veh_occupied && speed_sq < 0.03f * 0.03f && ang_sq < 0.03f * 0.03f)
+			/* Rotate non-vehicle props around world center of mass so non-zero COM offsets never sweep the origin through the ground.
+			 * Vehicles already rotated around COM before hull/belly resolution above. */
+			if (!veh_rot_integrated)
+			{
+				real_matrix3x3 const &R_pre = body.transform.matrix3x3;
+				float old_com_ox = R_pre.forward.i * body.center_of_mass.i + R_pre.left.i * body.center_of_mass.j + R_pre.up.i * body.center_of_mass.k;
+				float old_com_oy = R_pre.forward.j * body.center_of_mass.i + R_pre.left.j * body.center_of_mass.j + R_pre.up.j * body.center_of_mass.k;
+				float old_com_oz = R_pre.forward.k * body.center_of_mass.i + R_pre.left.k * body.center_of_mass.j + R_pre.up.k * body.center_of_mass.k;
+				integrate_rotation_rodrigues(body.transform.matrix3x3, body.angular_velocity, dt);
+				real_matrix3x3 const &R_post = body.transform.matrix3x3;
+				float new_com_ox = R_post.forward.i * body.center_of_mass.i + R_post.left.i * body.center_of_mass.j + R_post.up.i * body.center_of_mass.k;
+				float new_com_oy = R_post.forward.j * body.center_of_mass.i + R_post.left.j * body.center_of_mass.j + R_post.up.j * body.center_of_mass.k;
+				float new_com_oz = R_post.forward.k * body.center_of_mass.i + R_post.left.k * body.center_of_mass.j + R_post.up.k * body.center_of_mass.k;
+				new_pos.x += (old_com_ox - new_com_ox);
+				new_pos.y += (old_com_oy - new_com_oy);
+				new_pos.z += (old_com_oz - new_com_oz);
+			}
+			float sleep_thr_sq = (body.is_vehicle && !veh_has_suspension) ? (0.10f * 0.10f) : (0.04f * 0.04f);
+			if (hit_ground && !veh_occupied && veh_driver_power <= 0.05f && veh_aligned_with_ground && speed_sq < sleep_thr_sq && ang_sq < sleep_thr_sq)
 			{
 				vel.i = vel.j = vel.k = 0.0f;
 				body.angular_velocity.i = body.angular_velocity.j = body.angular_velocity.k = 0.0f;
-				if (!body.is_vehicle) body.active = false;
+				body.active = false;
+				object_set_at_rest(body.object_index, true);
 			}
 		}
 		else
@@ -3315,7 +3892,7 @@ void havok_update()
 		obj->object.translational_velocity = vel;
 		obj->object.angular_velocity = body.angular_velocity;
 		bool pos_moved = (fabsf(new_pos.x - pos.x) > 1e-5f || fabsf(new_pos.y - pos.y) > 1e-5f || fabsf(new_pos.z - pos.z) > 1e-5f);
-		bool has_rot = !body.is_character && (body.angular_velocity.i * body.angular_velocity.i + body.angular_velocity.j * body.angular_velocity.j + body.angular_velocity.k * body.angular_velocity.k) > 1e-6f;
+		bool has_rot = !body.is_character && (rot_changed || (body.angular_velocity.i * body.angular_velocity.i + body.angular_velocity.j * body.angular_velocity.j + body.angular_velocity.k * body.angular_velocity.k) > 1e-6f);
 		if (pos_moved || has_rot)
 		{
 			if (!body.is_character && (body.is_vehicle || has_rot))
@@ -3676,6 +4253,7 @@ void c_havok_component::set_rigid_body_linear_velocity(long rb_idx, real_vector3
 	if (body)
 	{
 		body->linear_velocity = *linear_velocity;
+		if (!body->active) object_set_at_rest(body->object_index, false);
 		body->active = true;
 	}
 }
@@ -3857,7 +4435,7 @@ bool c_havok_component::is_connected_to_world()
 bool c_havok_component::has_dynamic_rigid_bodies()
 {
 	s_native_havok_body *body = get_native_body_for_component(this);
-	return body ? !body->is_fixed : false;
+	return body ? (!body->is_fixed && !body->is_keyframed) : false;
 }
 
 bool c_havok_component::has_dynamic_object_position_controlling_rigid_body()
@@ -4105,13 +4683,30 @@ bool havok_ray_cast_in_aabb_phantom(long hc_idx, s_havok_ray_test *ray_test)
 	if (!ray_test) return false;
 	s_native_havok_body *body = get_native_body_by_hc_index(hc_idx);
 	long ignore_obj = body ? body->object_index : NONE;
+	long turret_idx = (body && body->object_index != NONE) ? find_vehicle_child_turret(object_try_and_get(body->object_index)) : NONE;
 	unsigned long const flags = _collision_test_for_vehicles_flags | FLAG(_collision_test_front_facing_surfaces_bit);
 	collision_result col;
-	if (collision_test_vector(flags, &ray_test->start_point, &ray_test->vector, ignore_obj, NONE, &col))
+	if (collision_test_vector(flags, &ray_test->start_point, &ray_test->vector, ignore_obj, turret_idx, &col) &&
+		(col.object_index == NONE || ignore_obj == NONE || object_get_ultimate_parent(col.object_index) != ignore_obj))
 	{
 		ray_test->t = col.t;
 		ray_test->collision_normal = col.plane.n;
 		return true;
+	}
+	/* Rescue buried downward antigrav rays (e.g. Ghost marker slightly below sand plane) */
+	if (ray_test->vector.k < -0.05f)
+	{
+		real_point3d start_up = { ray_test->start_point.x, ray_test->start_point.y, ray_test->start_point.z + 0.35f };
+		real_vector3d v_down = { 0.0f, 0.0f, -0.45f };
+		if (collision_test_vector(flags, &start_up, &v_down, ignore_obj, turret_idx, &col) &&
+			(col.object_index == NONE || ignore_obj == NONE || object_get_ultimate_parent(col.object_index) != ignore_obj) &&
+			is_finite_p3(col.point) && is_finite_v3(col.plane.n) &&
+			col.plane.n.k > 0.40f && col.point.z >= ray_test->start_point.z - 0.02f)
+		{
+			ray_test->t = 0.0f;
+			ray_test->collision_normal = col.plane.n;
+			return true;
+		}
 	}
 	return false;
 }
@@ -4340,7 +4935,12 @@ void havok_calculate_features_in_simple_shape_phantom(long hc_idx, real minimum_
 		normalize3d(&cast_up);
 	}
 	real_vector3d cast_down = { -cast_up.i, -cast_up.j, -cast_up.k };
-	float const up_shift = 0.15f;
+	real_vector3d veh_fwd = body->transform.matrix3x3.forward;
+	if (!is_finite_v3(veh_fwd) || normalize3d(&veh_fwd) <= 1e-4f) veh_fwd = *global_forward3d;
+	real_vector3d veh_left = body->transform.matrix3x3.left;
+	if (!is_finite_v3(veh_left) || normalize3d(&veh_left) <= 1e-4f) veh_left = *global_left3d;
+	float const up_shift = 0.40f;
+	long const turret_idx = find_vehicle_child_turret(obj);
 
 	for (long i = 0; i < fp_count; i++)
 	{
@@ -4366,41 +4966,111 @@ void havok_calculate_features_in_simple_shape_phantom(long hc_idx, real minimum_
 		short mcnt = object_get_markers_by_string_id(body->object_index, m_name, &marker, 1);
 		if (mcnt <= 0 || !is_finite_p3(marker.matrix.position)) continue;
 
-		float ray_len = up_shift + rad + 0.05f;
-		real_point3d start = {
-			marker.matrix.position.x + cast_up.i * up_shift,
-			marker.matrix.position.y + cast_up.j * up_shift,
-			marker.matrix.position.z + cast_up.k * up_shift
-		};
-		real_vector3d ray = { cast_down.i * ray_len, cast_down.j * ray_len, cast_down.k * ray_len };
-		collision_result col;
-		if (collision_test_vector(flags, &start, &ray, body->object_index, NONE, &col) &&
-			is_finite_p3(col.point) && is_finite_v3(col.plane.n) && col.plane.n.k >= minimum_k)
+		if (use_antigrav_fallback)
 		{
-			/* Match Xbox havok_utilities.cpp:645-700: reject back-facing hits and use true
-			 * perpendicular sphere-center-to-plane distance so slopes never inflate ground_depth. */
-			float perp_dist = (marker.matrix.position.x - col.point.x) * col.plane.n.i +
-				(marker.matrix.position.y - col.point.y) * col.plane.n.j +
-				(marker.matrix.position.z - col.point.z) * col.plane.n.k;
-			if (perp_dist > -0.05f && perp_dist <= rad + 0.02f)
+			float ray_len = up_shift + rad + 0.05f;
+			real_point3d start = {
+				marker.matrix.position.x + cast_up.i * up_shift,
+				marker.matrix.position.y + cast_up.j * up_shift,
+				marker.matrix.position.z + cast_up.k * up_shift
+			};
+			real_vector3d ray = { cast_down.i * ray_len, cast_down.j * ray_len, cast_down.k * ray_len };
+			collision_result col;
+			if (collision_test_vector(flags, &start, &ray, body->object_index, turret_idx, &col) &&
+				(col.object_index == NONE || object_get_ultimate_parent(col.object_index) != body->object_index) &&
+				is_finite_p3(col.point) && is_finite_v3(col.plane.n) && col.plane.n.k >= minimum_k)
 			{
-				if (perp_dist < 0.0f) perp_dist = 0.0f;
-				if (perp_dist > rad) perp_dist = rad;
+				float perp_dist = 0.0f;
+				if (oh2_vehicle_sphere_probe_distance(
+					marker.matrix.position.x, marker.matrix.position.y, marker.matrix.position.z,
+					col.point.x, col.point.y, col.point.z,
+					col.plane.n.i, col.plane.n.j, col.plane.n.k,
+					rad, true, &perp_dist))
+				{
+					tests[i].hit = true;
+					tests[i].distance = perp_dist;
+					tests[i].collision_point = col.point;
+					tests[i].collision_normal = col.plane.n;
+					tests[i].global_material_type = col.global_material_type;
+					real_vector3d cvel = {};
+					c_havok_component::e_conveyor_belt_state cstate = c_havok_component::_conveyor_belt_state_none;
+					if (resolve_conveyor_from_collision(col, &cvel, &cstate) && cstate == c_havok_component::_conveyor_belt_state_moving)
+					{
+						tests[i].is_moving_surface = true;
+						tests[i].moving_surface_velocity = cvel;
+					}
+					if (col.object_index != NONE)
+					{
+						object_datum *hit_obj = object_try_and_get(col.object_index);
+						if (hit_obj && hit_obj->object.havok_component_index != NONE)
+						{
+							tests[i].havok_component_index = hit_obj->object.havok_component_index;
+							tests[i].rigid_body_index = 0;
+						}
+					}
+				}
+			}
+		}
+		else
+		{
+			/* 5-point wheel sphere patch: center + 4 horizontal perimeter probes along chassis forward/left
+			 * so tires detect curbs, rocks, and ledges before the axle reaches them. */
+			float const offs[5][2] = {
+				{ 0.0f, 0.0f },
+				{ 0.50f * rad, 0.0f },
+				{ -0.50f * rad, 0.0f },
+				{ 0.0f, 0.50f * rad },
+				{ 0.0f, -0.50f * rad }
+			};
+			bool found_best = false;
+			float best_dist = k_real_max;
+			collision_result best_col = {};
+			for (int pi = 0; pi < 5; pi++)
+			{
+				bool const is_center = (pi == 0);
+				float ray_len = up_shift + (is_center ? rad : (0.90f * rad)) + 0.05f;
+				real_point3d start = {
+					marker.matrix.position.x + veh_fwd.i * offs[pi][0] + veh_left.i * offs[pi][1] + cast_up.i * up_shift,
+					marker.matrix.position.y + veh_fwd.j * offs[pi][0] + veh_left.j * offs[pi][1] + cast_up.j * up_shift,
+					marker.matrix.position.z + veh_fwd.k * offs[pi][0] + veh_left.k * offs[pi][1] + cast_up.k * up_shift
+				};
+				real_vector3d ray = { cast_down.i * ray_len, cast_down.j * ray_len, cast_down.k * ray_len };
+				collision_result col;
+				if (collision_test_vector(flags, &start, &ray, body->object_index, turret_idx, &col) &&
+					(col.object_index == NONE || object_get_ultimate_parent(col.object_index) != body->object_index) &&
+					is_finite_p3(col.point) && is_finite_v3(col.plane.n) && col.plane.n.k >= minimum_k)
+				{
+					float dist = 0.0f;
+					if (oh2_vehicle_sphere_probe_distance(
+						marker.matrix.position.x, marker.matrix.position.y, marker.matrix.position.z,
+						col.point.x, col.point.y, col.point.z,
+						col.plane.n.i, col.plane.n.j, col.plane.n.k,
+						rad, is_center, &dist) &&
+						(!found_best || dist < best_dist))
+					{
+						found_best = true;
+						best_dist = dist;
+						best_col = col;
+					}
+				}
+			}
+			if (found_best)
+			{
 				tests[i].hit = true;
-				tests[i].distance = perp_dist;
-				tests[i].collision_point = col.point;
-				tests[i].collision_normal = col.plane.n;
-				tests[i].global_material_type = col.global_material_type;
+				tests[i].distance = best_dist;
+				tests[i].collision_point = best_col.point;
+				tests[i].collision_normal = best_col.plane.n;
+				tests[i].global_material_type = best_col.global_material_type;
 				real_vector3d cvel = {};
 				c_havok_component::e_conveyor_belt_state cstate = c_havok_component::_conveyor_belt_state_none;
-				if (resolve_conveyor_from_collision(col, &cvel, &cstate) && cstate == c_havok_component::_conveyor_belt_state_moving)
+				if (resolve_conveyor_from_collision(best_col, &cvel, &cstate) && cstate == c_havok_component::_conveyor_belt_state_moving)
 				{
 					tests[i].is_moving_surface = true;
 					tests[i].moving_surface_velocity = cvel;
 				}
-				if (col.object_index != NONE)
+				if (best_col.object_index != NONE)
 				{
-					object_datum *hit_obj = object_try_and_get(col.object_index);
+					object_datum *hit_obj = object_try_and_get(best_col.object_index);
 					if (hit_obj && hit_obj->object.havok_component_index != NONE)
 					{
 						tests[i].havok_component_index = hit_obj->object.havok_component_index;
@@ -5096,6 +5766,185 @@ void c_havok_component::notify_matrices_clean()
 	SET_BIT(m_flags, _matrices_dirty_bit, false);
 }
 
+static real native_phantom_accel_mag(
+	real distance,
+	real base_acceleration,
+	real current_velocity,
+	real maximum_velocity,
+	real stop_distance,
+	real falloff_exponent,
+	bool ignore_distance)
+{
+	real dt = game_tick_length();
+	real accel = (falloff_exponent > 1e-4f) ? powf(fabsf(distance), falloff_exponent) * base_acceleration : base_acceleration;
+	real dv = accel * dt;
+	real max_change = fabsf(dv);
+	real target_v = current_velocity;
+	real rem_dist = distance - stop_distance;
+	if (dv > 1e-4f)
+	{
+		real stopping_dist = 0.5f * (current_velocity / dv + 1.0f) * (current_velocity * dt);
+		if (ignore_distance || (rem_dist > stopping_dist && dv < rem_dist))
+			target_v = current_velocity + dv;
+		else if (rem_dist < 0.0f)
+			target_v = current_velocity;
+		else
+			target_v = sqrtf(std::max<float>(0.0f, 2.0f * rem_dist * dv));
+		target_v = std::min<float>(target_v, maximum_velocity);
+	}
+	else
+	{
+		target_v = std::max<float>(current_velocity + dv, -maximum_velocity);
+	}
+	return std::max<float>(-max_change, std::min<float>(max_change, target_v - current_velocity));
+}
+
+static bool point_in_phantom_primitive(
+	s_physics_model_definition const *pdef,
+	real_point3d const &lp,
+	s_physics_model_phantom_type const **out_pt)
+{
+	auto resolve_pt = [&](s_physics_model_primitive const *prim) -> s_physics_model_phantom_type const *
+	{
+		if (!prim) return NULL;
+		bool is_ph = (prim->phantom_block_index >= 0);
+		long pt_idx = NONE;
+		if (prim->material_index >= 0 && prim->material_index < pdef->materials.count && pdef->materials.address)
+		{
+			s_physics_model_material const *mat = TAG_BLOCK_GET_ELEMENT(&pdef->materials, prim->material_index, s_physics_model_material);
+			if (mat && mat->phantom_type_block_index >= 0 && mat->phantom_type_block_index < pdef->phantom_types.count)
+			{
+				pt_idx = mat->phantom_type_block_index;
+				is_ph = true;
+			}
+		}
+		if (!is_ph || pdef->phantom_types.count <= 0 || !pdef->phantom_types.address) return NULL;
+		if (pt_idx == NONE) pt_idx = 0;
+		return TAG_BLOCK_GET_ELEMENT(&pdef->phantom_types, pt_idx, s_physics_model_phantom_type);
+	};
+
+	const float pad = 0.20f;
+	if (pdef->pills.count > 0 && pdef->pills.address)
+	{
+		for (long i = 0; i < pdef->pills.count; i++)
+		{
+			s_physics_model_pill const *pl = TAG_BLOCK_GET_ELEMENT(&pdef->pills, i, s_physics_model_pill);
+			s_physics_model_phantom_type const *pt = resolve_pt(pl);
+			if (!pt) continue;
+			float r = fabsf(pl->pill_shape.getRadius()) + pad;
+			hkVector4 const &va = pl->pill_shape.getVertex(0);
+			hkVector4 const &vb = pl->pill_shape.getVertex(1);
+			float abx = vb(0) - va(0), aby = vb(1) - va(1), abz = vb(2) - va(2);
+			float ab2 = abx * abx + aby * aby + abz * abz;
+			float t = (ab2 > 1e-6f) ? ((lp.x - va(0)) * abx + (lp.y - va(1)) * aby + (lp.z - va(2)) * abz) / ab2 : 0.0f;
+			t = std::max<float>(0.0f, std::min<float>(1.0f, t));
+			float dx = lp.x - (va(0) + abx * t);
+			float dy = lp.y - (va(1) + aby * t);
+			float dz = lp.z - (va(2) + abz * t);
+			if (dx * dx + dy * dy + dz * dz <= r * r)
+			{
+				if (out_pt) *out_pt = pt;
+				return true;
+			}
+		}
+	}
+	if (pdef->boxes.count > 0 && pdef->boxes.address)
+	{
+		for (long i = 0; i < pdef->boxes.count; i++)
+		{
+			s_physics_model_box const *bx = TAG_BLOCK_GET_ELEMENT(&pdef->boxes, i, s_physics_model_box);
+			s_physics_model_phantom_type const *pt = resolve_pt(bx);
+			if (!pt) continue;
+			hkTransform const &tf = bx->transform_shape.getTransform();
+			float rx = lp.x - tf.getTranslation()(0);
+			float ry = lp.y - tf.getTranslation()(1);
+			float rz = lp.z - tf.getTranslation()(2);
+			float lx = rx * tf.getRotation().m_col0(0) + ry * tf.getRotation().m_col0(1) + rz * tf.getRotation().m_col0(2);
+			float ly = rx * tf.getRotation().m_col1(0) + ry * tf.getRotation().m_col1(1) + rz * tf.getRotation().m_col1(2);
+			float lz = rx * tf.getRotation().m_col2(0) + ry * tf.getRotation().m_col2(1) + rz * tf.getRotation().m_col2(2);
+			if (fabsf(lx) <= fabsf(bx->box_shape.m_halfExtents(0)) + pad &&
+				fabsf(ly) <= fabsf(bx->box_shape.m_halfExtents(1)) + pad &&
+				fabsf(lz) <= fabsf(bx->box_shape.m_halfExtents(2)) + pad)
+			{
+				if (out_pt) *out_pt = pt;
+				return true;
+			}
+		}
+	}
+	if (pdef->spheres.count > 0 && pdef->spheres.address)
+	{
+		for (long i = 0; i < pdef->spheres.count; i++)
+		{
+			s_physics_model_sphere const *sp = TAG_BLOCK_GET_ELEMENT(&pdef->spheres, i, s_physics_model_sphere);
+			s_physics_model_phantom_type const *pt = resolve_pt(sp);
+			if (!pt) continue;
+			float r = fabsf(sp->sphere_shape.getRadius()) + pad;
+			float dx = lp.x - sp->transform_shape.getTransform().getTranslation()(0);
+			float dy = lp.y - sp->transform_shape.getTransform().getTranslation()(1);
+			float dz = lp.z - sp->transform_shape.getTransform().getTranslation()(2);
+			if (dx * dx + dy * dy + dz * dz <= r * r)
+			{
+				if (out_pt) *out_pt = pt;
+				return true;
+			}
+		}
+	}
+	if (pdef->polyhedra.count > 0 && pdef->polyhedra.address)
+	{
+		uint64_t planes_index = 0;
+		uint64_t total_planes = (pdef->polyhedron_planes.count > 0) ? (uint64_t)pdef->polyhedron_planes.count : 0ULL;
+		for (long i = 0; i < pdef->polyhedra.count; i++)
+		{
+			s_physics_model_polyhedron const *py = TAG_BLOCK_GET_ELEMENT(&pdef->polyhedra, i, s_physics_model_polyhedron);
+			int np = (py != NULL) ? py->polyhedron_shape.m_planeEquations.getSize() : 0;
+			if (np < 0 || np > 4096) np = 0;
+			uint64_t cur_plane_base = planes_index;
+			if ((uint64_t)np > total_planes || cur_plane_base > total_planes - (uint64_t)np)
+			{
+				break;
+			}
+			planes_index += (uint64_t)np;
+			s_physics_model_phantom_type const *pt = resolve_pt(py);
+			if (!pt) continue;
+			/* physics_model_fixup() is a no-op natively, so read planes from the rebased pdef->polyhedron_planes block. */
+			if (np > 0 && pdef->polyhedron_planes.address != NULL)
+			{
+				bool inside = true;
+				for (int pi = 0; pi < np; pi++)
+				{
+					hkVector4 const *pe = TAG_BLOCK_GET_ELEMENT(&pdef->polyhedron_planes, (long)(cur_plane_base + (uint64_t)pi), hkVector4);
+					if (!pe) { inside = false; break; }
+					if ((*pe)(0) * lp.x + (*pe)(1) * lp.y + (*pe)(2) * lp.z + (*pe)(3) > pad)
+					{
+						inside = false;
+						break;
+					}
+				}
+				if (inside)
+				{
+					if (out_pt) *out_pt = pt;
+					return true;
+				}
+			}
+			else
+			{
+				float cx = py->polyhedron_shape.m_aabbCenter(0);
+				float cy = py->polyhedron_shape.m_aabbCenter(1);
+				float cz = py->polyhedron_shape.m_aabbCenter(2);
+				float hx = fabsf(py->polyhedron_shape.m_aabbHalfExtents(0)) + pad;
+				float hy = fabsf(py->polyhedron_shape.m_aabbHalfExtents(1)) + pad;
+				float hz = fabsf(py->polyhedron_shape.m_aabbHalfExtents(2)) + pad;
+				if (fabsf(lp.x - cx) <= hx && fabsf(lp.y - cy) <= hy && fabsf(lp.z - cz) <= hz)
+				{
+					if (out_pt) *out_pt = pt;
+					return true;
+				}
+			}
+		}
+	}
+	return false;
+}
+
 void c_havok_component::update_phantoms(real power)
 {
 	if (!is_finite_f(power)) power = 0.0f;
@@ -5103,6 +5952,121 @@ void c_havok_component::update_phantoms(real power)
 	if (power > 1.0f) power = 1.0f;
 	m_phantom_power_scale = (byte)(power * 255.0f + 0.5f);
 	SET_BIT(m_flags, _phantoms_powered_bit, power > 0.0f);
+	if (power <= 1e-4f)
+	{
+		m_phantom_speed_scale = 0;
+		return;
+	}
+
+	long owner_idx = get_object_index();
+	if (owner_idx == NONE) return;
+	object_datum const *owner_obj = object_try_and_get(owner_idx);
+	if (!owner_obj) return;
+	object_definition const *odef = (object_definition const *)tag_get(OBJECT_DEFINITION_TAG, owner_obj->definition_index);
+	if (!odef || odef->object.model.index == NONE) return;
+	s_model_definition const *mdef = model_definition_get(odef->object.model.index);
+	if (!mdef || mdef->physics_model.index == NONE) return;
+	s_physics_model_definition const *pdef = physics_model_definition_get(mdef->physics_model.index);
+	if (!pdef || pdef->phantom_types.count <= 0 || !pdef->phantom_types.address) return;
+
+	real_matrix4x3 owner_mat;
+	object_get_world_matrix(owner_idx, &owner_mat);
+	real_matrix4x3 inv_owner_mat;
+	matrix4x3_inverse(&owner_mat, &inv_owner_mat);
+
+	float dt = game_tick_length();
+	float grav = global_gravity_get();
+	float max_speed_scale = 0.0f;
+
+	for (long bi = 0; bi < c_havok_component::k_maximum_havok_component_count; bi++)
+	{
+		s_native_havok_body &tb = g_native_bodies[bi];
+		if (!tb.in_use || !tb.connected || tb.is_fixed || tb.is_keyframed || tb.object_index == owner_idx || tb.object_index == NONE)
+			continue;
+		object_datum *tobj = object_try_and_get(tb.object_index);
+		if (!tobj) continue;
+		e_object_type ttype = (e_object_type)object_get_type(tb.object_index);
+		real_point3d wpt = tb.transform.position;
+		if (tb.is_character) wpt.z += tb.height_standing * 0.5f;
+		real_point3d lpt;
+		matrix4x3_transform_point(&inv_owner_mat, &wpt, &lpt);
+
+		s_physics_model_phantom_type const *pt = NULL;
+		if (!point_in_phantom_primitive(pdef, lpt, &pt) || !pt) continue;
+
+		bool is_player = (FLAG(ttype) & _object_mask_unit) && ((unit_datum const *)tobj)->unit.player_index != NONE;
+		bool is_dead_biped = (ttype == _object_type_biped) && tobj->object.damage_flags.test(_object_dead_bit);
+		if (is_player && TEST_BIT(pt->flags, _physics_model_phantom_flag_ignores_players_bit)) continue;
+		if (!is_player && TEST_BIT(pt->flags, _physics_model_phantom_flag_ignores_nonplayers_bit)) continue;
+		if (is_dead_biped && TEST_BIT(pt->flags, _physics_model_phantom_flag_ignores_dead_bipeds_bit)) continue;
+		if (TEST_BIT(pt->flags, _physics_model_phantom_flag_ignores_first_object_type_bit + ttype)) continue;
+
+		object_marker marker;
+		real_matrix4x3 *pmat = &marker.matrix;
+		if (object_get_markers_by_string_id(owner_idx, pt->marker_name, &marker, 1) == 0)
+		{
+			pmat = &owner_mat;
+		}
+		bool disable_lin_damp = TEST_BIT(pt->flags, _physics_model_phantom_flag_disable_linear_damping_bit);
+		bool neg_grav = TEST_BIT(pt->flags, _physics_model_phantom_flag_negates_gravity_bit);
+		real_vector3d dv_total = { 0.0f, 0.0f, 0.0f };
+		real_vector3d lv = tb.linear_velocity;
+
+		if (pt->acceleration_towards_center != 0.0f && pt->maximum_velocity_towards_center != 0.0f)
+		{
+			real_vector3d to_c = { pmat->position.x - wpt.x, pmat->position.y - wpt.y, pmat->position.z - wpt.z };
+			real dist = normalize3d(&to_c);
+			if (dist == 0.0f) to_c = *global_up3d;
+			real vc = dot_product3d(&to_c, &lv);
+			real mag = native_phantom_accel_mag(dist, pt->acceleration_towards_center * power, vc, pt->maximum_velocity_towards_center, pt->linear_acceleration_dead_radius, pt->hookes_law_e, disable_lin_damp);
+			dv_total.i += to_c.i * mag; dv_total.j += to_c.j * mag; dv_total.k += to_c.k * mag;
+			if (fabsf(pt->maximum_velocity_towards_center) > 1e-4f)
+				max_speed_scale = std::max<float>(max_speed_scale, fabsf(vc / pt->maximum_velocity_towards_center));
+		}
+		if (pt->acceleration_towards_axis != 0.0f && pt->maximum_velocity_towards_axis != 0.0f)
+		{
+			real_vector3d to_c = { pmat->position.x - wpt.x, pmat->position.y - wpt.y, pmat->position.z - wpt.z };
+			real d_ax = dot_product3d(&pmat->forward, &to_c);
+			real_vector3d perp = { to_c.i - pmat->forward.i * d_ax, to_c.j - pmat->forward.j * d_ax, to_c.k - pmat->forward.k * d_ax };
+			real dist = normalize3d(&perp);
+			if (dist > 1e-4f)
+			{
+				real va = dot_product3d(&perp, &lv);
+				real mag = native_phantom_accel_mag(dist, pt->acceleration_towards_axis * power, va, pt->maximum_velocity_towards_axis, pt->linear_acceleration_dead_radius, pt->hookes_law_e, disable_lin_damp);
+				dv_total.i += perp.i * mag; dv_total.j += perp.j * mag; dv_total.k += perp.k * mag;
+				if (fabsf(pt->maximum_velocity_towards_axis) > 1e-4f)
+					max_speed_scale = std::max<float>(max_speed_scale, fabsf(va / pt->maximum_velocity_towards_axis));
+			}
+		}
+		if (pt->acceleration_towards_direction != 0.0f && pt->maximum_velocity_towards_direction != 0.0f)
+		{
+			real vd = dot_product3d(&pmat->forward, &lv);
+			real mag = native_phantom_accel_mag(10000.0f, pt->acceleration_towards_direction * power, vd, pt->maximum_velocity_towards_direction, pt->linear_acceleration_dead_radius, pt->hookes_law_e, disable_lin_damp);
+			dv_total.i += pmat->forward.i * mag; dv_total.j += pmat->forward.j * mag; dv_total.k += pmat->forward.k * mag;
+			if (fabsf(pt->maximum_velocity_towards_direction) > 1e-4f)
+				max_speed_scale = std::max<float>(max_speed_scale, fabsf(vd / pt->maximum_velocity_towards_direction));
+		}
+		if (neg_grav)
+		{
+			dv_total.k += grav * dt * power;
+		}
+		tb.linear_velocity.i += dv_total.i;
+		tb.linear_velocity.j += dv_total.j;
+		tb.linear_velocity.k += dv_total.k;
+		clamp_vector_len(tb.linear_velocity, 30.0f);
+		tb.active = true;
+		tb.on_ground = false;
+		tobj->object.translational_velocity = tb.linear_velocity;
+		if (ttype == _object_type_biped)
+		{
+			biped_effected_by_shape_phantom_this_tick(tb.object_index);
+		}
+		else if (ttype == _object_type_creature)
+		{
+			creature_effected_by_shape_phantom_this_tick(tb.object_index);
+		}
+	}
+	m_phantom_speed_scale = (byte)(std::min<float>(1.0f, std::max<float>(0.0f, max_speed_scale)) * 255.0f + 0.5f);
 }
 
 void c_havok_component::update_phantom_physics_version()
@@ -5167,6 +6131,7 @@ void oh2_havok_wake_object_body(long object_index)
 	{
 		if (g_native_bodies[i].in_use && g_native_bodies[i].object_index == object_index)
 		{
+			if (!g_native_bodies[i].active) object_set_at_rest(object_index, false);
 			g_native_bodies[i].active = true;
 		}
 	}

@@ -86,8 +86,8 @@ static int g_key_queue_tail = 0;
 static void load_xinput(void)
 {
 	if (g_xinput_dll) return;
-	g_xinput_dll = LoadLibraryA("xinput1_4.dll");
-	if (!g_xinput_dll) g_xinput_dll = LoadLibraryA("xinput9_1_0.dll");
+	g_xinput_dll = LoadLibraryExA("xinput1_4.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+	if (!g_xinput_dll) g_xinput_dll = LoadLibraryExA("xinput9_1_0.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
 	if (g_xinput_dll)
 	{
 		g_xinput_get_state = (PFN_XInputGetState)GetProcAddress(g_xinput_dll, "XInputGetState");

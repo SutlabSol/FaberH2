@@ -2053,6 +2053,47 @@ void weapon_barrel_recover(long weapon_index, short barrel_index)
 	barrel->state_timer = (short)locked_recovery_ticks;
 }
 
+/* port: TU1.5 weapon bloom sync helper (also invoked on remote fire events) */
+void weapon_barrel_accelerate_error(long weapon_index, long barrel_index)
+{
+	weapon_datum *weapon = weapon_get(weapon_index);
+	weapon_definition *weapon_definition = weapon_definition_get(weapon->definition_index);
+	if (!weapon || !weapon_definition || barrel_index < 0 || barrel_index >= weapon_definition->weapon.barrels.count)
+	{
+		return;
+	}
+	weapon_barrel_definition *barrel_definition = TAG_BLOCK_GET_ELEMENT(&weapon_definition->weapon.barrels, barrel_index, weapon_barrel_definition);
+	weapon_barrel *barrel = weapon_barrel_get(weapon, barrel_index);
+	if (!barrel_definition || !barrel)
+	{
+		return;
+	}
+	real dual_error_theta = unit_get_weapon_dual_error_theta(weapon_get_owner_unit_index(weapon_index), weapon_index);
+	if (weapon_definition->weapon.flags.test(_weapon_uses_old_dual_weapon_error_bit))
+	{
+		dual_error_theta = weapon_is_dual_wielded(weapon_index) ? 1.0f : 0.0f;
+	}
+	real error_rate = dual_error_theta * barrel_definition->runtime_dual_error_acceleration_rate +
+		(1.0f - dual_error_theta) * barrel_definition->runtime_error_acceleration_rate;
+	barrel->current_error += error_rate * game_tick_length();
+	barrel->current_error = MIN(barrel->current_error, 1.0f);
+}
+
+/* port: TU1.5 safe first-person weapon interface accessor with index-0 fallback */
+static weapon_first_person_interface_definition *weapon_get_first_person_interface(weapon_definition *weapon_definition, long player_character_type)
+{
+	if (!weapon_definition || weapon_definition->weapon.interface_definition.first_person.count <= 0)
+	{
+		return NULL;
+	}
+	long index = player_character_type;
+	if (index < 0 || index >= weapon_definition->weapon.interface_definition.first_person.count)
+	{
+		index = 0;
+	}
+	return TAG_BLOCK_GET_ELEMENT(&weapon_definition->weapon.interface_definition.first_person, index, weapon_first_person_interface_definition);
+}
+
 static void projectile_distribute(real_vector3d *forward, real_vector3d *up, short distribution_function, real distribution_angle, short index, short count)
 {
 	real phase;
@@ -4308,9 +4349,9 @@ bool weapon_setup_first_person_emulation(long weapon_index, string_id state_name
 		}
 	}
 
-	if (player_character_type >= 0 && player_character_type < weapon_definition->weapon.interface_definition.first_person.count)
+	weapon_first_person_interface_definition *first_person_weapon_interface = weapon_get_first_person_interface(weapon_definition, player_character_type);
+	if (first_person_weapon_interface != NULL)
 	{
-		weapon_first_person_interface_definition *first_person_weapon_interface = TAG_BLOCK_GET_ELEMENT(&weapon_definition->weapon.interface_definition.first_person, player_character_type, weapon_first_person_interface_definition);
 
 		if (first_person_weapon_interface->animations.index != NONE)
 		{
@@ -4390,9 +4431,9 @@ void weapon_precache_animations(long weapon_index, long unit_index)
 			{
 				player_character_type = player->configuration.appearance.player_character_type;
 
-				if (player_character_type >= 0 && player_character_type < weapon_definition->weapon.interface_definition.first_person.count)
+				weapon_first_person_interface_definition *first_person_interface = weapon_get_first_person_interface(weapon_definition, player_character_type);
+				if (first_person_interface != NULL)
 				{
-					weapon_first_person_interface_definition *first_person_interface = TAG_BLOCK_GET_ELEMENT(&weapon_definition->weapon.interface_definition.first_person, player_character_type, weapon_first_person_interface_definition);
 
 					if (first_person_interface->animations.index != NONE)
 					{

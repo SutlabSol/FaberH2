@@ -101,32 +101,51 @@ struct s_mcc_chunk_entry
 
 struct s_mcc_map_header
 {
-	uint32_t header_signature;      /* 0x000 'head' */
-	int32_t  version;               /* 0x004 13 */
-	uint32_t uncompressed_size;     /* 0x008 */
-	uint32_t game_id;               /* 0x00C 0x201 */
-	uint32_t tags_offset;           /* 0x010 */
-	uint32_t tags_size;             /* 0x014 */
-	int32_t  scenario_type;         /* 0x018 */
-	uint32_t unknown_01c;           /* 0x01C */
-	uint32_t tag_name_count;        /* 0x020 */
-	uint32_t tag_name_data_offset;  /* 0x024 */
-	uint32_t tag_name_data_size;    /* 0x028 */
-	uint32_t tag_name_index_offset; /* 0x02C */
-	uint32_t string_id_count;       /* 0x030 */
-	uint32_t string_id_data_offset; /* 0x034 */
-	uint32_t string_id_data_size;   /* 0x038 */
-	uint32_t string_id_index_offset;/* 0x03C */
-	uint8_t  pad_040[0x70];         /* 0x040..0xAF */
-	char     name[32];              /* 0x0B0 */
-	char     tag_path[256];         /* 0x0D0 */
-	uint8_t  pad_1d0[0x138];        /* 0x1D0..0x307 */
-	uint32_t chunk_max_size;        /* 0x308 0x40000 */
-	uint32_t data_start;            /* 0x30C 0x380 */
-	uint32_t chunk_table_offset;    /* 0x310 */
-	uint32_t chunk_count;           /* 0x314 */
-	uint8_t  pad_318[0x64];         /* 0x318..0x37B */
-	uint32_t footer_signature;      /* 0x37C 'foot' */
+	uint32_t header_signature;        /* 0x000 'head' */
+	int32_t  version;                 /* 0x004 13 */
+	uint32_t uncompressed_size;       /* 0x008 */
+	uint8_t  engine;                  /* 0x00C (0x01 for H2C) */
+	uint8_t  engine_pad_00d[3];       /* 0x00D..0x00F */
+	uint32_t tags_offset;             /* 0x010 */
+	uint32_t tags_size;               /* 0x014 */
+	int16_t  scenario_type;           /* 0x018 (verified vs 1.3248.0.0 cache_file_header.h) */
+	uint8_t  pad_01a[2];              /* 0x01A..0x01B */
+	uint16_t flags;                   /* 0x01C bit0=compressed, bit2=shared_tags, bit4=suppresses_callbacks */
+	uint8_t  uses_shared_map_flags;   /* 0x01E */
+	uint8_t  reserved_01f;            /* 0x01F */
+	uint32_t tag_name_count;          /* 0x020 */
+	uint32_t tag_name_data_offset;    /* 0x024 */
+	uint32_t tag_name_data_size;      /* 0x028 */
+	uint32_t tag_name_index_offset;   /* 0x02C */
+	uint32_t string_id_count;         /* 0x030 */
+	uint32_t string_id_data_offset;   /* 0x034 */
+	uint32_t string_id_data_size;     /* 0x038 */
+	uint32_t string_id_index_offset;  /* 0x03C */
+	uint8_t  pad_040[0x04];           /* 0x040..0x043 */
+	int32_t  minor_version_number;    /* 0x044 */
+	uint8_t  pad_048[0x48];           /* 0x048..0x08F */
+	char     build_number[32];        /* 0x090 */
+	char     name[32];                /* 0x0B0 */
+	char     tag_path[256];           /* 0x0D0 */
+	uint8_t  pad_1d0[0x100];          /* 0x1D0..0x2CF */
+	uint32_t tags_virtual_base;       /* 0x2D0 */
+	uint32_t tags_header_size;        /* 0x2D4 */
+	uint32_t tag_data_size;           /* 0x2D8 */
+	uint8_t  pad_2dc[0x08];           /* 0x2DC..0x2E3 */
+	uint32_t language_packs_offset;   /* 0x2E4 */
+	uint32_t language_packs_size;     /* 0x2E8 */
+	uint32_t custom_sound_gestalt_idx;/* 0x2EC */
+	uint32_t geometry_data_offset;    /* 0x2F0 */
+	uint32_t geometry_data_size;      /* 0x2F4 */
+	uint8_t  pad_2f8[0x04];           /* 0x2F8..0x2FB */
+	uint32_t checksum;                /* 0x2FC */
+	uint8_t  pad_300[0x08];           /* 0x300..0x307 */
+	uint32_t chunk_max_size;          /* 0x308 0x40000 */
+	uint32_t data_start;              /* 0x30C 0x380 */
+	uint32_t chunk_table_offset;      /* 0x310 */
+	uint32_t chunk_count;             /* 0x314 */
+	uint8_t  pad_318[0x64];           /* 0x318..0x37B */
+	uint32_t footer_signature;        /* 0x37C 'foot' */
 };
 
 struct s_mcc_tags_header
@@ -418,16 +437,64 @@ bool mcc_content_auto_detect(char *out_halo2_dir, size_t out_size)
 	return false;
 }
 
+static bool normalize_mcc_halo2_root(char const *input, char *out, size_t out_size)
+{
+	if (!input || !input[0] || !out || out_size == 0) return false;
+	out[0] = '\0';
+
+	char stripped[512] = "";
+	mcc_strip_maps_subdir(input, stripped, sizeof(stripped));
+
+	/* 1. Try raw trimmed path first */
+	char trimmed[512] = "";
+	size_t len = strlen(input);
+	while (len > 0 && (input[len - 1] == '\\' || input[len - 1] == '/'))
+	{
+		if (len == 3 && input[1] == ':') break;
+		len--;
+	}
+	if (len >= sizeof(trimmed)) len = sizeof(trimmed) - 1;
+	memcpy(trimmed, input, len);
+	trimmed[len] = '\0';
+
+	if (dir_has_mcc_halo2(trimmed))
+	{
+		_snprintf_s(out, out_size, _TRUNCATE, "%s", trimmed);
+		return true;
+	}
+	/* 2. Try stripping trailing \h2_maps_win64_dx11 */
+	if (stripped[0] && dir_has_mcc_halo2(stripped))
+	{
+		_snprintf_s(out, out_size, _TRUNCATE, "%s", stripped);
+		return true;
+	}
+	/* 3. Try appending \halo2 if caller passed MCC root */
+	char sub[512] = "";
+	_snprintf_s(sub, sizeof(sub), _TRUNCATE, "%s\\halo2", trimmed);
+	if (dir_has_mcc_halo2(sub))
+	{
+		_snprintf_s(out, out_size, _TRUNCATE, "%s", sub);
+		return true;
+	}
+	return false;
+}
+
 bool mcc_content_initialize(char const *halo2_dir)
 {
 	ensure_mcc_lock();
 	mcc_content_shutdown();
 
-	if (!halo2_dir || !dir_has_mcc_halo2(halo2_dir))
+	char normalized_dir[512] = "";
+	if (!halo2_dir || !normalize_mcc_halo2_root(halo2_dir, normalized_dir, sizeof(normalized_dir)))
 	{
 		port_log("mcc_content: invalid MCC halo2 dir '%s'", halo2_dir ? halo2_dir : "<null>");
 		return false;
 	}
+	if (_stricmp(normalized_dir, halo2_dir) != 0)
+	{
+		port_log("mcc_content: normalized MCC dir '%s' -> '%s'", halo2_dir, normalized_dir);
+	}
+	halo2_dir = normalized_dir;
 
 	_snprintf_s(g_mcc.root_dir, sizeof(g_mcc.root_dir), _TRUNCATE, "%s", halo2_dir);
 	_snprintf_s(g_mcc.maps_dir, sizeof(g_mcc.maps_dir), _TRUNCATE, "%s\\h2_maps_win64_dx11", halo2_dir);
@@ -509,6 +576,32 @@ int mcc_content_list_maps(void)
 	return (int)maps.size();
 }
 
+static bool checked_add_u32(uint32_t a, uint32_t b, uint32_t *out)
+{
+	uint64_t sum = (uint64_t)a + (uint64_t)b;
+	if (sum > 0xFFFFFFFFULL) return false;
+	if (out) *out = (uint32_t)sum;
+	return true;
+}
+
+static bool checked_mul_u32(uint32_t a, uint32_t b, uint32_t *out)
+{
+	uint64_t prod = (uint64_t)a * (uint64_t)b;
+	if (prod > 0xFFFFFFFFULL) return false;
+	if (out) *out = (uint32_t)prod;
+	return true;
+}
+
+static bool range_in_bounds(uint64_t off, uint64_t sz, uint64_t total)
+{
+	return off <= total && sz <= total - off;
+}
+
+static uint32_t const k_mcc_max_chunk_count = 16384u;
+static uint32_t const k_mcc_max_chunk_size = 4u * 1024u * 1024u;
+static uint32_t const k_mcc_max_decompressed_size = 512u * 1024u * 1024u;
+static uint32_t const k_mcc_max_comp_read_size = 64u * 1024u * 1024u;
+
 bool mcc_content_resolve_font_path(char const *xbox_path, char *out_host_path, size_t out_size)
 {
 	if (!g_mcc.active || !xbox_path || !out_host_path || out_size == 0) return false;
@@ -533,6 +626,10 @@ bool mcc_content_resolve_font_path(char const *xbox_path, char *out_host_path, s
 
 	if (sub[0])
 	{
+		if (strstr(sub, "..") != NULL || strchr(sub, ':') != NULL || strchr(sub, '\\') != NULL || strchr(sub, '/') != NULL)
+		{
+			return false;
+		}
 		_snprintf_s(out_host_path, out_size, _TRUNCATE, "%s\\%s", g_mcc.fonts_dir, sub);
 	}
 	else
@@ -600,12 +697,27 @@ static bool decompress_mcc_map_file(char const *full_path, std::vector<uint8_t> 
 		return false;
 	}
 
+	if (hdr.chunk_count > k_mcc_max_chunk_count ||
+		hdr.chunk_max_size > k_mcc_max_chunk_size ||
+		hdr.uncompressed_size > k_mcc_max_decompressed_size)
+	{
+		port_log("mcc_content: v13 header exceeds safety caps in '%s'", full_path);
+		CloseHandle(h);
+		return false;
+	}
+
 	std::vector<s_mcc_chunk_entry> chunks(hdr.chunk_count);
 	if (hdr.chunk_count > 0)
 	{
+		uint32_t tbl_bytes_u32 = 0;
+		if (!checked_mul_u32(hdr.chunk_count, (uint32_t)sizeof(s_mcc_chunk_entry), &tbl_bytes_u32))
+		{
+			CloseHandle(h);
+			return false;
+		}
 		OVERLAPPED ov = {};
 		ov.Offset = hdr.chunk_table_offset;
-		DWORD tbl_bytes = (DWORD)(hdr.chunk_count * sizeof(s_mcc_chunk_entry));
+		DWORD tbl_bytes = (DWORD)tbl_bytes_u32;
 		if (!ReadFile(h, chunks.data(), tbl_bytes, &got, &ov) || got != tbl_bytes)
 		{
 			CloseHandle(h);
@@ -614,12 +726,14 @@ static bool decompress_mcc_map_file(char const *full_path, std::vector<uint8_t> 
 	}
 
 	out_data.clear();
-	out_data.reserve(hdr.uncompressed_size);
+	out_data.reserve(std::min<uint32_t>(hdr.uncompressed_size, k_mcc_max_decompressed_size));
 	out_data.resize(k_mcc_map_header_size);
 	memcpy(out_data.data(), &hdr, k_mcc_map_header_size);
 
 	std::vector<uint8_t> comp_buf;
-	std::vector<uint8_t> dec_buf(hdr.chunk_max_size ? hdr.chunk_max_size : 0x40000);
+	uint32_t init_dec = hdr.chunk_max_size ? hdr.chunk_max_size : 0x40000u;
+	if (init_dec > k_mcc_max_chunk_size) init_dec = k_mcc_max_chunk_size;
+	std::vector<uint8_t> dec_buf(init_dec);
 
 	for (uint32_t i = 0; i < hdr.chunk_count; i++)
 	{
@@ -630,7 +744,13 @@ static bool decompress_mcc_map_file(char const *full_path, std::vector<uint8_t> 
 
 		if (scsz < 0)
 		{
-			uint32_t raw_sz = (uint32_t)(-scsz);
+			uint64_t raw_sz64 = (uint64_t)(-(int64_t)scsz);
+			if (raw_sz64 > k_mcc_max_comp_read_size || raw_sz64 > k_mcc_max_decompressed_size - out_data.size())
+			{
+				CloseHandle(h);
+				return false;
+			}
+			uint32_t raw_sz = (uint32_t)raw_sz64;
 			comp_buf.resize(raw_sz);
 			OVERLAPPED ov = {};
 			ov.Offset = coff;
@@ -644,6 +764,11 @@ static bool decompress_mcc_map_file(char const *full_path, std::vector<uint8_t> 
 		}
 
 		uint32_t csz = (uint32_t)scsz;
+		if (csz > k_mcc_max_comp_read_size)
+		{
+			CloseHandle(h);
+			return false;
+		}
 		comp_buf.resize(csz);
 		OVERLAPPED ov = {};
 		ov.Offset = coff;
@@ -657,34 +782,51 @@ static bool decompress_mcc_map_file(char const *full_path, std::vector<uint8_t> 
 		int zres = uncompress(dec_buf.data(), &dest_len, comp_buf.data(), csz);
 		if (zres == Z_OK)
 		{
+			if ((uint64_t)dest_len > k_mcc_max_decompressed_size - out_data.size())
+			{
+				CloseHandle(h);
+				return false;
+			}
 			out_data.insert(out_data.end(), dec_buf.data(), dec_buf.data() + dest_len);
 		}
 		else if (zres == Z_BUF_ERROR)
 		{
-			/* Chunk larger than chunk_max_size — grow and retry once */
-			dec_buf.resize((size_t)csz * 8 + 65536);
+			uint64_t grown = (uint64_t)csz * 8ULL + 65536ULL;
+			if (grown > k_mcc_max_chunk_size) grown = k_mcc_max_chunk_size;
+			dec_buf.resize((size_t)grown);
 			dest_len = (uLongf)dec_buf.size();
 			if (uncompress(dec_buf.data(), &dest_len, comp_buf.data(), csz) == Z_OK)
 			{
+				if ((uint64_t)dest_len > k_mcc_max_decompressed_size - out_data.size())
+				{
+					CloseHandle(h);
+					return false;
+				}
 				out_data.insert(out_data.end(), dec_buf.data(), dec_buf.data() + dest_len);
 			}
 			else
 			{
-				out_data.insert(out_data.end(), comp_buf.data(), comp_buf.data() + csz);
+				CloseHandle(h);
+				return false;
 			}
 		}
 		else
 		{
+			if ((uint64_t)csz > k_mcc_max_decompressed_size - out_data.size())
+			{
+				CloseHandle(h);
+				return false;
+			}
 			/* Raw uncompressed chunk fallback */
 			out_data.insert(out_data.end(), comp_buf.data(), comp_buf.data() + csz);
 		}
 	}
 
 	CloseHandle(h);
-	if (out_data.size() < hdr.tags_offset + hdr.tags_size)
+	if (!range_in_bounds(hdr.tags_offset, hdr.tags_size, out_data.size()))
 	{
-		port_log("mcc_content: short decompressed map '%s' (got=0x%X need=0x%X)",
-			full_path, (unsigned)out_data.size(), (unsigned)(hdr.tags_offset + hdr.tags_size));
+		port_log("mcc_content: short decompressed map '%s' (got=0x%X need=0x%llX)",
+			full_path, (unsigned)out_data.size(), (unsigned long long)hdr.tags_offset + (unsigned long long)hdr.tags_size);
 		return false;
 	}
 	return true;
@@ -860,11 +1002,40 @@ bool mcc_content_open_map(char const *scenario_name, void *out_v8_header)
 		}
 	}
 
-	uint32_t self_inst_end = align_up_u32(mth->tag_instances_off + mth->tag_count * 16u, 0x1000u);
+	uint32_t self_inst_bytes = 0;
+	uint32_t self_inst_end_raw = 0;
+	uint32_t data_base_size = 0;
+	uint32_t data_base_plus_reserve = 0;
+	if (mth->tag_count > k_mcc_max_debug_tags ||
+		!checked_mul_u32(mth->tag_count, 16u, &self_inst_bytes) ||
+		!checked_add_u32(mth->tag_instances_off, self_inst_bytes, &self_inst_end_raw) ||
+		self_inst_end_raw > mh->tags_size)
+	{
+		port_log("mcc_content: invalid tag instance table in '%s'", short_name);
+		return false;
+	}
+	uint32_t self_inst_end = align_up_u32(self_inst_end_raw, 0x1000u);
+	if (self_inst_end > mh->tags_size)
+	{
+		port_log("mcc_content: aligned tag instance header exceeds tags_size in '%s'", short_name);
+		return false;
+	}
 	uint32_t hdr_block_size = uses_shared ? shared_inst_end : self_inst_end;
-	uint32_t data_base_size = uses_shared ? (shared_end_aligned + mh->tags_size) : mh->tags_size;
-	uint32_t total_tags_size = align_up_u32(data_base_size + k_mcc_tag_arena_reserve, 0x1000u);
-	if (total_tags_size > k_mcc_max_virtual_tag_size)
+	if (uses_shared)
+	{
+		if (!checked_add_u32(shared_end_aligned, mh->tags_size, &data_base_size)) return false;
+	}
+	else
+	{
+		data_base_size = mh->tags_size;
+	}
+	if (!checked_add_u32(data_base_size, k_mcc_tag_arena_reserve, &data_base_plus_reserve))
+	{
+		port_log("mcc_content: tag buffer size overflow for '%s'", short_name);
+		return false;
+	}
+	uint32_t total_tags_size = align_up_u32(data_base_plus_reserve, 0x1000u);
+	if (total_tags_size > k_mcc_max_virtual_tag_size || hdr_block_size >= total_tags_size)
 	{
 		port_log("mcc_content: tag buffer too large for '%s' (0x%X)", short_name, total_tags_size);
 		return false;
@@ -1315,7 +1486,7 @@ bool mcc_content_open_map(char const *scenario_name, void *out_v8_header)
 			skip_scnr_pair((uint32_t)offsetof(scenario, ai_character_palette), (uint32_t)sizeof(tag_reference));
 			skip_scnr_pair((uint32_t)offsetof(scenario, cutscene_flags), (uint32_t)sizeof(scenario_cutscene_flag));
 			skip_scnr_pair((uint32_t)offsetof(scenario, cutscene_camera_points), (uint32_t)sizeof(scenario_cutscene_camera_point));
-			skip_scnr_pair((uint32_t)offsetof(scenario, cutscene_chapter_titles), (uint32_t)sizeof(s_scenario_cutscene_title));
+			skip_scnr_pair((uint32_t)offsetof(scenario, cutscene_chapter_titles), (uint32_t)sizeof(scenario_cutscene_title));
 			skip_scnr_pair((uint32_t)offsetof(scenario, decorator_palette), (uint32_t)sizeof(tag_reference));
 			skip_scnr_pair((uint32_t)offsetof(scenario, ai_mission_dialogue), (uint32_t)sizeof(tag_reference));
 			skip_scnr_pair((uint32_t)offsetof(scenario, screen_effect_references), (uint32_t)sizeof(s_scenario_screen_effect_reference));
@@ -2414,10 +2585,11 @@ bool mcc_content_open_map(char const *scenario_name, void *out_v8_header)
 	uint32_t arena_cursor = align_up_u32(data_base_size, 16u);
 	auto arena_alloc = [&](uint32_t sz) -> uint32_t
 	{
-		sz = align_up_u32(sz, 16u);
-		if (arena_cursor + sz > total_tags_size) return 0;
+		if (sz > k_mcc_max_virtual_tag_size) return 0;
+		uint32_t aligned = align_up_u32(sz, 16u);
+		if (aligned < sz || aligned > total_tags_size - arena_cursor) return 0;
 		uint32_t off = arena_cursor;
-		arena_cursor += sz;
+		arena_cursor += aligned;
 		return off;
 	};
 
@@ -2617,9 +2789,9 @@ bool mcc_content_open_map(char const *scenario_name, void *out_v8_header)
 							memset(dbm, 0, sizeof(*dbm));
 							/* Copy identical 0x00..0x1B header */
 							memcpy(dbm, sbm, 0x1C);
-							dbm->cache_pixels_offset[0] = NONE;
-							dbm->cache_pixels_offset[1] = NONE;
-							dbm->cache_pixels_offset[2] = NONE;
+							dbm->pixels_offset[0] = NONE;
+							dbm->pixels_offset[1] = NONE;
+							dbm->pixels_offset[2] = NONE;
 							dbm->cache_block_index[0] = NONE;
 							dbm->cache_block_index[1] = NONE;
 							dbm->cache_block_index[2] = NONE;
@@ -3469,7 +3641,8 @@ bool mcc_content_open_map(char const *scenario_name, void *out_v8_header)
 	/* Synthesize s_cache_file_structure_bsp_header blocks for scnr->structure_bsp_references */
 	g_mcc.v8_bsp_block.clear();
 	uint32_t scen_abs = uth->scenario_tag_index & 0xFFFFu;
-	if (scen_abs < tag_count && orig_tags[scen_abs].orig_addr != 0)
+	if (scen_abs < tag_count && orig_tags[scen_abs].orig_addr != 0 &&
+		range_in_bounds(orig_tags[scen_abs].unified_off, sizeof(scenario), total_tags_size))
 	{
 		uint32_t scen_off = orig_tags[scen_abs].unified_off;
 		scenario *scnr = (scenario *)(unified.data() + scen_off);
@@ -3761,7 +3934,7 @@ bool mcc_content_has_bitmap_resource(void const *bitmap_data_ptr)
 bool mcc_content_read_textures_dat_zlib(uint32_t offset, uint32_t comp_size, void *out_buf, size_t out_cap, size_t *out_written)
 {
 	if (out_written) *out_written = 0;
-	if (!g_mcc.active || g_mcc.textures_dat_handle == INVALID_HANDLE_VALUE || comp_size < 8 || !out_buf || out_cap == 0)
+	if (!g_mcc.active || g_mcc.textures_dat_handle == INVALID_HANDLE_VALUE || comp_size < 8 || comp_size > k_mcc_max_comp_read_size || !out_buf || out_cap == 0)
 		return false;
 
 	std::vector<uint8_t> raw(comp_size);
@@ -3804,7 +3977,9 @@ bool mcc_content_read_textures_dat_zlib(uint32_t offset, uint32_t comp_size, voi
 				int zres = uncompress(chunk_dec.data(), &dlen, raw.data() + src_pos, (uLong)zlen);
 				if (zres == Z_BUF_ERROR)
 				{
-					chunk_dec.resize(std::max<size_t>(chunk_dec.size() * 4, zlen * 16 + 262144));
+					uint64_t grown = std::max<uint64_t>((uint64_t)chunk_dec.size() * 4ULL, (uint64_t)zlen * 16ULL + 262144ULL);
+					if (grown > k_mcc_max_chunk_size) grown = k_mcc_max_chunk_size;
+					chunk_dec.resize((size_t)grown);
 					dlen = (uLongf)chunk_dec.size();
 					zres = uncompress(chunk_dec.data(), &dlen, raw.data() + src_pos, (uLong)zlen);
 				}
@@ -3860,7 +4035,12 @@ bool mcc_content_get_sound_chunk_info(long virtual_file_offset, s_mcc_sound_chun
 bool mcc_content_read_sound_dat(char const *lang_file, uint32_t offset, uint32_t size, void *out_buf, size_t *out_read)
 {
 	if (out_read) *out_read = 0;
-	if (!g_mcc.active || !lang_file || !out_buf || size == 0) return false;
+	if (!g_mcc.active || !lang_file || !out_buf || size == 0 || size > k_mcc_max_comp_read_size) return false;
+	if (strstr(lang_file, "..") != NULL || strchr(lang_file, '\\') != NULL || strchr(lang_file, '/') != NULL || strchr(lang_file, ':') != NULL)
+		return false;
+	size_t lf_len = strlen(lang_file);
+	if (lf_len < 5 || _stricmp(lang_file + lf_len - 4, ".dat") != 0)
+		return false;
 
 	EnterCriticalSection(&g_mcc.io_lock);
 	HANDLE h = INVALID_HANDLE_VALUE;

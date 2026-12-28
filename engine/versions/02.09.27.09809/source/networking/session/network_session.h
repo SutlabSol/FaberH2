@@ -515,7 +515,7 @@ public:
 	bool leader_request_parameters_set_remote_join_data(s_network_session_remote_session_join_data const *remote_join_data);
 
 	/* what the host decides */
-	bool host_boot_machine(long peer_index);
+	bool host_boot_machine(long peer_index, bool notify = true); /* port: TU1.5 optional notify flag */
 	bool host_assume_leadership();
 	bool host_delegate_host(long peer_index);
 	bool host_set_player_current_properties(long player_index, s_player_configuration const *current_player_data);

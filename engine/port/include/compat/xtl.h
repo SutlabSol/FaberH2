@@ -611,6 +611,9 @@ SIZE_T  WINAPI XMemSize_Internal(void *pAddress, DWORD dwAllocAttributes);
 
 #define XCALCSIG_FLAG_SAVE_GAME    0x00000000UL
 #define XCALCSIG_FLAG_NON_ROAMABLE 0x00000001UL
+#define XCALCSIG_FLAG_CONTENT      0x00000002UL
+#define XCALCSIG_FLAG_DIGEST       0x00000004UL
+#define XCALCSIG_FLAG_ONLINE       0x00000008UL
 #define XCALCSIG_SIGNATURE_SIZE    20
 
 struct XCALCSIG_SIGNATURE
@@ -621,6 +624,10 @@ struct XCALCSIG_SIGNATURE
 HANDLE WINAPI XCalculateSignatureBegin(DWORD dwFlags);
 DWORD  WINAPI XCalculateSignatureUpdate(HANDLE hCalcSig, BYTE const *pbData, ULONG cbData);
 DWORD  WINAPI XCalculateSignatureEnd(HANDLE hCalcSig, void *pSignature);
+DWORD  WINAPI XCalculateSignatureGetSize(DWORD dwFlags);
+HANDLE WINAPI XLoadContentSignatures(char const *szDir);
+BOOL   WINAPI XLocateSignatureByName(HANDLE hSigs, char const *szName, DWORD dwReserved1, DWORD dwReserved2, BYTE **ppbSig, DWORD *pcbSig);
+VOID   WINAPI XCloseContentSignatures(HANDLE hSigs);
 
 /* ---------- Xbox launch / dashboard / system info API */
 

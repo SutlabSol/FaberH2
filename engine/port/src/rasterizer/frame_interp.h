@@ -120,6 +120,17 @@ void oh2_frame_interp_cam_local_to_world_mat4x3(
 	oh2_interp_mat4x3 const &local_m,
 	oh2_interp_mat4x3 *out_world_m);
 
+/* Applies sub-tick 30 Hz focus-pivot interpolation to a live 60+ FPS camera position:
+ * out = live_cam_pos - (1 - alpha) * (curr_pivot - prev_pivot).
+ * Preserves 100% of live 60+ FPS 3rd-person orbit rotation & 1st-person look/recoil
+ * while phase-locking the camera anchor to the interpolated 30 Hz vehicle/biped.
+ */
+oh2_interp_vec3 oh2_frame_interp_apply_pivot_delta(
+	oh2_interp_vec3 const &live_cam_pos,
+	oh2_interp_vec3 const &prev_pivot,
+	oh2_interp_vec3 const &curr_pivot,
+	float alpha);
+
 /* Builds a column-major camera-relative view-projection matrix directly from
  * Halo 2's real_matrix4x3 basis in double precision (avoiding float32
  * cancellation from transforming unit basis points and subtracting origin).

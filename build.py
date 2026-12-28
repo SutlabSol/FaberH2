@@ -11,7 +11,7 @@ import sys
 import zipfile
 from pathlib import Path
 
-VERSION = "0.2.4"
+VERSION = "0.8.0"
 ROOT = Path(__file__).resolve().parent
 OUT = ROOT / "build" / "windows"
 DIST = ROOT / "dist"
@@ -27,8 +27,8 @@ REQUIRED_FILES = [
 ROOT_DOCS = [
     ("README.md", "README.md"),
     ("LICENSE", "LICENSE"),
-    ("engine/UPSTREAM_OPENH2_LICENSE", "UPSTREAM_OPENH2_LICENSE"),
-    ("engine/UPSTREAM_OPENH2_README.md", "UPSTREAM_OPENH2_README.md"),
+    ("engine/UPSTREAM_HALO2_LICENSE", "UPSTREAM_HALO2_LICENSE"),
+    ("engine/UPSTREAM_HALO2_README.md", "UPSTREAM_HALO2_README.md"),
 ]
 FORBIDDEN_TOKENS = ("saves", "logs", "cache", ".map", ".iso", ".xbe", "game_data", "user_data")
 
@@ -40,6 +40,7 @@ def build_launcher() -> None:
         "clang",
         "-target", "i686-pc-windows-msvc",
         "-O2",
+        "-fstack-protector-strong",
         "-Wall", "-Wextra",
         "-Wno-unused-parameter",
         "-D_CRT_SECURE_NO_WARNINGS",
@@ -48,7 +49,11 @@ def build_launcher() -> None:
         "-o", str(exe),
         "-Wl,/SUBSYSTEM:WINDOWS",
         "-Wl,/ENTRY:mainCRTStartup",
-        "-luser32", "-lgdi32", "-lshell32", "-lole32", "-lwindowscodecs", "-luuid", "-lws2_32",
+        "-Wl,/DYNAMICBASE",
+        "-Wl,/NXCOMPAT",
+        "-Wl,/SAFESEH",
+        "-Wl,/GUARD:CF",
+        "-luser32", "-lgdi32", "-lshell32", "-lole32", "-lwindowscodecs", "-luuid", "-lws2_32", "-lbcrypt",
     ]
     print("Building:", " ".join(cmd))
     res = subprocess.run(cmd)

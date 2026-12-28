@@ -40,8 +40,12 @@
 #include "interface/user_interface_text.h"
 #include "items/item_definitions.h"
 #include "items/items.h"
+#include "items/projectile_definitions.h" /* port: TU1.5 v1.1 retail MP balance patch */
 #include "items/weapon_definitions.h"
 #include "items/weapons.h"
+#ifdef OPENH2_NATIVE
+#include "port/port_runtime.h" /* port: tu15_mp_balance toggle */
+#endif
 #include "main/console.h"
 #include "math/color_math.h"
 #include "math/integer_math.h"
@@ -53,6 +57,7 @@
 #include "networking/network_utilities.h"
 #include "networking/online/voice_xbox.h"
 #include "objects/damage.h"
+#include "objects/damage_effect_definitions.h" /* port: TU1.5 v1.1 MP tag balance fixups */
 #include "objects/damage_reporting.h"
 #include "objects/lights.h"
 #include "objects/object_placement.h"
@@ -3612,6 +3617,13 @@ static void game_engine_update_player(long player_index)
 		game_results_statistic_increment(DATUM_INDEX_TO_ABSOLUTE_INDEX(player_index), NONE, _game_results_statistic_seconds_alive, 1);
 	}
 
+	/* port: TU1.5 periodic 5s force-position sync for living multiplayer units */
+	if (!game_is_predicted() && player->unit_index != NONE && game_engine_in_round() &&
+		(game_time_get() % game_seconds_integer_to_ticks(5) == 0))
+	{
+		simulation_action_object_update(player->unit_index, FLAG(_simulation_object_update_position_bit));
+	}
+
 	if (player->unit_index != NONE)
 	{
 		unit_datum *unit = unit_get(player->unit_index);
@@ -5080,6 +5092,16 @@ void game_engine_multiplayer_weapon_picked_up(long weapon_index, long unit_index
 		tracker->owner_unit_index = unit_index;
 		tracker->owner_player_index = unit->unit.player_index;
 		weapon->weapon.flags.set(_weapon_multiplayer_inventory_flag, true);
+#ifdef OPENH2_NATIVE
+		if (unit->unit.player_index != NONE)
+		{
+			player_datum *pickup_player = player_get(unit->unit.player_index);
+			if (pickup_player && pickup_player->user_index != NONE)
+			{
+				oh2_achievement_event_weapon_picked_up(tag_get_name(weapon->definition_index));
+			}
+		}
+#endif
 		current_game_engine()->multiplayer_weapon_picked_up(weapon_index, unit_index);
 	}
 }
@@ -8070,4 +8092,254 @@ bool game_engine_restricts_object_creation_from_effects(void)
 	}
 
 	return result;
+}
+
+/* port: TU1.5 v1.1 retail multiplayer tag balance fixups (OpenCommunityEdition/halo2 02.09.27.09809_TU1.5).
+ * Gated by port_get_config()->tu15_mp_balance so --xbox-authentic preserves stock v1.0 values.
+ */
+static void tu15_fixup_damage_triple(long damage_index, real minimum, real lower, real upper, int *fixup_count)
+{
+	if (damage_index == NONE) return;
+	s_damage_effect_definition *dmg = damage_effect_definition_get(damage_index);
+	if (!dmg) return;
+	dmg->damage.damage_minimum = minimum;
+	dmg->damage.damage_lower_bound = lower;
+	dmg->damage.damage_upper_bound = upper;
+	(*fixup_count)++;
+}
+
+static void tu15_fixup_weapon_melee_combo(s_multiplayer_runtime_globals_definition *runtime, long weapon_slot, real minimum, real lower, real upper, int *fixup_count)
+{
+	if (weapon_slot < 0 || weapon_slot >= runtime->weapons.count) return;
+	tag_reference const *wref = TAG_BLOCK_GET_ELEMENT(&runtime->weapons, weapon_slot, tag_reference);
+	if (!wref || wref->index == NONE) return;
+	weapon_definition *wdef = weapon_definition_get(wref->index);
+	if (!wdef) return;
+	for (long i = 0; i < k_max_melee_combo_hits; i++)
+	{
+		tu15_fixup_damage_triple(wdef->weapon.melee_damage_parameters.combo_damage_effects[i].damage_effect.index, minimum, lower, upper, fixup_count);
+	}
+}
+
+void game_engine_fixup_multiplayer_tags(void)
+{
+#ifdef OPENH2_NATIVE
+	if (!port_get_config()->tu15_mp_balance)
+	{
+		port_log("game_engine_fixup_multiplayer_tags: skipped (tu15_mp_balance=false)");
+		return;
+	}
+#endif
+	scenario const *scn = global_scenario_get();
+	if (!scn || scn->type != _scenario_type_multiplayer) return;
+
+	s_game_globals *globals = scenario_get_game_globals();
+	if (!globals || globals->multiplayer_globals.index == NONE) return;
+
+	s_multiplayer_globals_definition *mp_globals = (s_multiplayer_globals_definition *)tag_get(MULTIPLAYER_GLOBALS_DEFINITION_TAG, globals->multiplayer_globals.index);
+	if (!mp_globals || mp_globals->runtime.count <= 0) return;
+
+	s_multiplayer_runtime_globals_definition *runtime = TAG_BLOCK_GET_ELEMENT(&mp_globals->runtime, 0, s_multiplayer_runtime_globals_definition);
+	if (!runtime) return;
+
+	int fixup_count = 0;
+	cache_files_enable_writes();
+
+	/* 1. Battle Rifle: barrel 0 projectile error angle (0.1 deg = 0.0017453292 rad) */
+	if (_weapon_list_battle_rifle < runtime->weapons.count)
+	{
+		tag_reference const *wref = TAG_BLOCK_GET_ELEMENT(&runtime->weapons, _weapon_list_battle_rifle, tag_reference);
+		if (wref && wref->index != NONE)
+		{
+			weapon_definition *wdef = weapon_definition_get(wref->index);
+			if (wdef && wdef->weapon.barrels.count > 0)
+			{
+				weapon_barrel_definition *barrel = TAG_BLOCK_GET_ELEMENT(&wdef->weapon.barrels, 0, weapon_barrel_definition);
+				if (barrel)
+				{
+					barrel->projectile_error_angle_lower_bound = 0.0017453292f;
+					barrel->projectile_error_angle_upper_bound = 0.0017453292f;
+					fixup_count++;
+				}
+			}
+		}
+	}
+
+	/* 2. Brute Shot: melee combo damage 90/120/120 & detonation damage 30/60/60 */
+	tu15_fixup_weapon_melee_combo(runtime, _weapon_list_brute_shot, 90.0f, 120.0f, 120.0f, &fixup_count);
+	if (_weapon_list_brute_shot < runtime->weapons.count)
+	{
+		tag_reference const *wref = TAG_BLOCK_GET_ELEMENT(&runtime->weapons, _weapon_list_brute_shot, tag_reference);
+		if (wref && wref->index != NONE)
+		{
+			weapon_definition *wdef = weapon_definition_get(wref->index);
+			if (wdef && wdef->weapon.barrels.count > 0)
+			{
+				weapon_barrel_definition *barrel = TAG_BLOCK_GET_ELEMENT(&wdef->weapon.barrels, 0, weapon_barrel_definition);
+				if (barrel && barrel->projectile.index != NONE)
+				{
+					projectile_definition *pdef = (projectile_definition *)tag_get(PROJECTILE_DEFINITION_TAG, barrel->projectile.index);
+					if (pdef)
+					{
+						tu15_fixup_damage_triple(pdef->projectile.detonation_damage.index, 30.0f, 60.0f, 60.0f, &fixup_count);
+					}
+				}
+			}
+		}
+	}
+
+	/* 3. Rocket Launcher: melee combo damage 55/90/90 */
+	tu15_fixup_weapon_melee_combo(runtime, _weapon_list_rocket_launcher, 55.0f, 90.0f, 90.0f, &fixup_count);
+
+	/* 4. SMG: melee combo damage 55/75/75 & projectile impact damage 4.625 */
+	tu15_fixup_weapon_melee_combo(runtime, _weapon_list_smg, 55.0f, 75.0f, 75.0f, &fixup_count);
+	if (_weapon_list_smg < runtime->weapons.count)
+	{
+		tag_reference const *wref = TAG_BLOCK_GET_ELEMENT(&runtime->weapons, _weapon_list_smg, tag_reference);
+		if (wref && wref->index != NONE)
+		{
+			weapon_definition *wdef = weapon_definition_get(wref->index);
+			if (wdef && wdef->weapon.barrels.count > 0)
+			{
+				weapon_barrel_definition *barrel = TAG_BLOCK_GET_ELEMENT(&wdef->weapon.barrels, 0, weapon_barrel_definition);
+				if (barrel && barrel->projectile.index != NONE)
+				{
+					projectile_definition *pdef = (projectile_definition *)tag_get(PROJECTILE_DEFINITION_TAG, barrel->projectile.index);
+					if (pdef && pdef->projectile.impact_damage.index != NONE)
+					{
+						s_damage_effect_definition *dmg = damage_effect_definition_get(pdef->projectile.impact_damage.index);
+						if (dmg)
+						{
+							dmg->damage.damage_lower_bound = 4.625f;
+							dmg->damage.damage_upper_bound = 4.625f;
+							fixup_count++;
+						}
+					}
+				}
+			}
+		}
+	}
+
+	/* 5. Frag Grenade: detonation radius/damage/rider scales + arming time 1.3s */
+	if (_unit_grenade_human_fragmentation < globals->grenades.count)
+	{
+		s_game_globals_grenade *grenade = TAG_BLOCK_GET_ELEMENT(&globals->grenades, _unit_grenade_human_fragmentation, s_game_globals_grenade);
+		if (grenade != NULL && grenade->projectile.index != NONE)
+		{
+			projectile_definition *pdef = (projectile_definition *)tag_get(PROJECTILE_DEFINITION_TAG, grenade->projectile.index);
+			if (pdef)
+			{
+				pdef->projectile.arming_time = 1.3f;
+				if (pdef->projectile.detonation_damage.index != NONE)
+				{
+					s_damage_effect_definition *dmg = damage_effect_definition_get(pdef->projectile.detonation_damage.index);
+					if (dmg)
+					{
+						dmg->falloff_radius = 0.5f;
+						dmg->cutoff_radius = 1.75f;
+						dmg->damage.damage_minimum = 50.0f;
+						dmg->damage.damage_lower_bound = 160.0f;
+						dmg->damage.damage_upper_bound = 160.0f;
+						dmg->damage.rider_direct_damage_scale = 1.5f;
+						dmg->damage.rider_maximum_transfer_damage_scale = 0.75f;
+						dmg->damage.rider_minimum_transfer_damage_scale = 0.75f;
+						fixup_count++;
+					}
+				}
+			}
+		}
+	}
+
+	/* 6. Plasma Grenade: detonation radius/damage/rider scales + arming 1.3s / detonation min+max 0.9s */
+	if (_unit_grenade_covenant_plasma < globals->grenades.count)
+	{
+		s_game_globals_grenade *grenade = TAG_BLOCK_GET_ELEMENT(&globals->grenades, _unit_grenade_covenant_plasma, s_game_globals_grenade);
+		if (grenade != NULL && grenade->projectile.index != NONE)
+		{
+			projectile_definition *pdef = (projectile_definition *)tag_get(PROJECTILE_DEFINITION_TAG, grenade->projectile.index);
+			if (pdef)
+			{
+				pdef->projectile.arming_time = 1.3f;
+				pdef->projectile.detonation_minimum_time = 0.9f;
+				pdef->projectile.detonation_maximum_time = 0.9f;
+				if (pdef->projectile.detonation_damage.index != NONE)
+				{
+					s_damage_effect_definition *dmg = damage_effect_definition_get(pdef->projectile.detonation_damage.index);
+					if (dmg)
+					{
+						dmg->falloff_radius = 0.5f;
+						dmg->cutoff_radius = 1.75f;
+						dmg->damage.damage_minimum = 50.0f;
+						dmg->damage.damage_lower_bound = 200.0f;
+						dmg->damage.damage_upper_bound = 200.0f;
+						dmg->damage.rider_direct_damage_scale = 1.5f;
+						dmg->damage.rider_maximum_transfer_damage_scale = 0.75f;
+						dmg->damage.rider_minimum_transfer_damage_scale = 0.75f;
+						fixup_count++;
+					}
+				}
+			}
+		}
+	}
+
+	/* 7. Magnum: projectile impact damage 5.5/5.5/5.5 */
+	if (_weapon_list_magnum < runtime->weapons.count)
+	{
+		tag_reference const *wref = TAG_BLOCK_GET_ELEMENT(&runtime->weapons, _weapon_list_magnum, tag_reference);
+		if (wref && wref->index != NONE)
+		{
+			weapon_definition *wdef = weapon_definition_get(wref->index);
+			if (wdef && wdef->weapon.barrels.count > 0)
+			{
+				weapon_barrel_definition *barrel = TAG_BLOCK_GET_ELEMENT(&wdef->weapon.barrels, 0, weapon_barrel_definition);
+				if (barrel && barrel->projectile.index != NONE)
+				{
+					projectile_definition *pdef = (projectile_definition *)tag_get(PROJECTILE_DEFINITION_TAG, barrel->projectile.index);
+					if (pdef)
+					{
+						tu15_fixup_damage_triple(pdef->projectile.impact_damage.index, 5.5f, 5.5f, 5.5f, &fixup_count);
+					}
+				}
+			}
+		}
+	}
+
+	/* 8. Plasma Rifle: dual-wield damage scale 0.7 */
+	if (_weapon_list_plasma_rifle < runtime->weapons.count)
+	{
+		tag_reference const *wref = TAG_BLOCK_GET_ELEMENT(&runtime->weapons, _weapon_list_plasma_rifle, tag_reference);
+		if (wref && wref->index != NONE)
+		{
+			weapon_definition *wdef = weapon_definition_get(wref->index);
+			if (wdef && wdef->weapon.barrels.count > 0)
+			{
+				weapon_barrel_definition *barrel = TAG_BLOCK_GET_ELEMENT(&wdef->weapon.barrels, 0, weapon_barrel_definition);
+				if (barrel)
+				{
+					barrel->dual_weapon_damage_scale = 0.7f;
+					fixup_count++;
+				}
+			}
+		}
+	}
+
+	/* 9. Machine Gun Turret: bounding radius 0.5 */
+	if (_vehicle_list_machine_gun_turret < runtime->vehicles.count)
+	{
+		tag_reference const *vref = TAG_BLOCK_GET_ELEMENT(&runtime->vehicles, _vehicle_list_machine_gun_turret, tag_reference);
+		if (vref && vref->index != NONE)
+		{
+			vehicle_definition *vdef = vehicle_definition_get(vref->index);
+			if (vdef)
+			{
+				vdef->object.bounding_radius = 0.5f;
+				fixup_count++;
+			}
+		}
+	}
+
+	cache_files_disable_writes();
+#ifdef OPENH2_NATIVE
+	port_log("game_engine_fixup_multiplayer_tags: applied %d TU1.5 v1.1 MP tag fixups", fixup_count);
+#endif
 }

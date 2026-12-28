@@ -116,11 +116,12 @@ bool oh2_bink1_decoder::copy_bgra_frame(
 	uint32_t dst_y,
 	bool dst_is_bgra)
 {
-	if (!src_bgra || !dst || src_w == 0 || src_h == 0 || dst_pitch == 0) return false;
+	if (!src_bgra || !dst || src_w == 0 || src_h == 0 || dst_pitch == 0 || dst_pitch == INT32_MIN) return false;
 	if (dst_y >= dst_height) return false;
 	uint32_t copy_h = std::min<uint32_t>(src_h, dst_height - dst_y);
-	uint32_t row_bytes = (dst_pitch > 0) ? (uint32_t)dst_pitch : (uint32_t)(-dst_pitch);
-	uint32_t dst_max_w = (row_bytes > dst_x * 4u) ? ((row_bytes - dst_x * 4u) / 4u) : 0u;
+	uint64_t row_bytes = (dst_pitch > 0) ? (uint64_t)(uint32_t)dst_pitch : (uint64_t)(-(int64_t)dst_pitch);
+	uint64_t x_off = (uint64_t)dst_x * 4ULL;
+	uint32_t dst_max_w = (x_off < row_bytes) ? (uint32_t)((row_bytes - x_off) / 4ULL) : 0u;
 	uint32_t copy_w = std::min<uint32_t>(src_w, dst_max_w);
 	if (copy_w == 0 || copy_h == 0) return false;
 

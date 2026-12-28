@@ -67,24 +67,33 @@ static bool find_ffmpeg_exe(char *out_path, size_t out_size)
 	if (!out_path || out_size == 0) return false;
 	out_path[0] = '\0';
 
-	/* 1. Explicit config.toml ffmpeg_path (accept direct .exe or directory containing ffmpeg.exe) */
+	/* 1. Explicit config.toml ffmpeg_path (must be local non-UNC ffmpeg.exe or dir containing it) */
 	port_config const *cfg = port_get_config();
 	if (cfg && cfg->ffmpeg_path[0])
 	{
-		if (file_exists_regular(cfg->ffmpeg_path))
+		char const *cp = cfg->ffmpeg_path;
+		bool is_unc = (cp[0] == '\\' && cp[1] == '\\') || (cp[0] == '/' && cp[1] == '/');
+		if (!is_unc && file_exists_regular(cp))
 		{
-			_snprintf_s(out_path, out_size, _TRUNCATE, "%s", cfg->ffmpeg_path);
-			return true;
+			char const *base = strrchr(cp, '\\');
+			char const *base2 = strrchr(cp, '/');
+			if (base2 > base) base = base2;
+			base = base ? (base + 1) : cp;
+			if (_stricmp(base, "ffmpeg.exe") == 0)
+			{
+				_snprintf_s(out_path, out_size, _TRUNCATE, "%s", cp);
+				return true;
+			}
 		}
-		if (dir_exists(cfg->ffmpeg_path))
+		if (!is_unc && dir_exists(cp))
 		{
-			_snprintf_s(out_path, out_size, _TRUNCATE, "%s\\ffmpeg.exe", cfg->ffmpeg_path);
+			_snprintf_s(out_path, out_size, _TRUNCATE, "%s\\ffmpeg.exe", cp);
 			if (file_exists_regular(out_path)) return true;
 			out_path[0] = '\0';
 		}
 	}
 
-	/* 2-4. <exe_dir>\ffmpeg.exe, <exe_dir>\tools\ffmpeg.exe, <exe_dir>\game_data\ffmpeg.exe */
+	/* 2-3. <exe_dir>\ffmpeg.exe, <exe_dir>\tools\ffmpeg.exe (NEVER search game_data\) */
 	char exe_path[MAX_PATH] = "";
 	DWORD n = GetModuleFileNameA(NULL, exe_path, MAX_PATH);
 	if (n > 0 && n < MAX_PATH)
@@ -96,8 +105,7 @@ static bool find_ffmpeg_exe(char *out_path, size_t out_size)
 			slash[1] = '\0';
 			static char const *const k_rel_candidates[] = {
 				"ffmpeg.exe",
-				"tools\\ffmpeg.exe",
-				"game_data\\ffmpeg.exe"
+				"tools\\ffmpeg.exe"
 			};
 			for (size_t i = 0; i < sizeof(k_rel_candidates) / sizeof(k_rel_candidates[0]); i++)
 			{
@@ -107,10 +115,15 @@ static bool find_ffmpeg_exe(char *out_path, size_t out_size)
 		}
 	}
 
-	/* 5. System PATH */
+	/* 4. System PATH only (never CWD) */
 	out_path[0] = '\0';
-	DWORD found = SearchPathA(NULL, "ffmpeg.exe", NULL, (DWORD)out_size, out_path, NULL);
-	if (found > 0 && found < out_size) return true;
+	char sys_path[8192] = "";
+	DWORD plen = GetEnvironmentVariableA("PATH", sys_path, (DWORD)sizeof(sys_path));
+	if (plen > 0 && plen < sizeof(sys_path))
+	{
+		DWORD found = SearchPathA(sys_path, "ffmpeg.exe", NULL, (DWORD)out_size, out_path, NULL);
+		if (found > 0 && found < out_size) return true;
+	}
 
 	/* 6. Common Windows install locations */
 	char env_buf[MAX_PATH] = "";
@@ -160,7 +173,23 @@ static void close_pipe_proc(oh2_pipe_proc &pp)
 	}
 }
 
-static bool spawn_pipe_proc(char const *cmd_line, oh2_pipe_proc &out_pp)
+static void append_win32_quoted(std::string &out, char const *s)
+{
+	out.push_back('"');
+	size_t bs = 0;
+	for (size_t i = 0; s && s[i]; i++)
+	{
+		char c = s[i];
+		if (c == '\r' || c == '\n') continue;
+		if (c == '\\') bs++;
+		else if (c == '"') { out.append(bs * 2 + 1, '\\'); out.push_back('"'); bs = 0; }
+		else { if (bs > 0) out.append(bs, '\\'); out.push_back(c); bs = 0; }
+	}
+	if (bs > 0) out.append(bs * 2, '\\');
+	out.push_back('"');
+}
+
+static bool spawn_pipe_proc(char const *app_path, char const *cmd_line, oh2_pipe_proc &out_pp)
 {
 	memset(&out_pp, 0, sizeof(out_pp));
 	SECURITY_ATTRIBUTES sa = {};
@@ -184,9 +213,16 @@ static bool spawn_pipe_proc(char const *cmd_line, oh2_pipe_proc &out_pp)
 
 	PROCESS_INFORMATION pi = {};
 	char mutable_cmd[2048];
-	_snprintf_s(mutable_cmd, sizeof(mutable_cmd), _TRUNCATE, "%s", cmd_line);
+	if (_snprintf_s(mutable_cmd, sizeof(mutable_cmd), _TRUNCATE, "%s", cmd_line) < 0)
+	{
+		CloseHandle(rd);
+		CloseHandle(wr);
+		if (nul_in != INVALID_HANDLE_VALUE) CloseHandle(nul_in);
+		if (nul_err != INVALID_HANDLE_VALUE) CloseHandle(nul_err);
+		return false;
+	}
 
-	BOOL ok = CreateProcessA(NULL, mutable_cmd, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi);
+	BOOL ok = CreateProcessA(app_path, mutable_cmd, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi);
 	CloseHandle(wr);
 	if (nul_in != INVALID_HANDLE_VALUE) CloseHandle(nul_in);
 	if (nul_err != INVALID_HANDLE_VALUE) CloseHandle(nul_err);
@@ -257,11 +293,13 @@ RADEXPFUNC HBINK RADEXPLINK BinkOpen(char const *name, U32)
 	inst->video_eof = false;
 	inst->frame_bgra.assign((size_t)hdr.width * (size_t)hdr.height * 4u, 0);
 
-	char vcmd[2048];
-	_snprintf_s(vcmd, sizeof(vcmd), _TRUNCATE,
-		"\"%s\" -v error -nostdin -i \"%s\" -f rawvideo -pix_fmt bgra -",
-		ffmpeg_path, host_path);
-	if (!spawn_pipe_proc(vcmd, inst->video_pipe))
+	std::string file_uri = std::string("file:") + host_path;
+	std::string vcmd;
+	append_win32_quoted(vcmd, ffmpeg_path);
+	vcmd += " -v error -nostdin -protocol_whitelist file -i ";
+	append_win32_quoted(vcmd, file_uri.c_str());
+	vcmd += " -f rawvideo -pix_fmt bgra -";
+	if (!spawn_pipe_proc(ffmpeg_path, vcmd.c_str(), inst->video_pipe))
 	{
 		port_log("bink: failed to launch ffmpeg video pipe for '%s'", host_path);
 		delete inst;
@@ -270,19 +308,23 @@ RADEXPFUNC HBINK RADEXPLINK BinkOpen(char const *name, U32)
 
 	if (inst->has_audio)
 	{
-		char acmd[2048];
-		_snprintf_s(acmd, sizeof(acmd), _TRUNCATE,
-			"\"%s\" -v error -nostdin -i \"%s\" -vn -f s16le -ac 2 -ar 44100 -",
-			ffmpeg_path, host_path);
-		if (!spawn_pipe_proc(acmd, inst->audio_pipe))
+		std::string acmd;
+		append_win32_quoted(acmd, ffmpeg_path);
+		acmd += " -v error -nostdin -protocol_whitelist file -i ";
+		append_win32_quoted(acmd, file_uri.c_str());
+		acmd += " -vn -f s16le -ac 2 -ar 44100 -";
+		if (!spawn_pipe_proc(ffmpeg_path, acmd.c_str(), inst->audio_pipe))
 		{
 			inst->has_audio = false;
 		}
 	}
 
 	inst->frame_period_sec = (hdr.fps_num > 0) ? ((double)hdr.fps_den / (double)hdr.fps_num) : (1.0 / 29.97);
+	if (!(inst->frame_period_sec >= (1.0 / 240.0) && inst->frame_period_sec <= 1.0))
+		inst->frame_period_sec = (1.0 / 29.97);
 	inst->audio_frames_per_video = (uint32_t)(44100.0 * inst->frame_period_sec + 0.5);
 	if (inst->audio_frames_per_video == 0) inst->audio_frames_per_video = 1471u;
+	if (inst->audio_frames_per_video > 44100u) inst->audio_frames_per_video = 44100u;
 	inst->audio_chunk.resize((size_t)inst->audio_frames_per_video * 2u);
 
 	inst->pub.Width = hdr.width;

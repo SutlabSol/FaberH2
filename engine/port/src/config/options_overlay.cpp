@@ -21,7 +21,8 @@ namespace {
 
 enum
 {
-	k_row_fov = 0,
+	k_row_display_mode = 0,
+	k_row_fov,
 	k_row_fps_cap,
 	k_row_interp,
 	k_row_sens,
@@ -138,6 +139,7 @@ bool oh2_options_on_key(int vk_code)
 	{
 		switch (g_opt.selected)
 		{
+		case k_row_display_mode: cfg->fullscreen = !cfg->fullscreen; vk_renderer_set_fullscreen(cfg->fullscreen); break;
 		case k_row_fov:       step_fov(cfg, dir); break;
 		case k_row_fps_cap:   step_fps_cap(cfg, dir); break;
 		case k_row_interp:    cfg->frame_interpolation = !cfg->frame_interpolation; cfg->fps_mode = (cfg->fps_cap == 60 || (cfg->fps_cap != 30 && cfg->frame_interpolation)) ? 60 : 30; break;
@@ -156,6 +158,7 @@ bool oh2_options_on_key(int vk_code)
 	{
 		switch (g_opt.selected)
 		{
+		case k_row_display_mode: cfg->fullscreen = !cfg->fullscreen; vk_renderer_set_fullscreen(cfg->fullscreen); break;
 		case k_row_fps_cap:   step_fps_cap(cfg, 1); break;
 		case k_row_interp:    cfg->frame_interpolation = !cfg->frame_interpolation; cfg->fps_mode = (cfg->fps_cap == 60 || (cfg->fps_cap != 30 && cfg->frame_interpolation)) ? 60 : 30; break;
 		case k_row_raw_mouse: cfg->raw_mouse_aim = !cfg->raw_mouse_aim; break;
@@ -177,7 +180,7 @@ void oh2_options_render_overlay(float viewport_w, float viewport_h)
 	if (!cfg) return;
 
 	float pw = std::min(560.0f, viewport_w - 80.0f);
-	float ph = 414.0f;
+	float ph = 446.0f;
 	float px = (viewport_w - pw) * 0.5f;
 	float py = (viewport_h - ph) * 0.5f;
 
@@ -206,6 +209,7 @@ void oh2_options_render_overlay(float viewport_w, float viewport_h)
 	else _snprintf_s(fps_buf, sizeof(fps_buf), _TRUNCATE, "%d FPS", cfg->fps_cap);
 
 	char const *labels[k_row_count] = {
+		"DISPLAY MODE",
 		"FOV OVERRIDE",
 		"FPS CAP",
 		"FRAME INTERPOLATION",
@@ -218,6 +222,7 @@ void oh2_options_render_overlay(float viewport_w, float viewport_h)
 		"SAVE TO config.toml"
 	};
 	char const *values[k_row_count] = {
+		cfg->fullscreen ? "BORDERLESS" : "WINDOWED",
 		fov_buf,
 		fps_buf,
 		cfg->frame_interpolation ? "ON" : "OFF",

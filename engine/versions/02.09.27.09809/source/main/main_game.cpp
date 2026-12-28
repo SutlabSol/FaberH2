@@ -2,7 +2,11 @@
 
 #include "cseries/cseries.h"
 #include "game/game_options.h"
+#include "game/game_time.h" /* port: halo07 achievement telemetry */
 #include "main/main_game.h"
+#ifdef OPENH2_NATIVE
+#include "port/port_runtime.h" /* port: halo07 achievement telemetry */
+#endif
 #include "bink/bink_playback.h"
 #include "cache/animation_cache.h"
 #include "cache/cache_file_dynamic.h"
@@ -468,6 +472,14 @@ void main_game_goto_next_level(void)
 	csmemcpy(&options, game_options_get(), sizeof(options));
 
 	match_assert(THIS_FILE, 607, options.game_mode==_game_mode_campaign);
+
+#ifdef OPENH2_NATIVE
+	{
+		long tick_rate = game_tick_rate();
+		uint32_t duration_sec = (tick_rate > 0 && game_time_get() > 0) ? (uint32_t)(game_time_get() / tick_rate) : 0u;
+		oh2_achievement_event_campaign_level_complete(options.scenario_path, (int)options.campaign_difficulty, duration_sec, false);
+	}
+#endif
 
 	if (online_connection_established())
 	{

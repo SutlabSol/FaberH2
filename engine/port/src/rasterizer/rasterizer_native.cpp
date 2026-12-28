@@ -6,6 +6,7 @@
 #include "cache/cache_files_windows.h"
 #include "cache/geometry_cache.h"
 #include "cache/texture_cache.h"
+#include "camera/director.h"
 #include "effects/contrail_definitions.h"
 #include "effects/decal_definitions.h"
 #include "effects/decals.h"
@@ -19,6 +20,7 @@
 #include "game/game_engine.h"
 #include "game/game_globals.h"
 #include "game/game_time.h"
+#include "game/player_control.h"
 #include "game/players.h"
 #include "interface/interface.h"
 #include "interface/new_hud.h"
@@ -34,6 +36,7 @@
 #include "objects/objects.h"
 #include "objects/widgets/liquid.h"
 #include "objects/widgets/widgets.h"
+#include "physics/breakable_surfaces.h"
 #include "physics/collisions.h"
 #include "port/mcc_content.h"
 #include "port/port_runtime.h"
@@ -84,6 +87,7 @@
 #include "render/render_submit.h"
 #include "render/render_visibility.h"
 #include "render/render_visible_geometry.h"
+#include "render/render_water.h"
 #include "render/render_weather.h"
 #include "render/weather_system_definitions.h"
 #include "render/shader_extern_info.h"
@@ -99,6 +103,7 @@
 #include "tag_files/string_ids.h"
 #include "tag_files/tag_group_tags.h"
 #include "tag_files/tag_groups.h"
+#include "units/units.h"
 #include "visibility/visibility_collection.h"
 #include "frame_interp.h"
 
@@ -109,6 +114,7 @@
 #include <string.h>
 #include <algorithm>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 enum
@@ -253,6 +259,12 @@ struct s_cam_interp_state
 	real_vector3d curr_fwd;
 	real_matrix4x3 prev_w2v;
 	real_matrix4x3 curr_w2v;
+	bool prev_has_pivot;
+	bool curr_has_pivot;
+	long prev_unit_index;
+	long curr_unit_index;
+	real_point3d prev_pivot;
+	real_point3d curr_pivot;
 };
 static s_cam_interp_state g_cam_interp[4] = {};
 static bool g_active_cam_interp_valid = false;
@@ -260,7 +272,12 @@ static real_point3d g_active_cam_interp_pos = {};
 
 static void reset_all_cam_interp(void)
 {
-	for (int i = 0; i < 4; i++) g_cam_interp[i].valid = false;
+	for (int i = 0; i < 4; i++)
+	{
+		memset(&g_cam_interp[i], 0, sizeof(g_cam_interp[i]));
+		g_cam_interp[i].prev_unit_index = NONE;
+		g_cam_interp[i].curr_unit_index = NONE;
+	}
 	g_active_cam_interp_valid = false;
 }
 
@@ -648,8 +665,27 @@ struct s_cached_shader_mat
 	bool has_detail_blend;
 	bool has_spec_mask_in_alpha;
 	bool is_water;
+	int water_fresnel_vk;
+	int water_2d_refl_vk;
+	int water_2d_plane_vk;
+	float water_vc0[4];
+	bool is_sun_volume;
+	float sun_vol_tint[4];
+	bool skip_render;
+	bool illum_green_mask;
+	bool is_illum_3_channel;
+	float illum_ch1_rgb[3];
+	float illum_ch2_rgb[3];
+	bool is_plasma_mask_offset;
+	int pmo_t0_vk, pmo_t1_vk, pmo_t2_vk, pmo_t3_vk;
+	float pmo_t0_uv[4], pmo_t1_uv[4];
+	float pmo_arc_rgb[3], pmo_base_rgb[3];
+	float pmo_noise1_scale, pmo_noise0_mix, pmo_power;
+	bool det0_is_mask;
 	bool is_plasma_shield;
 	bool is_overshield;
+	bool has_shield_pc;
+	float shield_pc_rgb[3][3];
 	int shield_atlas_slice_w;
 	int shield_atlas_depth;
 	int shield_atlas_cols;
@@ -788,7 +824,7 @@ static int resolve_bitmap_vk_texture_ex(bitmap_data const *bitmap, bool linear_f
 		if (entry->uploaded_mip_shift > 0 && g_mip0_upgrades_this_frame < 4 && TEST_BIT(bitmap->flags, _bitmap_cached_bit))
 		{
 			bool mip0_in_mem = (bitmap->cache_base_address[0] != NULL && bitmap->pixels_size[0] > 0);
-			bool mip0_on_disk = (!entry->mip0_upgrade_attempted && bitmap->cache_pixels_offset[0] != NONE && bitmap->pixels_size[0] > 0);
+			bool mip0_on_disk = (!entry->mip0_upgrade_attempted && bitmap->pixels_offset[0] != NONE && bitmap->pixels_size[0] > 0);
 			if (mip0_in_mem || mip0_on_disk)
 			{
 				entry->mip0_upgrade_attempted = true;
@@ -816,6 +852,10 @@ static int resolve_bitmap_vk_texture_ex(bitmap_data const *bitmap, bool linear_f
 	{
 		src_pixels = (uint8_t const *)bitmap->base_address;
 		src_size = estimate_bitmap_size(bitmap);
+		if (TEST_BIT(bitmap->flags, _bitmap_cached_bit) && bitmap->pixels_size[0] > 0 && (size_t)bitmap->pixels_size[0] > src_size)
+		{
+			src_size = (size_t)bitmap->pixels_size[0];
+		}
 	}
 	else if (mcc_content_is_active() && mcc_content_has_bitmap_resource(bitmap))
 	{
@@ -838,13 +878,13 @@ static int resolve_bitmap_vk_texture_ex(bitmap_data const *bitmap, bool linear_f
 			src_pixels = (uint8_t const *)bitmap->cache_base_address[0];
 			src_size = (size_t)bitmap->pixels_size[0];
 		}
-		else if (bitmap->pixels_size[0] > 0 && bitmap->cache_pixels_offset[0] != NONE)
+		else if (bitmap->pixels_size[0] > 0 && bitmap->pixels_offset[0] != NONE)
 		{
 			long rsz = cache_file_round_up_read_size(bitmap->pixels_size[0]);
 			entry->cached_src_copy.resize((size_t)rsz);
 			long volatile bytes_read = 0;
 			bool volatile done = false;
-			cache_file_read_ex(0, bitmap->cache_pixels_offset[0], rsz, entry->cached_src_copy.data(), &bytes_read, &done,
+			cache_file_read_ex(0, bitmap->pixels_offset[0], rsz, entry->cached_src_copy.data(), &bytes_read, &done,
 				_async_category_cache_file_texture, _async_priority_blocking_generic);
 			if (bytes_read >= bitmap->pixels_size[0])
 			{
@@ -865,13 +905,13 @@ static int resolve_bitmap_vk_texture_ex(bitmap_data const *bitmap, bool linear_f
 					mip_shift = ts;
 					break;
 				}
-				if (bitmap->pixels_size[ts] > 0 && bitmap->cache_pixels_offset[ts] != NONE)
+				if (bitmap->pixels_size[ts] > 0 && bitmap->pixels_offset[ts] != NONE)
 				{
 					long rsz = cache_file_round_up_read_size(bitmap->pixels_size[ts]);
 					entry->cached_src_copy.resize((size_t)rsz);
 					long volatile bytes_read = 0;
 					bool volatile done = false;
-					cache_file_read_ex(0, bitmap->cache_pixels_offset[ts], rsz, entry->cached_src_copy.data(), &bytes_read, &done,
+					cache_file_read_ex(0, bitmap->pixels_offset[ts], rsz, entry->cached_src_copy.data(), &bytes_read, &done,
 						_async_category_cache_file_texture, _async_priority_blocking_generic);
 					if (bytes_read >= bitmap->pixels_size[ts])
 					{
@@ -979,9 +1019,10 @@ static int resolve_bitmap_vk_texture_ex(bitmap_data const *bitmap, bool linear_f
 			size_t raw_row = (size_t)w * bpp;
 			size_t aligned_row = (raw_row + 63u) & ~63u;
 			size_t avail_sz = src_size;
-			if (bitmap->pixels_size[0] > 0 && (size_t)bitmap->pixels_size[0] > avail_sz)
+			if (TEST_BIT(bitmap->flags, _bitmap_cached_bit) && mip_shift >= 0 && mip_shift < k_texture_size_count &&
+				bitmap->pixels_size[mip_shift] > 0 && (size_t)bitmap->pixels_size[mip_shift] > avail_sz)
 			{
-				avail_sz = (size_t)bitmap->pixels_size[0];
+				avail_sz = (size_t)bitmap->pixels_size[mip_shift];
 			}
 			if (aligned_row > raw_row && avail_sz >= aligned_row * (size_t)h)
 			{
@@ -1015,7 +1056,10 @@ static int resolve_bitmap_vk_texture_ex(bitmap_data const *bitmap, bool linear_f
 		return handle;
 	}
 
-	entry->vk_handle = vk_texture_create_or_update(entry->vk_handle, w, h, g_rgba_scratch.data(), linear_filter, wrap);
+	bool is_text_atlas = (bitmap == rasterizer_text_cache_get_bitmap());
+	bool allow_mips = !is_text_atlas && !TEST_BIT(bitmap->flags, _bitmap_linear_bit);
+	int addr_mode = (!is_text_atlas && wrap) ? VK_TEX_ADDR_WRAP : VK_TEX_ADDR_CLAMP;
+	entry->vk_handle = vk_texture_create_or_update_ex(entry->vk_handle, w, h, g_rgba_scratch.data(), linear_filter, addr_mode, addr_mode, allow_mips);
 	entry->dirty = false;
 	entry->uploaded_mip_shift = mip_shift;
 	if (mip_shift == 0) entry->mip0_upgrade_attempted = true;
@@ -1063,6 +1107,10 @@ static int upload_persistent_loading_bitmap(long bitmap_group_index, long sub_in
 	{
 		src_pixels = (uint8_t const *)bm->base_address;
 		src_size = estimate_bitmap_size(bm);
+		if (TEST_BIT(bm->flags, _bitmap_cached_bit) && bm->pixels_size[0] > 0 && (size_t)bm->pixels_size[0] > src_size)
+		{
+			src_size = (size_t)bm->pixels_size[0];
+		}
 	}
 	else if (mcc_content_is_active() && mcc_content_has_bitmap_resource(bm))
 	{
@@ -1087,13 +1135,13 @@ static int upload_persistent_loading_bitmap(long bitmap_group_index, long sub_in
 				mip_shift = ts;
 				break;
 			}
-			if (bm->pixels_size[ts] > 0 && bm->cache_pixels_offset[ts] != NONE)
+			if (bm->pixels_size[ts] > 0 && bm->pixels_offset[ts] != NONE)
 			{
 				long rsz = cache_file_round_up_read_size(bm->pixels_size[ts]);
 				tmp_src.resize((size_t)rsz);
 				long volatile bytes_read = 0;
 				bool volatile done = false;
-				cache_file_read_ex(0, bm->cache_pixels_offset[ts], rsz, tmp_src.data(), &bytes_read, &done,
+				cache_file_read_ex(0, bm->pixels_offset[ts], rsz, tmp_src.data(), &bytes_read, &done,
 					_async_category_cache_file_texture, _async_priority_blocking_generic);
 				if (bytes_read >= bm->pixels_size[ts])
 				{
@@ -1142,7 +1190,13 @@ static int upload_persistent_loading_bitmap(long bitmap_group_index, long sub_in
 			size_t bpp = (size_t)(bpp_bits / 8);
 			size_t raw_row = (size_t)w * bpp;
 			size_t aligned_row = (raw_row + 63u) & ~63u;
-			if (aligned_row > raw_row && src_size >= aligned_row * (size_t)h)
+			size_t avail_sz = src_size;
+			if (TEST_BIT(bm->flags, _bitmap_cached_bit) && mip_shift >= 0 && mip_shift < k_texture_size_count &&
+				bm->pixels_size[mip_shift] > 0 && (size_t)bm->pixels_size[mip_shift] > avail_sz)
+			{
+				avail_sz = (size_t)bm->pixels_size[mip_shift];
+			}
+			if (aligned_row > raw_row && avail_sz >= aligned_row * (size_t)h)
 			{
 				depitched.resize(raw_row * (size_t)h);
 				for (int ry = 0; ry < h; ry++)
@@ -1207,6 +1261,10 @@ static int resolve_bitmap_vk_cubemap(bitmap_data const *bitmap)
 	{
 		src_pixels = (uint8_t const *)bitmap->base_address;
 		src_size = estimate_bitmap_size(bitmap);
+		if (TEST_BIT(bitmap->flags, _bitmap_cached_bit) && bitmap->pixels_size[0] > 0 && (size_t)bitmap->pixels_size[0] > src_size)
+		{
+			src_size = (size_t)bitmap->pixels_size[0];
+		}
 	}
 	else if (mcc_content_is_active() && mcc_content_has_bitmap_resource(bitmap))
 	{
@@ -1228,13 +1286,13 @@ static int resolve_bitmap_vk_cubemap(bitmap_data const *bitmap)
 			src_pixels = (uint8_t const *)bitmap->cache_base_address[0];
 			src_size = (size_t)bitmap->pixels_size[0];
 		}
-		else if (bitmap->pixels_size[0] > 0 && bitmap->cache_pixels_offset[0] != NONE)
+		else if (bitmap->pixels_size[0] > 0 && bitmap->pixels_offset[0] != NONE)
 		{
 			long rsz = cache_file_round_up_read_size(bitmap->pixels_size[0]);
 			entry->cached_src_copy.resize((size_t)rsz);
 			long volatile bytes_read = 0;
 			bool volatile done = false;
-			cache_file_read_ex(0, bitmap->cache_pixels_offset[0], rsz, entry->cached_src_copy.data(), &bytes_read, &done,
+			cache_file_read_ex(0, bitmap->pixels_offset[0], rsz, entry->cached_src_copy.data(), &bytes_read, &done,
 				_async_category_cache_file_texture, _async_priority_blocking_generic);
 			if (bytes_read >= bitmap->pixels_size[0])
 			{
@@ -1253,13 +1311,13 @@ static int resolve_bitmap_vk_cubemap(bitmap_data const *bitmap)
 					mip_shift = ts;
 					break;
 				}
-				if (bitmap->pixels_size[ts] > 0 && bitmap->cache_pixels_offset[ts] != NONE)
+				if (bitmap->pixels_size[ts] > 0 && bitmap->pixels_offset[ts] != NONE)
 				{
 					long rsz = cache_file_round_up_read_size(bitmap->pixels_size[ts]);
 					entry->cached_src_copy.resize((size_t)rsz);
 					long volatile bytes_read = 0;
 					bool volatile done = false;
-					cache_file_read_ex(0, bitmap->cache_pixels_offset[ts], rsz, entry->cached_src_copy.data(), &bytes_read, &done,
+					cache_file_read_ex(0, bitmap->pixels_offset[ts], rsz, entry->cached_src_copy.data(), &bytes_read, &done,
 						_async_category_cache_file_texture, _async_priority_blocking_generic);
 					if (bytes_read >= bitmap->pixels_size[ts])
 					{
@@ -1527,6 +1585,61 @@ static bool is_finite_float(float v)
 	return _finite(v) != 0;
 }
 
+static bool resolve_gameplay_camera_pivot(int vp_slot, real_point3d *out_pivot, long *out_unit_index)
+{
+	if (out_unit_index) *out_unit_index = NONE;
+	if (!out_pivot) return false;
+	long user_index = NONE;
+	int seen = 0;
+	for (long u = 0; u < k_number_of_users; u++)
+	{
+		if (players_user_is_active(u))
+		{
+			if (seen == vp_slot)
+			{
+				user_index = u;
+				break;
+			}
+			seen++;
+		}
+	}
+	if (user_index == NONE) user_index = players_first_active_user();
+	if (user_index == NONE) return false;
+
+	e_director_perspective persp = director_get_perspective(user_index);
+	if (persp == _director_perspective_third_person)
+	{
+		s_unit_camera_info cinfo = {};
+		player_control_get_unit_camera_info(user_index, &cinfo);
+		if (cinfo.unit_index != NONE &&
+			is_finite_float(cinfo.unit_origin.x) &&
+			is_finite_float(cinfo.unit_origin.y) &&
+			is_finite_float(cinfo.unit_origin.z))
+		{
+			*out_pivot = cinfo.unit_origin;
+			if (out_unit_index) *out_unit_index = cinfo.unit_index;
+			return true;
+		}
+	}
+	else if (persp == _director_perspective_first_person)
+	{
+		long pi = player_index_from_user_index(user_index);
+		long unit_idx = (pi != NONE) ? player_get(pi)->unit_index : NONE;
+		if (unit_idx != NONE && object_try_and_get(unit_idx) != NULL)
+		{
+			real_point3d pos = {};
+			unit_get_camera_position(unit_idx, &pos);
+			if (is_finite_float(pos.x) && is_finite_float(pos.y) && is_finite_float(pos.z))
+			{
+				*out_pivot = pos;
+				if (out_unit_index) *out_unit_index = unit_idx;
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
 static bool build_view_proj_matrix(float out_vp[16], float out_cam_origin[3])
 {
 	real_matrix4x3 w2v = render.projection.world_to_view;
@@ -1535,6 +1648,7 @@ static bool build_view_proj_matrix(float out_vp[16], float out_cam_origin[3])
 	g_active_cam_interp_valid = false;
 	if (!render.is_ui_view && cfg_fps && cfg_fps->frame_interpolation && cfg_fps->fps_cap != 30 && game_in_progress())
 	{
+		bool const is_cin = cinematic_in_progress();
 		int vp_slot = oh2_frame_interp_viewport_slot(
 			(float)render.camera.viewport_bounds.x0,
 			(float)render.camera.viewport_bounds.y0,
@@ -1551,11 +1665,17 @@ static bool build_view_proj_matrix(float out_vp[16], float out_cam_origin[3])
 		}
 		if (!ci.valid)
 		{
+			real_point3d piv = {};
+			long punit = NONE;
+			bool hpiv = (!is_cin) && resolve_gameplay_camera_pivot(vp_slot, &piv, &punit);
 			ci.valid = true;
 			ci.prev_tick = ci.curr_tick = cur_tick;
 			ci.prev_pos = ci.curr_pos = render.camera.position;
 			ci.prev_fwd = ci.curr_fwd = render.camera.forward;
 			ci.prev_w2v = ci.curr_w2v = w2v;
+			ci.prev_has_pivot = ci.curr_has_pivot = hpiv;
+			ci.prev_unit_index = ci.curr_unit_index = punit;
+			ci.prev_pivot = ci.curr_pivot = piv;
 		}
 		else if (ci.curr_tick != cur_tick)
 		{
@@ -1570,13 +1690,28 @@ static bool build_view_proj_matrix(float out_vp[16], float out_cam_origin[3])
 			ci.curr_w2v = w2v;
 			ci.curr_pos = render.camera.position;
 			ci.curr_fwd = render.camera.forward;
+
+			real_point3d piv = {};
+			long punit = NONE;
+			bool hpiv = (!is_cin) && resolve_gameplay_camera_pivot(vp_slot, &piv, &punit);
+			oh2_interp_vec3 pv0 = { ci.curr_pivot.x, ci.curr_pivot.y, ci.curr_pivot.z };
+			oh2_interp_vec3 pv1 = { piv.x, piv.y, piv.z };
+			oh2_interp_vec3 zf = { 1.0f, 0.0f, 0.0f };
+			bool piv_cut = (!ci.curr_has_pivot || !hpiv || ci.curr_unit_index != punit ||
+				oh2_frame_interp_is_cut(pv0, pv1, zf, zf, ci.curr_tick, cur_tick, 16.0f, -2.0f));
+			ci.prev_pivot = piv_cut ? piv : ci.curr_pivot;
+			ci.prev_has_pivot = piv_cut ? hpiv : ci.curr_has_pivot;
+			ci.prev_unit_index = piv_cut ? punit : ci.curr_unit_index;
+			ci.curr_pivot = piv;
+			ci.curr_has_pivot = hpiv;
+			ci.curr_unit_index = punit;
+
 			ci.prev_tick = ci.curr_tick;
 			ci.curr_tick = cur_tick;
 		}
 		if (g_interp_alpha < 0.999f && ci.prev_tick != ci.curr_tick)
 		{
 			float t = g_interp_alpha, s = 1.0f - t;
-			bool const is_cin = cinematic_in_progress();
 			real_vector3d f = w2v.matrix3x3.forward;
 			real_vector3d l = w2v.matrix3x3.left;
 			real_vector3d u = w2v.matrix3x3.up;
@@ -1607,21 +1742,30 @@ static bool build_view_proj_matrix(float out_vp[16], float out_cam_origin[3])
 				w2v.matrix3x3.forward = f;
 				w2v.matrix3x3.left = l;
 				w2v.matrix3x3.up = u;
+				real_point3d cam_p = {
+					ci.prev_pos.x * s + ci.curr_pos.x * t,
+					ci.prev_pos.y * s + ci.curr_pos.y * t,
+					ci.prev_pos.z * s + ci.curr_pos.z * t
+				};
+				cam_origin = cam_p;
+				w2v.position.x = -(f.i * cam_p.x + l.i * cam_p.y + u.i * cam_p.z);
+				w2v.position.y = -(f.j * cam_p.x + l.j * cam_p.y + u.j * cam_p.z);
+				w2v.position.z = -(f.k * cam_p.x + l.k * cam_p.y + u.k * cam_p.z);
 			}
-			real_point3d cam_p = {
-				ci.prev_pos.x * s + ci.curr_pos.x * t,
-				ci.prev_pos.y * s + ci.curr_pos.y * t,
-				ci.prev_pos.z * s + ci.curr_pos.z * t
-			};
-			cam_origin = cam_p;
-			if (!is_cin)
+			else if (ci.prev_has_pivot && ci.curr_has_pivot)
 			{
+				oh2_interp_vec3 live_p = { render.camera.position.x, render.camera.position.y, render.camera.position.z };
+				oh2_interp_vec3 p_prev = { ci.prev_pivot.x, ci.prev_pivot.y, ci.prev_pivot.z };
+				oh2_interp_vec3 p_curr = { ci.curr_pivot.x, ci.curr_pivot.y, ci.curr_pivot.z };
+				oh2_interp_vec3 blended_p = oh2_frame_interp_apply_pivot_delta(live_p, p_prev, p_curr, g_interp_alpha);
+				real_point3d cam_p = { blended_p.x, blended_p.y, blended_p.z };
+				cam_origin = cam_p;
 				g_active_cam_interp_valid = true;
 				g_active_cam_interp_pos = cam_p;
+				w2v.position.x = -(f.i * cam_p.x + l.i * cam_p.y + u.i * cam_p.z);
+				w2v.position.y = -(f.j * cam_p.x + l.j * cam_p.y + u.j * cam_p.z);
+				w2v.position.z = -(f.k * cam_p.x + l.k * cam_p.y + u.k * cam_p.z);
 			}
-			w2v.position.x = -(f.i * cam_p.x + l.i * cam_p.y + u.i * cam_p.z);
-			w2v.position.y = -(f.j * cam_p.x + l.j * cam_p.y + u.j * cam_p.z);
-			w2v.position.z = -(f.k * cam_p.x + l.k * cam_p.y + u.k * cam_p.z);
 		}
 	}
 	real const (*P)[4] = render.projection.projection_matrix;
@@ -1654,7 +1798,7 @@ static bool bitmap_group_is_normal_map(bitmap_group const *bg, bitmap_data const
 	{
 		return true;
 	}
-	if (bd->format == _bitmap_format_v8u8 || bd->format == _bitmap_format_p8_bump)
+	if (bd->format == _bitmap_format_v8u8 || bd->format == _bitmap_format_g8b8 || bd->format == _bitmap_format_p8_bump)
 	{
 		return true;
 	}
@@ -1703,6 +1847,8 @@ struct s_pc_remap
 {
 	byte source_index;
 	byte component_mask;
+	byte combiner_stage_index;
+	byte constant_index;
 };
 
 struct s_stem_pass_info
@@ -1722,7 +1868,7 @@ struct s_stem_pass_info
 };
 
 static bool get_stem_layer_pass_info(
-	s_shader_template_definition const *stem,
+	s_shader_template const *stem,
 	long layer_index,
 	bool &out_alpha_test,
 	bool &out_alpha_blend,
@@ -1771,7 +1917,7 @@ static bool get_stem_layer_pass_info(
 
 		if (tp->pass.index != NONE)
 		{
-			s_shader_pass_definition const *spas = (s_shader_pass_definition const *)safe_tag_get(SHADER_PASS_DEFINITION_TAG, tp->pass.index);
+			s_shader_pass const *spas = (s_shader_pass const *)safe_tag_get(SHADER_PASS_DEFINITION_TAG, tp->pass.index);
 			if (spas && spas->postprocess_definition.count > 0 && spas->postprocess_definition.address)
 			{
 				s_shader_pass_postprocess_definition_new const *ppp =
@@ -1943,6 +2089,8 @@ static bool get_stem_layer_pass_info(
 							s_pc_remap pr;
 							pr.source_index = rm->pixel_constant.source_index;
 							pr.component_mask = (byte)rm->pixel_constant.component_mask;
+							pr.combiner_stage_index = (byte)rm->pixel_constant.combiner_stage_index;
+							pr.constant_index = (byte)rm->pixel_constant.constant_index;
 							pinfo.pc_remaps.push_back(pr);
 						}
 					}
@@ -1961,7 +2109,7 @@ static bool get_stem_layer_pass_info(
 							vr.transform_index = (byte)rm->vertex_constant.transform_index;
 							vr.texture_stage_index = (byte)rm->vertex_constant.texture_stage_index;
 							vr.component_mask = (byte)rm->vertex_constant.component_mask;
-							vr.constant_bank = (byte)rm->vertex_constant.constant_bank;
+							vr.constant_bank = (byte)rm->vertex_constant.register_bank;
 							vr.constant_index = (byte)rm->vertex_constant.constant_index;
 							pinfo.vc_remaps.push_back(vr);
 							if (out_vc_remaps && pass_i == 0)
@@ -2122,13 +2270,14 @@ static s_cached_shader_mat const *resolve_shader_material(long shader_index, lon
 			if (sh)
 			{
 				entry.is_water = TEST_BIT(sh->flags, _shader_water_bit);
-				s_shader_template_definition const *stem = (sh->shader_template.index != NONE)
-					? (s_shader_template_definition const *)safe_tag_get(SHADER_TEMPLATE_DEFINITION_TAG, sh->shader_template.index) : NULL;
+				s_shader_template const *stem = (sh->shader_template.index != NONE)
+					? (s_shader_template const *)safe_tag_get(SHADER_TEMPLATE_DEFINITION_TAG, sh->shader_template.index) : NULL;
 
 				std::vector<std::pair<byte, byte>> rm_texaccum, rm_lm, rm_illum, rm_trans, rm_env, rm_overlay, rm_holo, rm_bloom;
 				std::vector<s_vc_uv_remap> vc_texaccum, vc_lm, vc_illum, vc_trans, vc_env, vc_overlay, vc_holo, vc_bloom;
 				std::unordered_map<int, std::pair<uint8_t, uint8_t>> addr_texaccum, addr_lm, addr_illum, addr_trans, addr_env, addr_overlay, addr_holo, addr_bloom;
 				std::vector<s_stem_pass_info> trans_passes;
+				std::vector<s_stem_pass_info> illum_passes;
 				bool dummy_at = false, dummy_ab = false, dummy_add = false, dummy_one_one = false;
 				bool illum_ab = false, illum_add = false, illum_one_one = false, illum_premult = false;
 				bool holo_ab = false, holo_add = false, holo_one_one = false, holo_premult = false;
@@ -2139,7 +2288,7 @@ static s_cached_shader_mat const *resolve_shader_material(long shader_index, lon
 				{
 					has_texaccum = get_stem_layer_pass_info(stem, _render_layer_texaccum, entry.is_alpha_test, dummy_ab, dummy_add, dummy_one_one, rm_texaccum, &addr_texaccum, &vc_texaccum, NULL, &entry.is_two_sided);
 					has_lm = get_stem_layer_pass_info(stem, _render_layer_lightmap_indirect, entry.is_alpha_test, dummy_ab, dummy_add, dummy_one_one, rm_lm, &addr_lm, &vc_lm, NULL, &entry.is_two_sided, NULL, NULL, &lm_all_depth_only);
-					has_illum = get_stem_layer_pass_info(stem, _render_layer_selfillumination, dummy_at, illum_ab, illum_add, illum_one_one, rm_illum, &addr_illum, &vc_illum, &illum_premult, &entry.is_two_sided, NULL, NULL, &illum_all_depth_only);
+					has_illum = get_stem_layer_pass_info(stem, _render_layer_selfillumination, dummy_at, illum_ab, illum_add, illum_one_one, rm_illum, &addr_illum, &vc_illum, &illum_premult, &entry.is_two_sided, NULL, &illum_passes, &illum_all_depth_only);
 					has_env = get_stem_layer_pass_info(stem, _render_layer_environment_map, dummy_at, dummy_ab, dummy_add, dummy_one_one, rm_env, &addr_env, &vc_env);
 					has_overlay = get_stem_layer_pass_info(stem, _render_layer_overlay, dummy_at, dummy_ab, dummy_add, dummy_one_one, rm_overlay, &addr_overlay, &vc_overlay, NULL, &entry.is_two_sided);
 					has_trans = get_stem_layer_pass_info(stem, _render_layer_transparent, dummy_at, entry.is_alpha_blend, entry.is_additive, entry.is_add_one_one, rm_trans, &addr_trans, &vc_trans, &entry.is_premult_alpha, &entry.is_two_sided, &entry.is_multiplicative, &trans_passes);
@@ -2183,8 +2332,18 @@ static s_cached_shader_mat const *resolve_shader_material(long shader_index, lon
 
 				char const *stem_name = (sh->shader_template.index != NONE) ? tag_get_name(sh->shader_template.index) : NULL;
 				bool stem_is_change_color = stem_name && str_contains_ci(stem_name, "change_color");
+				bool stem_is_one_alpha_env = stem_name && !is_sky && str_contains_ci(stem_name, "one_alpha_env");
+				bool stem_is_two_add_env_illum = stem_name && !is_sky && str_contains_ci(stem_name, "two_add_env_illum");
+				bool stem_is_3_channel = stem_name && str_contains_ci(stem_name, "3_channel");
+				bool stem_is_meter_illum = stem_name && str_contains_ci(stem_name, "meter_illum");
+				bool stem_is_two_alpha_env_mc = stem_name && !is_sky && str_contains_ci(stem_name, "two_alpha_env_multichannel");
+				bool stem_is_plasma_mask_offset = stem_name && !is_sky && str_contains_ci(stem_name, "plasma_mask_offset");
+				bool stem_is_one_add_illum_detail = stem_name && str_contains_ci(stem_name, "one_add_illum_detail");
 				if (stem_name && str_contains_ci(stem_name, "alpha_test")) entry.is_alpha_test = true;
-				if (stem_name && str_contains_ci(stem_name, "water_pool")) entry.is_water = true;
+				if (stem_name && (str_contains_ci(stem_name, "water_pool") || str_contains_ci(stem_name, "water_static") || str_contains_ci(stem_name, "ocean_static") || str_contains_ci(stem_name, "water_ocean"))) entry.is_water = true;
+				if (stem_name && str_contains_ci(stem_name, "water_edge_blend")) entry.skip_render = true;
+				bool stem_is_plasma_one_ch = stem_name && str_contains_ci(stem_name, "plasma_one_channel_illum");
+				if (stem_is_plasma_one_ch) entry.illum_green_mask = true;
 				if (stem_name && (str_contains_ci(stem_name, "plasma_shield") || str_contains_ci(stem_name, "overshield")))
 				{
 					entry.is_plasma_shield = true;
@@ -2215,7 +2374,12 @@ static s_cached_shader_mat const *resolve_shader_material(long shader_index, lon
 					if (!bg || bg->bitmaps.count <= 0) return false;
 					long si = (b->bitmap_index >= 0 && b->bitmap_index < bg->bitmaps.count) ? b->bitmap_index : 0;
 					bitmap_data const *bd = TAG_BLOCK_GET_ELEMENT(&bg->bitmaps, si, bitmap_data);
-					if (!bd || bd->type != _bitmap_type_2d) return false;
+					if (!bd || (bd->type != _bitmap_type_2d && !(entry.is_plasma_shield && bd->type == _bitmap_type_3d))) return false;
+					if (stem_is_one_alpha_env)
+					{
+						char const *bnm = tag_get_name(b->bitmap_group_index);
+						if (bnm && (str_contains_ci(bnm, "_specular") || str_contains_ci(bnm, "_spec"))) return false;
+					}
 					og = b->bitmap_group_index;
 					os = si;
 					if (obg) *obg = bg;
@@ -2277,6 +2441,18 @@ static s_cached_shader_mat const *resolve_shader_material(long shader_index, lon
 				/* 2) Extract bump, detail0, detail1, and exact component-masked UV scales from template pass remappings */
 				if (pp)
 				{
+					auto is_illum_bitmap = [&](long grp) -> bool
+					{
+						if (grp == NONE) return false;
+						char const *gn = tag_get_name(grp);
+						if (gn && (str_contains_ci(gn, "illum") || str_contains_ci(gn, "emissive"))) return true;
+						for (size_t iri = 0; iri < rm_illum.size(); iri++)
+						{
+							long ig = NONE, is = 0;
+							if (get_pp_bm(rm_illum[iri].first, ig, is, NULL, NULL) && ig == grp) return true;
+						}
+						return false;
+					};
 					bool diff_has_uv = false, bump_has_uv = false, det0_has_uv = false, det1_has_uv = false;
 					/* Scan texaccum remappings by bitmap usage (never positional; avoids false detail-blend on env/change-color shaders). */
 					for (size_t ri = 0; ri < rm_texaccum.size(); ri++)
@@ -2298,7 +2474,7 @@ static s_cached_shader_mat const *resolve_shader_material(long shader_index, lon
 								diff_has_uv = true;
 							}
 						}
-						else if (!bitmap_group_is_normal_map(bg, bd) &&
+						else if (!bitmap_group_is_normal_map(bg, bd) && !is_illum_bitmap(g) &&
 							(bg->usage == _bitmap_group_usage_detail_map || (has_sc && (fabsf(sx) > 1.01f || fabsf(sy) > 1.01f))) &&
 							bd->width >= 16)
 						{
@@ -2362,7 +2538,7 @@ static s_cached_shader_mat const *resolve_shader_material(long shader_index, lon
 								apply_addr_from_layer(addr_lm, (int)rm_lm[ri].second, 0);
 								if (has_sc) { entry.base_uv_scale[0] = sx; entry.base_uv_scale[1] = sy; entry.base_uv_scale[2] = ox; entry.base_uv_scale[3] = oy; diff_has_uv = true; }
 							}
-							else if (bg->usage == _bitmap_group_usage_detail_map || (has_sc && (fabsf(sx) > 1.01f || fabsf(sy) > 1.01f)))
+							else if (!is_illum_bitmap(g) && (bg->usage == _bitmap_group_usage_detail_map || (has_sc && (fabsf(sx) > 1.01f || fabsf(sy) > 1.01f))))
 							{
 								det0_grp = g; det0_sub = s;
 								det0_bm_slot = (int)rm_lm[ri].second;
@@ -2594,7 +2770,7 @@ static s_cached_shader_mat const *resolve_shader_material(long shader_index, lon
 					}
 
 					/* Multi-layer transparent & sky mask bindings (e.g. plasma_alpha, sky_two_alpha_clouds, two_add_clouds) */
-					if ((entry.is_transparent_only || is_sky) && pp->bitmaps.count >= 2 && pp->bitmaps.address)
+					if ((entry.is_transparent_only || is_sky) && !stem_is_one_alpha_env && !stem_is_two_alpha_env_mc && !stem_is_plasma_mask_offset && !stem_is_one_add_illum_detail && pp->bitmaps.count >= 2 && pp->bitmaps.address)
 					{
 						for (long bi = 0; bi < pp->bitmaps.count; bi++)
 						{
@@ -2645,6 +2821,12 @@ static s_cached_shader_mat const *resolve_shader_material(long shader_index, lon
 						if (det0_grp != NONE)
 						{
 							entry.is_multi_layer_trans = true;
+							char const *d0nm = tag_get_name(det0_grp);
+							if ((d0nm && (str_contains_ci(d0nm, "mask") || str_contains_ci(d0nm, "fade"))) ||
+								entry.slot_addr_u[3] == VK_TEX_ADDR_CLAMP || entry.slot_addr_v[3] == VK_TEX_ADDR_CLAMP)
+							{
+								entry.det0_is_mask = true;
+							}
 						}
 					}
 
@@ -2703,6 +2885,133 @@ static s_cached_shader_mat const *resolve_shader_material(long shader_index, lon
 								entry.emissive_color[1] = 1.0f;
 								entry.emissive_color[2] = 1.0f;
 							}
+						}
+					}
+					if (stem_is_3_channel && pp->pixel_constants.count > 0 && pp->pixel_constants.address)
+					{
+						auto read_pc_channel_scale = [](unsigned long c, byte mask) -> float {
+							unsigned long v = 0;
+							if (mask == 0) v = (c >> 16) & 0xFFu;
+							else if (mask == 1) v = (c >> 8) & 0xFFu;
+							else if (mask == 2) v = c & 0xFFu;
+							else if (mask == 3) v = (c >> 24) & 0xFFu;
+							if (v == 0)
+							{
+								unsigned long r = (c >> 16) & 0xFFu;
+								unsigned long g = (c >> 8) & 0xFFu;
+								unsigned long b = c & 0xFFu;
+								unsigned long a = (c >> 24) & 0xFFu;
+								v = std::max<unsigned long>(std::max<unsigned long>(r, g), std::max<unsigned long>(b, a));
+							}
+							return std::min<float>(1.0f, (float)v / 255.0f);
+						};
+						std::vector<s_pc_remap> const *remaps = !illum_passes.empty()
+							? &illum_passes[0].pc_remaps
+							: (!trans_passes.empty() ? &trans_passes[0].pc_remaps : NULL);
+						float ch_col[3][3] = {};
+						float ch_scale[3] = { 1.0f, 1.0f, 1.0f };
+						int col_cnt = 0;
+						int scl_cnt = 0;
+						if (remaps)
+						{
+							for (size_t ri = 0; ri < remaps->size(); ri++)
+							{
+								s_pc_remap const &pr = (*remaps)[ri];
+								if ((long)pr.source_index >= pp->pixel_constants.count) continue;
+								unsigned long pc_val = *pp->get_pixel_constant(pr.source_index);
+								if (pr.component_mask == _shader_component_mask_xyz_rgb_color && col_cnt < 3)
+								{
+									unpack_pixel32_rgb(pc_val, ch_col[col_cnt]);
+									col_cnt++;
+								}
+								else if (pr.component_mask <= 3 && scl_cnt < 3)
+								{
+									ch_scale[scl_cnt] = read_pc_channel_scale(pc_val, pr.component_mask);
+									scl_cnt++;
+								}
+							}
+						}
+						if (scl_cnt == 1)
+						{
+							ch_scale[1] = ch_scale[0];
+							ch_scale[2] = ch_scale[0];
+						}
+						else if (col_cnt == 0 && pp->pixel_constants.count >= 6)
+						{
+							/* Fallback layout matching multichannel_self_illumination (PC[0..5] or PC[2..7]) */
+							long base_i = (pp->pixel_constants.count >= 8) ? 2 : 0;
+							ch_scale[0] = read_pc_channel_scale(*pp->get_pixel_constant(base_i + 0), 0);
+							ch_scale[1] = read_pc_channel_scale(*pp->get_pixel_constant(base_i + 1), 1);
+							unpack_pixel32_rgb(*pp->get_pixel_constant(base_i + 2), ch_col[0]);
+							unpack_pixel32_rgb(*pp->get_pixel_constant(base_i + 3), ch_col[1]);
+							ch_scale[2] = read_pc_channel_scale(*pp->get_pixel_constant(base_i + 4), 3);
+							unpack_pixel32_rgb(*pp->get_pixel_constant(base_i + 5), ch_col[2]);
+							col_cnt = 3;
+							scl_cnt = 3;
+						}
+						if (col_cnt > 0)
+						{
+							for (int k = 0; k < 3; k++)
+							{
+								entry.emissive_color[k] = std::min<float>(1.0f, std::max<float>(0.0f, ch_col[0][k] * ch_scale[0]));
+								entry.illum_ch1_rgb[k]  = std::min<float>(1.0f, std::max<float>(0.0f, ch_col[1][k] * ch_scale[1]));
+								entry.illum_ch2_rgb[k]  = std::min<float>(1.0f, std::max<float>(0.0f, ch_col[2][k] * ch_scale[2]));
+							}
+							entry.is_illum_3_channel = true;
+							entry.illum_green_mask = false;
+							if (entry.is_transparent_only)
+							{
+								entry.is_multi_layer_trans = false;
+								bool any_nz = false;
+								for (int k = 0; k < 3; k++)
+								{
+									if (entry.emissive_color[k] > 0.004f || entry.illum_ch1_rgb[k] > 0.004f || entry.illum_ch2_rgb[k] > 0.004f)
+										any_nz = true;
+								}
+								if (any_nz) entry.has_zero_pixel_constants = false;
+							}
+						}
+					}
+					else if (stem_is_meter_illum && pp->pixel_constants.count > 0 && pp->pixel_constants.address)
+					{
+						bool found_meter = false;
+						if (!illum_passes.empty())
+						{
+							for (size_t ri = 0; ri < illum_passes[0].pc_remaps.size(); ri++)
+							{
+								s_pc_remap const &pr = illum_passes[0].pc_remaps[ri];
+								if (pr.component_mask == _shader_component_mask_xyz_rgb_color && (long)pr.source_index < pp->pixel_constants.count)
+								{
+									float mcol[3] = {};
+									unpack_pixel32_rgb(*pp->get_pixel_constant(pr.source_index), mcol);
+									if (mcol[0] > 0.01f || mcol[1] > 0.01f || mcol[2] > 0.01f)
+									{
+										memcpy(entry.emissive_color, mcol, sizeof(mcol));
+										found_meter = true;
+										break;
+									}
+								}
+							}
+						}
+						if (!found_meter)
+						{
+							entry.emissive_color[0] = 0.0f;
+							entry.emissive_color[1] = 0.22f;
+							entry.emissive_color[2] = 0.05f;
+						}
+						entry.illum_green_mask = true;
+					}
+					else if (stem_is_plasma_one_ch && pp->pixel_constants.count >= 3 && pp->pixel_constants.address)
+					{
+						/* PC[2].a carries Xbox illumination intensity scale (e.g. 0x4D = 0.302 on fusion_coil_core & fusion_bolt). */
+						unsigned long pc2 = *pp->get_pixel_constant(2);
+						unsigned long pc2_a = (pc2 >> 24) & 0xFFu;
+						if (pc2_a > 0)
+						{
+							float sc = (float)pc2_a / 255.0f;
+							entry.emissive_color[0] *= sc;
+							entry.emissive_color[1] *= sc;
+							entry.emissive_color[2] *= sc;
 						}
 					}
 					if (sh->lightmap_specular_brightness > 0.0f && is_finite_float(sh->lightmap_specular_brightness))
@@ -2829,6 +3138,305 @@ static s_cached_shader_mat const *resolve_shader_material(long shader_index, lon
 							memcpy(entry.trans_tint2, entry.trans_tint, sizeof(entry.trans_tint2));
 						}
 					}
+					if (entry.is_water && pp->bitmaps.count > 0 && pp->bitmaps.address)
+					{
+						for (long bi = 0; bi < pp->bitmaps.count; bi++)
+						{
+							long g = NONE, s = 0;
+							bitmap_group const *bg = NULL;
+							bitmap_data const *bd = NULL;
+							if (!get_pp_bm((int)bi, g, s, &bg, &bd)) continue;
+							char const *bnm = tag_get_name(g);
+							if (bump_grp == NONE && bitmap_group_is_normal_map(bg, bd))
+							{
+								bump_grp = g; bump_sub = s;
+							}
+							else if (bnm && str_contains_ci(bnm, "fresnel"))
+							{
+								entry.water_fresnel_vk = resolve_bitmap_group_vk_texture(g, s, true, false);
+							}
+							else if (bi == 1 && bd->type == _bitmap_type_2d &&
+								(!bnm || (!str_contains_ci(bnm, "default_2d") && !str_contains_ci(bnm, "gradients"))))
+							{
+								entry.water_2d_refl_vk = resolve_bitmap_group_vk_texture(g, s, true, false);
+							}
+							else if (bi == 2 && bd->type == _bitmap_type_2d &&
+								(!bnm || (!str_contains_ci(bnm, "default_2d") && !str_contains_ci(bnm, "gradients"))))
+							{
+								entry.water_2d_plane_vk = resolve_bitmap_group_vk_texture(g, s, true, false);
+							}
+						}
+						if (pp->vertex_constants.count > 0 && pp->vertex_constants.address)
+						{
+							real_vector4d const *vc0 = pp->get_vertex_constant(0);
+							if (vc0 && is_finite_float(vc0->i) && is_finite_float(vc0->j) && is_finite_float(vc0->k) && is_finite_float(vc0->l))
+							{
+								entry.water_vc0[0] = vc0->i;
+								entry.water_vc0[1] = vc0->j;
+								entry.water_vc0[2] = vc0->k;
+								entry.water_vc0[3] = vc0->l;
+							}
+						}
+						float wsx = 1.0f, wsy = 1.0f, wox = 0.0f, woy = 0.0f;
+						if (fabsf(entry.water_vc0[0]) >= 0.5f || fabsf(entry.water_vc0[1]) >= 0.5f)
+						{
+							entry.bump_illum_scales[0] = entry.water_vc0[0];
+							entry.bump_illum_scales[1] = entry.water_vc0[1];
+						}
+						else if (get_vc_scale(pp, 0, wsx, wsy, wox, woy) && (fabsf(wsx) >= 0.5f || fabsf(wsy) >= 0.5f))
+						{
+							entry.bump_illum_scales[0] = wsx;
+							entry.bump_illum_scales[1] = wsy;
+						}
+						else if (fabsf(entry.water_vc0[2]) > 0.5f)
+						{
+							float tile = std::max<float>(1.5f, fabsf(entry.water_vc0[2]) * 0.45f);
+							entry.bump_illum_scales[0] = tile;
+							entry.bump_illum_scales[1] = tile;
+						}
+						else if (fabsf(entry.bump_illum_scales[0] - 1.0f) < 0.01f && fabsf(entry.bump_illum_scales[1] - 1.0f) < 0.01f)
+						{
+							entry.bump_illum_scales[0] = 3.5f;
+							entry.bump_illum_scales[1] = 3.5f;
+						}
+					}
+					if (stem_is_one_add_illum_detail && pp->bitmaps.count > 0 && pp->bitmaps.address)
+					{
+						entry.is_sun_volume = true;
+						entry.is_multi_layer_trans = false;
+						entry.is_additive = true;
+						entry.is_add_one_one = true;
+						entry.is_two_sided = true;
+						entry.has_zero_pixel_constants = false;
+						entry.sun_vol_tint[0] = 0.97f;
+						entry.sun_vol_tint[1] = 0.95f;
+						entry.sun_vol_tint[2] = 0.89f;
+						entry.sun_vol_tint[3] = 0.50f;
+						long g0 = NONE, s0 = 0, g1 = NONE, s1 = 0;
+						bitmap_group const *bg0 = NULL, *bg1 = NULL;
+						bitmap_data const *bd0 = NULL, *bd1 = NULL;
+						if (get_pp_bm(0, g0, s0, &bg0, &bd0) && !bitmap_group_is_normal_map(bg0, bd0))
+						{
+							diff_grp = g0; diff_sub = s0;
+							entry.diffuse_is_luma_only = (bd0->format == _bitmap_format_y8 || bd0->format == _bitmap_format_a8);
+							float sx0 = 1.0f, sy0 = 1.0f, ox0 = 0.0f, oy0 = 0.0f;
+							if (get_vc_scale(pp, 0, sx0, sy0, ox0, oy0) && (fabsf(sx0) > 0.01f || fabsf(sy0) > 0.01f))
+							{
+								entry.base_uv_scale[0] = sx0; entry.base_uv_scale[1] = sy0;
+								entry.base_uv_scale[2] = ox0; entry.base_uv_scale[3] = oy0;
+							}
+						}
+						if (pp->bitmaps.count >= 2 && get_pp_bm(1, g1, s1, &bg1, &bd1) && !bitmap_group_is_normal_map(bg1, bd1))
+						{
+							/* Allow bm[1] == bm[0] (e.g. ww_sunlight_volume uses the same texture twice with different UV scales). */
+							det0_grp = g1; det0_sub = s1;
+							entry.detail0_is_luma_only = (bd1->format == _bitmap_format_y8 || bd1->format == _bitmap_format_a8);
+							float sx1 = 1.0f, sy1 = 1.0f, ox1 = 0.0f, oy1 = 0.0f;
+							if (pp->vertex_constants.count > 3 && get_vc_scale(pp, 2, sx1, sy1, ox1, oy1) && (fabsf(sx1) > 0.01f || fabsf(sy1) > 0.01f))
+							{
+								entry.detail_scales[0] = sx1;
+								entry.detail_scales[1] = sy1;
+							}
+							else
+							{
+								entry.detail_scales[0] = 3.0f;
+								entry.detail_scales[1] = 3.0f;
+							}
+						}
+						if (pp->vertex_constants.count > 4 && pp->vertex_constants.address)
+						{
+							real_vector4d const *vc4 = pp->get_vertex_constant(4);
+							if (vc4 && is_finite_float(vc4->i) && is_finite_float(vc4->j) && is_finite_float(vc4->k) &&
+								(vc4->i > 0.02f || vc4->j > 0.02f || vc4->k > 0.02f))
+							{
+								entry.sun_vol_tint[0] = std::min<float>(1.0f, std::max<float>(0.0f, vc4->i));
+								entry.sun_vol_tint[1] = std::min<float>(1.0f, std::max<float>(0.0f, vc4->j));
+								entry.sun_vol_tint[2] = std::min<float>(1.0f, std::max<float>(0.0f, vc4->k));
+							}
+						}
+						if (pp->pixel_constants.count > 0 && pp->pixel_constants.address)
+						{
+							float pcrgb[3] = {};
+							unpack_pixel32_rgb(*pp->get_pixel_constant(0), pcrgb);
+							float lum = pcrgb[0] * 0.299f + pcrgb[1] * 0.587f + pcrgb[2] * 0.114f;
+							if (lum > 0.02f)
+							{
+								entry.sun_vol_tint[3] = std::min<float>(1.0f, std::max<float>(0.15f, lum));
+							}
+						}
+					}
+					if (entry.is_plasma_shield && pp->pixel_constants.count > 0 && pp->pixel_constants.address)
+					{
+						bool any_nz = false;
+						for (int pi = 0; pi < 3 && pi < (int)pp->pixel_constants.count; pi++)
+						{
+							unpack_pixel32_rgb(*pp->get_pixel_constant(pi), entry.shield_pc_rgb[pi]);
+							if (entry.shield_pc_rgb[pi][0] > 0.02f || entry.shield_pc_rgb[pi][1] > 0.02f || entry.shield_pc_rgb[pi][2] > 0.02f)
+								any_nz = true;
+						}
+						entry.has_shield_pc = any_nz;
+					}
+					if (stem_is_two_alpha_env_mc)
+					{
+						entry.is_multi_layer_trans = false;
+						entry.is_premult_alpha = false;
+						entry.is_alpha_blend = true;
+						entry.has_zero_pixel_constants = false;
+						entry.trans_tint[0] = 0.65f;
+						entry.trans_tint[1] = 0.72f;
+						entry.trans_tint[2] = 0.80f;
+						entry.trans_tint[3] = 0.35f;
+						if (pp->pixel_constants.count >= 1 && pp->pixel_constants.address)
+						{
+							float gcol[3] = {};
+							unpack_pixel32_rgb(*pp->get_pixel_constant(0), gcol);
+							if (gcol[0] > 0.02f || gcol[1] > 0.02f || gcol[2] > 0.02f)
+							{
+								entry.trans_tint[0] = gcol[0];
+								entry.trans_tint[1] = gcol[1];
+								entry.trans_tint[2] = gcol[2];
+							}
+						}
+						if (entry.envmap_vk >= VK_TEX_USER_FIRST && !entry.has_bumped_env_add_pass)
+						{
+							entry.has_bumped_env_add_pass = true;
+							entry.benv_env_vk = entry.envmap_vk;
+							entry.benv_bump_vk = (bump_grp != NONE) ? resolve_bitmap_group_vk_texture(bump_grp, bump_sub, true, true) : 0;
+							entry.benv_bump_uv[0] = entry.bump_illum_scales[0];
+							entry.benv_bump_uv[1] = entry.bump_illum_scales[1];
+							entry.benv_perp_rgb[0] = entry.benv_perp_rgb[1] = entry.benv_perp_rgb[2] = 1.0f;
+							entry.benv_para_rgb[0] = entry.benv_para_rgb[1] = entry.benv_para_rgb[2] = 1.0f;
+							entry.benv_perp_alpha = 0.25f;
+							entry.benv_para_alpha = 0.72f;
+						}
+					}
+					if (stem_is_plasma_mask_offset)
+					{
+						entry.is_plasma_mask_offset = true;
+						entry.is_multi_layer_trans = false;
+						entry.is_additive = true;
+						entry.is_add_one_one = true;
+						entry.is_two_sided = true;
+						entry.has_zero_pixel_constants = false;
+						entry.pmo_t0_uv[0] = entry.pmo_t0_uv[1] = 1.0f; entry.pmo_t0_uv[2] = entry.pmo_t0_uv[3] = 0.0f;
+						entry.pmo_t1_uv[0] = entry.pmo_t1_uv[1] = 1.0f; entry.pmo_t1_uv[2] = entry.pmo_t1_uv[3] = 0.0f;
+						entry.pmo_noise1_scale = 0.5f;
+						entry.pmo_noise0_mix = 0.5f;
+						entry.pmo_arc_rgb[0] = 0.40f; entry.pmo_arc_rgb[1] = 0.90f; entry.pmo_arc_rgb[2] = 1.0f;
+						entry.pmo_base_rgb[0] = 0.08f; entry.pmo_base_rgb[1] = 0.02f; entry.pmo_base_rgb[2] = 0.10f;
+						entry.pmo_power = 0.0f;
+						int pmo_slots[4] = { -1, -1, -1, -1 };
+						int pmo_trs[4] = { 0, 1, 2, 3 };
+						if (!trans_passes.empty() && !trans_passes[0].bm_remaps.empty())
+						{
+							for (size_t ri = 0; ri < trans_passes[0].bm_remaps.size() && ri < 4; ri++)
+							{
+								pmo_slots[ri] = (int)trans_passes[0].bm_remaps[ri].first;
+								pmo_trs[ri] = (int)trans_passes[0].bm_remaps[ri].second;
+							}
+						}
+						else
+						{
+							for (int bi = 0; bi < 4 && bi < pp->bitmaps.count; bi++) pmo_slots[bi] = bi;
+						}
+						int *dst_vk[4] = { &entry.pmo_t0_vk, &entry.pmo_t1_vk, &entry.pmo_t2_vk, &entry.pmo_t3_vk };
+						bool slot_wrap[4] = { true, true, false, false };
+						for (int si = 0; si < 4; si++)
+						{
+							long g = NONE, s = 0;
+							if (pmo_slots[si] >= 0 && get_pp_bm(pmo_slots[si], g, s, NULL, NULL))
+							{
+								*dst_vk[si] = resolve_bitmap_group_vk_texture(g, s, true, slot_wrap[si]);
+								if (si == 0)
+									resolve_slot_uv_xform(pp, vc_trans, pmo_trs[si], entry.pmo_t0_uv[0], entry.pmo_t0_uv[1], entry.pmo_t0_uv[2], entry.pmo_t0_uv[3]);
+								else if (si == 1)
+									resolve_slot_uv_xform(pp, vc_trans, pmo_trs[si], entry.pmo_t1_uv[0], entry.pmo_t1_uv[1], entry.pmo_t1_uv[2], entry.pmo_t1_uv[3]);
+							}
+						}
+						if (pp->pixel_constants.address)
+						{
+							if (pp->pixel_constants.count >= 1)
+							{
+								unsigned long pc0 = *pp->get_pixel_constant(0);
+								float s1 = (float)(pc0 & 0xFFu) / 255.0f;
+								if (s1 > 0.01f) entry.pmo_noise1_scale = s1;
+							}
+							if (pp->pixel_constants.count >= 2)
+							{
+								unsigned long pc1 = *pp->get_pixel_constant(1);
+								entry.pmo_noise0_mix = (float)((pc1 >> 24) & 0xFFu) / 255.0f;
+							}
+							if (pp->pixel_constants.count >= 3)
+							{
+								float c2[3] = {};
+								unpack_pixel32_rgb(*pp->get_pixel_constant(2), c2);
+								if (c2[0] > 0.01f || c2[1] > 0.01f || c2[2] > 0.01f)
+									memcpy(entry.pmo_arc_rgb, c2, sizeof(c2));
+							}
+							if (pp->pixel_constants.count >= 4)
+							{
+								unpack_pixel32_rgb(*pp->get_pixel_constant(3), entry.pmo_base_rgb);
+							}
+							if (pp->pixel_constants.count >= 5)
+							{
+								unsigned long pc4 = *pp->get_pixel_constant(4);
+								entry.pmo_power = (float)((pc4 >> 24) & 0xFFu) / 255.0f;
+							}
+						}
+					}
+					if (stem_is_one_alpha_env)
+					{
+						entry.is_multi_layer_trans = false;
+						if (pp->pixel_constants.count >= 3 && pp->pixel_constants.address)
+						{
+							float gcol[3] = {};
+							unpack_pixel32_rgb(*pp->get_pixel_constant(2), gcol);
+							if (gcol[0] > 0.02f || gcol[1] > 0.02f || gcol[2] > 0.02f)
+							{
+								entry.trans_tint[0] = gcol[0];
+								entry.trans_tint[1] = gcol[1];
+								entry.trans_tint[2] = gcol[2];
+								entry.trans_tint[3] = 0.38f;
+							}
+						}
+						if (entry.envmap_vk >= VK_TEX_USER_FIRST && !entry.has_bumped_env_add_pass)
+						{
+							entry.has_bumped_env_add_pass = true;
+							entry.benv_env_vk = entry.envmap_vk;
+							entry.benv_bump_vk = (bump_grp != NONE) ? resolve_bitmap_group_vk_texture(bump_grp, bump_sub, true, true) : 0;
+							entry.benv_bump_uv[0] = entry.bump_illum_scales[0];
+							entry.benv_bump_uv[1] = entry.bump_illum_scales[1];
+							entry.benv_perp_rgb[0] = entry.benv_perp_rgb[1] = entry.benv_perp_rgb[2] = 1.0f;
+							entry.benv_para_rgb[0] = entry.benv_para_rgb[1] = entry.benv_para_rgb[2] = 1.0f;
+							entry.benv_perp_alpha = 0.22f;
+							entry.benv_para_alpha = 0.65f;
+						}
+					}
+					if (entry.is_transparent_only && entry.is_additive && !is_sky &&
+						(stem_is_two_add_env_illum || (diff_grp != NONE && diff_grp == illum_grp)))
+					{
+						if (entry.emissive_color[0] > 0.02f || entry.emissive_color[1] > 0.02f || entry.emissive_color[2] > 0.02f)
+						{
+							entry.trans_tint[0] = entry.emissive_color[0];
+							entry.trans_tint[1] = entry.emissive_color[1];
+							entry.trans_tint[2] = entry.emissive_color[2];
+						}
+						entry.trans_tint[3] = 0.20f;
+						entry.has_bloom_pass = false;
+						if (diff_grp != NONE)
+						{
+							bitmap_group const *dbg = (bitmap_group const *)safe_tag_get(BITMAP_GROUP_TAG, diff_grp);
+							if (dbg && dbg->bitmaps.count > 0)
+							{
+								long dsi = (diff_sub >= 0 && diff_sub < dbg->bitmaps.count) ? diff_sub : 0;
+								bitmap_data const *dbd = TAG_BLOCK_GET_ELEMENT(&dbg->bitmaps, dsi, bitmap_data);
+								if (dbd && dbd->format != _bitmap_format_dxt1 && dbd->format != _bitmap_format_r5g6b5 && dbd->format != _bitmap_format_x8r8g8b8)
+								{
+									entry.is_add_one_one = false;
+								}
+							}
+						}
+					}
 				}
 
 				/* 3) Fallback: first bitmap parameter in sh->parameters[] */
@@ -2909,7 +3517,7 @@ static s_cached_shader_mat const *resolve_shader_material(long shader_index, lon
 				}
 
 				/* 3b) Structural multi-pass transparent extraction (premult Fresnel base, plasma iso-contour, bumped env add) */
-				if (entry.is_transparent_only && !is_sky && !entry.is_plasma_shield && !trans_passes.empty() && pp)
+				if (entry.is_transparent_only && !is_sky && !entry.is_plasma_shield && !stem_is_two_alpha_env_mc && !stem_is_plasma_mask_offset && !trans_passes.empty() && pp)
 				{
 					/* Pass 0: premultiplied Fresnel transparent base (e.g. cortana_default_transparent_one_sided) */
 					if (trans_passes[0].is_premult_alpha && pp->vertex_constants.address)
@@ -3861,14 +4469,14 @@ static void get_lightmap_bucket_vbs(
 
 	tag_block const *refs = is_instance ? &lm_group->instance_bucket_references : &lm_group->scenery_object_bucket_references;
 	if (!refs->address || ref_index >= refs->count) return;
-	lightmap_bucket_reference const *bref = TAG_BLOCK_GET_ELEMENT(refs, ref_index, lightmap_bucket_reference);
+	structure_lightmap_bucket_reference const *bref = TAG_BLOCK_GET_ELEMENT(refs, ref_index, structure_lightmap_bucket_reference);
 	if (!bref || !bref->section_offsets.address || bref->section_offsets.count <= 0) return;
 	long off_idx = is_instance ? 0 : section_index;
 	if (off_idx < 0 || off_idx >= bref->section_offsets.count) return;
 	word voff = *TAG_BLOCK_GET_ELEMENT(&bref->section_offsets, off_idx, word);
 
 	if (!lm_group->geometry_buckets.address || bref->bucket_index >= lm_group->geometry_buckets.count) return;
-	lightmap_vertex_buffer_bucket *bucket = TAG_BLOCK_GET_ELEMENT(&lm_group->geometry_buckets, bref->bucket_index, lightmap_vertex_buffer_bucket);
+	structure_lightmap_geometry_bucket *bucket = TAG_BLOCK_GET_ELEMENT(&lm_group->geometry_buckets, bref->bucket_index, structure_lightmap_geometry_bucket);
 	if (!bucket || bucket->block_info.geometry_block_offset == NONE || bucket->block_info.geometry_block_size <= 0) return;
 	if (!geometry_cache_block_load(&bucket->block_info) || bucket->bucket_data.count <= 0 || !bucket->bucket_data.address) return;
 	structure_lightmap_geometry_bucket_data const *bdata = TAG_BLOCK_GET_ELEMENT(&bucket->bucket_data, 0, structure_lightmap_geometry_bucket_data);
@@ -3988,7 +4596,9 @@ static void submit_geometry_section_parts(
 	bool to_ui_pass = false,
 	shader_extern_info const *extern_info = NULL,
 	bool is_active_camo = false,
-	long effect_shader_index = NONE)
+	long effect_shader_index = NONE,
+	bool check_breakable_surface = false,
+	long breakable_instance_index = NONE)
 {
 	if (!gsec || !materials || gsec->parts.count <= 0 || !gsec->parts.address || !gsec->indices.address) return;
 	if (g_world_vert_scratch.empty()) return;
@@ -4014,12 +4624,24 @@ static void submit_geometry_section_parts(
 		else if (part->material_index >= 0 && part->material_index < materials->count && materials->address)
 		{
 			geometry_material const *gm = TAG_BLOCK_GET_ELEMENT(materials, part->material_index, geometry_material);
-			if (gm) shader_index = gm->shader.index;
+			if (gm)
+			{
+				if (check_breakable_surface)
+				{
+					long bsi = ((byte)gm->breakable_surface_index == UNSIGNED_CHAR_MAX) ? NONE : (long)(byte)gm->breakable_surface_index;
+					if (bsi != NONE && !breakable_surface_extant(breakable_instance_index, bsi))
+					{
+						continue;
+					}
+				}
+				shader_index = gm->shader.index;
+			}
 		}
 
 		int pipe_mode = VK_WORLD_OPAQUE;
 		uint32_t flags = 0;
 		s_cached_shader_mat const *mat = resolve_shader_material(shader_index, part->type, is_sky, pipe_mode, flags);
+		if (mat && mat->skip_render) continue;
 
 		/* Suppress inactive emblem overlay parts in Campaign (preserving MP Spartan emblems) */
 		if (mat && mat->is_overlay && effect_shader_index == NONE)
@@ -4054,7 +4676,7 @@ static void submit_geometry_section_parts(
 		}
 
 		bool is_strip = is_object_strip_default && !TEST_BIT(part->flags, k_geometry_part_no_strips_bit);
-		expand_part_indices(indices, total_idx, part->strip_start_index, part->strip_length, is_strip, vcount, g_world_idx_scratch);
+		expand_part_indices(indices, total_idx, part->indices_start_index, part->indices_length, is_strip, vcount, g_world_idx_scratch);
 		if (g_world_idx_scratch.size() < 3) continue;
 
 		vk_world_draw_params dp = base_params;
@@ -4174,6 +4796,15 @@ static void submit_geometry_section_parts(
 			}
 			dp.env_fresnel_packed = to_u8(mat->env_perp_alpha) | (to_u8(mat->env_para_alpha) << 8) | (to_u8(mat->env_strength) << 16);
 		}
+		if (mat && mat->is_illum_3_channel && !mat->has_change_color && !mat->is_overlay)
+		{
+			auto to_u8_c = [](float x) -> uint32_t {
+				return (uint32_t)(std::min<float>(1.0f, std::max<float>(0.0f, x)) * 255.0f + 0.5f);
+			};
+			dp.change_colors_packed[0] = (to_u8_c(mat->illum_ch1_rgb[0]) << 16) | (to_u8_c(mat->illum_ch1_rgb[1]) << 8) | to_u8_c(mat->illum_ch1_rgb[2]);
+			dp.change_colors_packed[1] = (to_u8_c(mat->illum_ch2_rgb[0]) << 16) | (to_u8_c(mat->illum_ch2_rgb[1]) << 8) | to_u8_c(mat->illum_ch2_rgb[2]);
+			dp.extra_flags |= VK_WEXTRA_ILLUM_3_CHANNEL;
+		}
 		if (mat && mat->is_transparent_only)
 		{
 			if (mat->has_zero_pixel_constants)
@@ -4244,9 +4875,9 @@ static void submit_geometry_section_parts(
 						dp.detail_scales[2] = -scroll * 0.7f;
 						dp.detail_scales[3] = -scroll * 0.35f * 0.7f;
 					}
-					else if (!base_is_unit && det0_is_unit)
+					else if (mat->det0_is_mask || (!base_is_unit && det0_is_unit))
 					{
-						/* Tiled scrolling base + static 1x1 mask in det0 */
+						/* Tiled scrolling base + static 1x1 mask in det0 (e.g. zanzibar_waves) */
 						dp.base_uv_scale[2] += scroll;
 						dp.base_uv_scale[3] += scroll * 0.35f;
 					}
@@ -4281,11 +4912,13 @@ static void submit_geometry_section_parts(
 		else if (mat && mat->is_plasma_shield && not_sky)
 		{
 			object_datum const *sobj = (extern_info && extern_info->context != NONE) ? object_try_and_get(extern_info->context) : NULL;
+			bool sobj_is_unit = (sobj != NULL && extern_info != NULL && extern_info->context != NONE) &&
+				((FLAG(object_get_type(extern_info->context)) & _object_mask_unit) != 0);
 			float shield_vit = sobj ? sobj->object.shield_vitality : (extern_info ? ((float)extern_info->effect_amount / 255.0f) : 0.5f);
 			float shield_dmg = sobj ? sobj->object.current_shield_damage : 0.65f;
 			if (!is_finite_float(shield_vit)) shield_vit = 0.5f;
 			if (!is_finite_float(shield_dmg)) shield_dmg = 0.0f;
-			if (!mat->is_overshield && sobj && shield_dmg <= 0.001f && shield_vit <= 1.0f)
+			if (sobj_is_unit && !mat->is_overshield && shield_dmg <= 0.001f && shield_vit <= 1.0f)
 			{
 				continue;
 			}
@@ -4296,7 +4929,17 @@ static void submit_geometry_section_parts(
 			float inner_r = 1.0f, inner_g = 0.86f, inner_b = 0.22f;
 			float core_r = 1.0f, core_g = 0.98f, core_b = 0.85f;
 			float strength = 0.5f;
-			if (mat->is_overshield || shield_vit > 1.0f)
+			if (!sobj_is_unit)
+			{
+				strength = 0.72f;
+				if (mat->has_shield_pc)
+				{
+					outer_r = mat->shield_pc_rgb[0][0]; outer_g = mat->shield_pc_rgb[0][1]; outer_b = mat->shield_pc_rgb[0][2];
+					inner_r = mat->shield_pc_rgb[1][0]; inner_g = mat->shield_pc_rgb[1][1]; inner_b = mat->shield_pc_rgb[1][2];
+					core_r  = mat->shield_pc_rgb[2][0]; core_g  = mat->shield_pc_rgb[2][1]; core_b  = mat->shield_pc_rgb[2][2];
+				}
+			}
+			else if (mat->is_overshield || shield_vit > 1.0f)
 			{
 				strength = std::min<float>(0.85f, std::max<float>(0.30f, (shield_vit - 1.0f) * 0.85f + 0.35f)) * (base_params.is_first_person ? 0.42f : 1.0f);
 				if (is_elite_sh)
@@ -4344,15 +4987,15 @@ static void submit_geometry_section_parts(
 			{
 				obj_org = render.camera.position;
 			}
-			float s0 = mat->is_overshield ? 7.5f : 15.0f;
-			float s1 = mat->is_overshield ? 5.0f : 10.0f;
+			float s0 = !sobj_is_unit ? 8.0f : (mat->is_overshield ? 7.5f : 15.0f);
+			float s1 = !sobj_is_unit ? 5.5f : (mat->is_overshield ? 5.0f : 10.0f);
 			float t_sh = (float)render_time_get();
 			dp.pipeline_mode = mat->is_two_sided ? VK_WORLD_TRANSPARENT_ADD_TWOSIDED : VK_WORLD_TRANSPARENT_ADD;
 			dp.flags = VK_WFLAG_UNLIT | VK_WFLAG_IS_ADDITIVE | VK_WFLAG_ADD_ONE_ONE | VK_WFLAG_PLASMA_SHIELD |
 				((dp.tex_diffuse >= VK_TEX_USER_FIRST) ? VK_WFLAG_HAS_DIFFUSE : 0u);
 			dp.casts_shadow = false;
 			dp.tint[0] = outer_r; dp.tint[1] = outer_g; dp.tint[2] = outer_b; dp.tint[3] = strength * alpha;
-			dp.emissive_color[0] = inner_r; dp.emissive_color[1] = inner_g; dp.emissive_color[2] = inner_b; dp.emissive_color[3] = mat->is_overshield ? 0.45f : 0.90f;
+			dp.emissive_color[0] = inner_r; dp.emissive_color[1] = inner_g; dp.emissive_color[2] = inner_b; dp.emissive_color[3] = !sobj_is_unit ? 0.65f : (mat->is_overshield ? 0.45f : 0.90f);
 			dp.spec_color_str[0] = core_r; dp.spec_color_str[1] = core_g; dp.spec_color_str[2] = core_b; dp.spec_color_str[3] = mat->is_overshield ? 2.6f : 2.0f;
 			dp.bump_illum_scales[0] = obj_org.x; dp.bump_illum_scales[1] = obj_org.y; dp.bump_illum_scales[2] = obj_org.z; dp.bump_illum_scales[3] = t_sh;
 			dp.base_uv_scale[0] = s0; dp.base_uv_scale[1] = s1;
@@ -4391,16 +5034,80 @@ static void submit_geometry_section_parts(
 			dp.extra_flags |= VK_WEXTRA_ALPHA_TEST_IN_ILLUM;
 			dp.flags &= ~VK_WFLAG_ALPHA_TEST_IN_BUMP;
 		}
+		if (mat && mat->illum_green_mask)
+		{
+			dp.extra_flags |= VK_WEXTRA_ILLUM_GREEN_MASK;
+		}
+		if (mat && mat->is_illum_3_channel && !mat->has_change_color && !mat->is_overlay)
+		{
+			dp.extra_flags |= VK_WEXTRA_ILLUM_3_CHANNEL;
+		}
 		dp.render_time = (float)render_time_get();
+
+		if (mat && mat->is_sun_volume)
+		{
+			dp.pipeline_mode = not_sky ? VK_WORLD_TRANSPARENT_ADD_TWOSIDED : VK_WORLD_SKY_ADD;
+			dp.extra_flags = VK_WEXTRA_SUN_VOLUME;
+			dp.flags = (not_sky ? 0u : VK_WFLAG_IS_SKY) | VK_WFLAG_UNLIT | VK_WFLAG_IS_ADDITIVE | VK_WFLAG_ADD_ONE_ONE |
+				((mat->diffuse_vk >= VK_TEX_USER_FIRST) ? VK_WFLAG_HAS_DIFFUSE : 0u) |
+				((mat->detail0_vk >= VK_TEX_USER_FIRST) ? VK_WFLAG_HAS_DETAIL0 : 0u) |
+				(mat->diffuse_is_luma_only ? VK_WFLAG_LUMA_ALPHA : 0u) |
+				(mat->detail0_is_luma_only ? VK_WFLAG_DETAIL0_LUMA_ALPHA : 0u);
+			dp.tex_diffuse = mat->diffuse_vk;
+			dp.tex_detail0 = mat->detail0_vk;
+			dp.base_uv_scale[0] = mat->base_uv_scale[0];
+			dp.base_uv_scale[1] = mat->base_uv_scale[1];
+			dp.base_uv_scale[2] = mat->base_uv_scale[2];
+			dp.base_uv_scale[3] = mat->base_uv_scale[3];
+			dp.detail_scales[0] = mat->detail_scales[0];
+			dp.detail_scales[1] = mat->detail_scales[1];
+			dp.tint[0] = mat->sun_vol_tint[0];
+			dp.tint[1] = mat->sun_vol_tint[1];
+			dp.tint[2] = mat->sun_vol_tint[2];
+			dp.tint[3] = mat->sun_vol_tint[3] * alpha;
+			dp.casts_shadow = false;
+			submit_part(dp);
+			continue;
+		}
 
 		if (not_sky && !is_active_camo && mat && !mat->is_plasma_shield)
 		{
-			/* Water refraction + animated dual-normal ripples + Fresnel cubemap/sky reflection */
+			/* DX6 EMBM water refraction + dual-scrolling signed bumps + Fresnel LUT/cubemap/sky reflection */
 			if (mat->is_water)
 			{
+				float embm_m[4] = { 1.0f, 0.0f, 0.0f, 1.0f };
+				oh2_water_compute_bump_matrix(render.camera.forward.i, render.camera.forward.j, 0.0f, embm_m);
 				dp.pipeline_mode = mat->is_two_sided ? VK_WORLD_TRANSPARENT_ALPHA_TWOSIDED : VK_WORLD_TRANSPARENT_ALPHA;
 				dp.extra_flags |= VK_WEXTRA_WATER_REFRACT;
 				dp.flags &= ~(VK_WFLAG_UNLIT | VK_WFLAG_MULTI_LAYER_TRANS | VK_WFLAG_IS_ADDITIVE | VK_WFLAG_ADD_ONE_ONE | VK_WFLAG_PREMULT_ALPHA);
+				dp.tex_bump = mat->bump_vk;
+				dp.tex_envmap = mat->envmap_vk;
+				dp.tex_detail0 = mat->water_fresnel_vk;
+				dp.tex_diffuse = (mat->water_2d_refl_vk >= VK_TEX_USER_FIRST) ? mat->water_2d_refl_vk : mat->water_2d_plane_vk;
+				if (mat->bump_vk >= VK_TEX_USER_FIRST) dp.flags |= VK_WFLAG_HAS_BUMP;
+				if (mat->envmap_vk >= VK_TEX_USER_FIRST) dp.flags |= VK_WFLAG_HAS_CUBE_MAP;
+				dp.detail_scales[0] = embm_m[0];
+				dp.detail_scales[1] = embm_m[1];
+				dp.detail_scales[2] = 0.25f;
+				dp.detail_scales[3] = 0.08f;
+				dp.emissive_color[0] = 1.0f;
+				dp.emissive_color[1] = 1.0f;
+				dp.emissive_color[2] = 1.0f;
+				dp.emissive_color[3] = 0.25f;
+				dp.spec_color_str[0] = 1.0f;
+				dp.spec_color_str[1] = 0.96f;
+				dp.spec_color_str[2] = 0.88f;
+				dp.spec_color_str[3] = 32.0f;
+				uint32_t wbits = 0u;
+				if (mat->water_2d_refl_vk >= VK_TEX_USER_FIRST) wbits |= 1u;
+				else if (mat->water_2d_plane_vk >= VK_TEX_USER_FIRST) wbits |= 2u;
+				if (mat->water_fresnel_vk >= VK_TEX_USER_FIRST) wbits |= 4u;
+				dp.env_fresnel_packed = wbits;
+				{
+					uint32_t w_n = (uint32_t)VK_TEX_ADDR_WRAP | ((uint32_t)VK_TEX_ADDR_WRAP << 2);
+					uint32_t c_n = (uint32_t)VK_TEX_ADDR_CLAMP | ((uint32_t)VK_TEX_ADDR_CLAMP << 2);
+					dp.sampler_addr_packed = 0x80000000u | (w_n << 0) | (c_n << 4) | (w_n << 8) | (c_n << 12) | (w_n << 16) | (c_n << 20);
+				}
 				dp.casts_shadow = false;
 			}
 			/* Opaque/alpha-test self-illumination bloom mask into scene_image.a */
@@ -4419,8 +5126,75 @@ static void submit_geometry_section_parts(
 				submit_part(dp_z);
 			}
 
-			/* Base pass (optional premultiplied Fresnel hologram base) */
-			if (mat->has_holo_base_fresnel)
+			/* Base pass (optional premultiplied Fresnel hologram base or plasma_mask_offset Energy Sword) */
+			if (mat->is_plasma_mask_offset)
+			{
+				float pmo_pow = mat->pmo_power;
+				if (pmo_pow <= 0.01f)
+				{
+					pmo_pow = 1.0f;
+					if (extern_info && extern_info->context_interface && extern_info->context != NONE)
+					{
+						float ton = extern_info->context_interface(extern_info->context, _string_id_turned_on);
+						if (is_finite_float(ton))
+						{
+							if (ton > 0.001f)
+							{
+								pmo_pow = std::min<float>(1.0f, ton);
+							}
+							else
+							{
+								float max_ov = 0.0f;
+								for (size_t ui = 0; ui < mat->overlay_inputs.size(); ui++)
+								{
+									float ov = extern_info->context_interface(extern_info->context, mat->overlay_inputs[ui]);
+									if (is_finite_float(ov) && ov > max_ov) max_ov = ov;
+								}
+								if (max_ov > 0.001f) pmo_pow = std::min<float>(1.0f, max_ov);
+								else if (!mat->overlay_inputs.empty()) pmo_pow = 0.0f;
+							}
+						}
+					}
+				}
+				if (pmo_pow <= 0.001f) continue;
+				float t_pmo = (float)render_time_get();
+				dp.pipeline_mode = VK_WORLD_TRANSPARENT_ADD_TWOSIDED;
+				dp.extra_flags = VK_WEXTRA_PLASMA_MASK_OFFSET;
+				dp.flags = VK_WFLAG_UNLIT | VK_WFLAG_IS_ADDITIVE | VK_WFLAG_ADD_ONE_ONE |
+					((mat->pmo_t0_vk >= VK_TEX_USER_FIRST) ? VK_WFLAG_HAS_DIFFUSE : 0u) |
+					((mat->pmo_t1_vk >= VK_TEX_USER_FIRST) ? VK_WFLAG_HAS_DETAIL0 : 0u) |
+					((mat->pmo_t2_vk >= VK_TEX_USER_FIRST) ? VK_WFLAG_HAS_DETAIL_BLEND : 0u) |
+					((mat->pmo_t3_vk >= VK_TEX_USER_FIRST) ? VK_WFLAG_HAS_ILLUM : 0u);
+				dp.tex_diffuse = mat->pmo_t0_vk;
+				dp.tex_detail0 = mat->pmo_t1_vk;
+				dp.tex_detail1 = mat->pmo_t2_vk;
+				dp.tex_illum = mat->pmo_t3_vk;
+				dp.base_uv_scale[0] = mat->pmo_t0_uv[0];
+				dp.base_uv_scale[1] = mat->pmo_t0_uv[1];
+				dp.base_uv_scale[2] = mat->pmo_t0_uv[2] + fmodf(t_pmo * 0.42f, 1.0f);
+				dp.base_uv_scale[3] = mat->pmo_t0_uv[3] + fmodf(t_pmo * 0.27f, 1.0f);
+				dp.detail_scales[0] = mat->pmo_t1_uv[0];
+				dp.detail_scales[1] = mat->pmo_t1_uv[1];
+				dp.detail_scales[2] = mat->pmo_t1_uv[2] - fmodf(t_pmo * 0.31f, 1.0f);
+				dp.detail_scales[3] = mat->pmo_t1_uv[3] + fmodf(t_pmo * 0.19f, 1.0f);
+				dp.tint[0] = mat->pmo_arc_rgb[0];
+				dp.tint[1] = mat->pmo_arc_rgb[1];
+				dp.tint[2] = mat->pmo_arc_rgb[2];
+				dp.tint[3] = alpha * pmo_pow;
+				dp.emissive_color[0] = mat->pmo_base_rgb[0];
+				dp.emissive_color[1] = mat->pmo_base_rgb[1];
+				dp.emissive_color[2] = mat->pmo_base_rgb[2];
+				dp.emissive_color[3] = 1.0f;
+				dp.spec_color_str[0] = mat->pmo_noise1_scale;
+				dp.spec_color_str[1] = mat->pmo_noise0_mix;
+				dp.spec_color_str[2] = 0.0f;
+				dp.spec_color_str[3] = 1.0f;
+				uint32_t w_n = (uint32_t)VK_TEX_ADDR_WRAP | ((uint32_t)VK_TEX_ADDR_WRAP << 2);
+				uint32_t c_n = (uint32_t)VK_TEX_ADDR_CLAMP | ((uint32_t)VK_TEX_ADDR_CLAMP << 2);
+				dp.sampler_addr_packed = 0x80000000u | (w_n << 0) | (c_n << 4) | (w_n << 8) | (w_n << 12) | (c_n << 16) | (c_n << 20);
+				dp.casts_shadow = false;
+			}
+			else if (mat->has_holo_base_fresnel)
 			{
 				dp.pipeline_mode = mat->is_two_sided ? VK_WORLD_TRANSPARENT_PREMULT_TWOSIDED : VK_WORLD_TRANSPARENT_PREMULT;
 				dp.extra_flags = VK_WEXTRA_HOLO_BASE_FRESNEL;
@@ -4508,9 +5282,14 @@ static void submit_geometry_section_parts(
 				vk_world_draw_params dp_b = dp;
 				dp_b.pipeline_mode = mat->is_two_sided ? VK_WORLD_BLOOM_ALPHA_TWOSIDED : VK_WORLD_BLOOM_ALPHA;
 				uint32_t preserve_at_flags = dp.flags & (VK_WFLAG_ALPHA_TEST | VK_WFLAG_ALPHA_TEST_IN_BUMP);
-				uint32_t preserve_at_extra = dp.extra_flags & VK_WEXTRA_ALPHA_TEST_IN_ILLUM;
+				uint32_t preserve_at_extra = dp.extra_flags & (VK_WEXTRA_ALPHA_TEST_IN_ILLUM | VK_WEXTRA_ILLUM_GREEN_MASK | VK_WEXTRA_ILLUM_3_CHANNEL | VK_WEXTRA_PLASMA_MASK_OFFSET);
 				dp_b.extra_flags = VK_WEXTRA_BLOOM_ALPHA | preserve_at_extra;
-				if (mat->illum_vk >= VK_TEX_USER_FIRST && !mat->alpha_test_in_illum && preserve_at_flags == 0u && preserve_at_extra == 0u)
+				if (mat->is_plasma_mask_offset)
+				{
+					dp_b.tex_illum = mat->pmo_t3_vk;
+					dp_b.flags = VK_WFLAG_UNLIT | ((mat->pmo_t3_vk >= VK_TEX_USER_FIRST) ? VK_WFLAG_HAS_ILLUM : 0u);
+				}
+				else if (mat->illum_vk >= VK_TEX_USER_FIRST && !mat->alpha_test_in_illum && preserve_at_flags == 0u && (preserve_at_extra & VK_WEXTRA_ALPHA_TEST_IN_ILLUM) == 0u)
 				{
 					/* Opaque Layer 17 material: bloom strictly from self-illumination mask */
 					dp_b.tex_diffuse = mat->illum_vk;
@@ -4521,6 +5300,7 @@ static void submit_geometry_section_parts(
 					dp_b.emissive_color[0] = mat->emissive_color[0];
 					dp_b.emissive_color[1] = mat->emissive_color[1];
 					dp_b.emissive_color[2] = mat->emissive_color[2];
+					dp_b.flags = VK_WFLAG_UNLIT | preserve_at_flags | ((dp_b.tex_diffuse >= VK_TEX_USER_FIRST) ? VK_WFLAG_HAS_DIFFUSE : 0u);
 				}
 				else
 				{
@@ -4528,8 +5308,8 @@ static void submit_geometry_section_parts(
 					dp_b.emissive_color[0] = mat->is_transparent_only ? mat->trans_tint[0] : mat->bloom_emissive_rgb[0];
 					dp_b.emissive_color[1] = mat->is_transparent_only ? mat->trans_tint[1] : mat->bloom_emissive_rgb[1];
 					dp_b.emissive_color[2] = mat->is_transparent_only ? mat->trans_tint[2] : mat->bloom_emissive_rgb[2];
+					dp_b.flags = VK_WFLAG_UNLIT | preserve_at_flags | ((dp_b.tex_diffuse >= VK_TEX_USER_FIRST) ? VK_WFLAG_HAS_DIFFUSE : 0u);
 				}
-				dp_b.flags = VK_WFLAG_UNLIT | preserve_at_flags | ((dp_b.tex_diffuse >= VK_TEX_USER_FIRST) ? VK_WFLAG_HAS_DIFFUSE : 0u);
 				dp_b.casts_shadow = false;
 				submit_part(dp_b);
 			}
@@ -4922,7 +5702,7 @@ static void submit_3d_scene(void)
 			{
 				if (is_inst && vs->lightmap_instance_index < (unsigned long)lm_group->instance_render_infos.count)
 				{
-					lightmap_geometry_render_info const *ri = TAG_BLOCK_GET_ELEMENT(&lm_group->instance_render_infos, vs->lightmap_instance_index, lightmap_geometry_render_info);
+					structure_lightmap_render_info const *ri = TAG_BLOCK_GET_ELEMENT(&lm_group->instance_render_infos, vs->lightmap_instance_index, structure_lightmap_render_info);
 					if (vs->lighting_model != _lighting_model_vertex && ri && ri->bitmap_index >= 0)
 					{
 						uint32_t const *pal = NULL;
@@ -4936,7 +5716,7 @@ static void submit_3d_scene(void)
 				}
 				else if (!is_inst && vs->section_index < (unsigned long)lm_group->cluster_render_infos.count)
 				{
-					lightmap_geometry_render_info const *ri = TAG_BLOCK_GET_ELEMENT(&lm_group->cluster_render_infos, vs->section_index, lightmap_geometry_render_info);
+					structure_lightmap_render_info const *ri = TAG_BLOCK_GET_ELEMENT(&lm_group->cluster_render_infos, vs->section_index, structure_lightmap_render_info);
 					if (ri && ri->bitmap_index >= 0)
 					{
 						uint32_t const *pal = NULL;
@@ -5110,7 +5890,7 @@ static void submit_3d_scene(void)
 				ol.rim_col[0] = 0.25f; ol.rim_col[1] = 0.28f; ol.rim_col[2] = 0.34f;
 				sec_params.obj_light_index = vk_renderer_add_world_obj_light(&ol);
 			}
-			bool strip_default = TEST_BIT(vs->flags, _render_visible_section_is_strip_bit);
+			bool strip_default = TEST_BIT(vs->flags, _render_visible_section_object_bit);
 			bool is_camo_sec = false;
 			if (is_obj && vs->model_group_index != k_render_visible_section_model_group_none)
 			{
@@ -5120,7 +5900,7 @@ static void submit_3d_scene(void)
 					is_camo_sec = true;
 				}
 			}
-			submit_geometry_section_parts(gsec, materials, sec_params, is_sky_sec, strip_default, lm_vk, hvl, hid, vs->alpha, false, vs->extern_info, is_camo_sec, effect_shader_index);
+			submit_geometry_section_parts(gsec, materials, sec_params, is_sky_sec, strip_default, lm_vk, hvl, hid, vs->alpha, false, vs->extern_info, is_camo_sec, effect_shader_index, !is_obj, is_inst ? (long)vs->lightmap_instance_index : NONE);
 		}
 	}
 
@@ -5138,7 +5918,7 @@ static void submit_3d_scene(void)
 			int lm_vk = 0;
 			if (lm_group && lm_bm_group != NONE && ci < lm_group->cluster_render_infos.count)
 			{
-				lightmap_geometry_render_info const *ri = TAG_BLOCK_GET_ELEMENT(&lm_group->cluster_render_infos, ci, lightmap_geometry_render_info);
+				structure_lightmap_render_info const *ri = TAG_BLOCK_GET_ELEMENT(&lm_group->cluster_render_infos, ci, structure_lightmap_render_info);
 				if (ri && ri->bitmap_index >= 0)
 				{
 					uint32_t const *pal = NULL;
@@ -5152,7 +5932,7 @@ static void submit_3d_scene(void)
 			bool hvl = false, hid = false;
 			if (unpack_geometry_section_vertices(&cdata->section, &cl->section_info, comp, NULL, NULL, NONE, 0, NULL, 0, NULL, 0, NULL, NULL, hvl, hid, g_world_vert_scratch))
 			{
-				submit_geometry_section_parts(&cdata->section, &sbsp->materials, base, false, false, lm_vk, hvl, hid, 255);
+				submit_geometry_section_parts(&cdata->section, &sbsp->materials, base, false, false, lm_vk, hvl, hid, 255, false, NULL, false, NONE, true, NONE);
 			}
 		}
 
@@ -5177,7 +5957,7 @@ static void submit_3d_scene(void)
 			long b_inc_voff = 0, b_col_voff = 0;
 			if (lm_group && lm_bm_group != NONE && ii < lm_group->instance_render_infos.count)
 			{
-				lightmap_geometry_render_info const *ri = TAG_BLOCK_GET_ELEMENT(&lm_group->instance_render_infos, ii, lightmap_geometry_render_info);
+				structure_lightmap_render_info const *ri = TAG_BLOCK_GET_ELEMENT(&lm_group->instance_render_infos, ii, structure_lightmap_render_info);
 				if (ri && ri->bitmap_index >= 0)
 				{
 					uint32_t const *pal = NULL;
@@ -5192,7 +5972,7 @@ static void submit_3d_scene(void)
 			bool hvl = false, hid = false;
 			if (unpack_geometry_section_vertices(&rdata->section, &def->section_info, comp, &inst->world_transform, NULL, NONE, 0, b_inc_vb, b_inc_voff, b_col_vb, b_col_voff, NULL, NULL, hvl, hid, g_world_vert_scratch))
 			{
-				submit_geometry_section_parts(&rdata->section, &sbsp->materials, base, false, false, lm_vk, hvl, hid, 255);
+				submit_geometry_section_parts(&rdata->section, &sbsp->materials, base, false, false, lm_vk, hvl, hid, 255, false, NULL, false, NONE, true, ii);
 			}
 		}
 	}
@@ -5283,6 +6063,140 @@ static void submit_3d_scene(void)
 		}
 	}
 
+	/* 4.6) Native planar/ocean water (bsp->water_definitions, DX6 EMBM matrices & tints) */
+	if (!game_is_ui_shell() && global_structure_bsp != NULL && global_structure_bsp->water_definitions.count > 0 && c_water_renderer::m_render_water_enable)
+	{
+		s_water_definition const *water = TAG_BLOCK_GET_ELEMENT(&global_structure_bsp->water_definitions, 0, s_water_definition);
+		if (water && water->field_of_view > 0.001f && water->far_z > 1.0f && water->shader.index != NONE)
+		{
+			int w_pm = VK_WORLD_TRANSPARENT_ALPHA_TWOSIDED;
+			uint32_t w_fl = 0u;
+			s_cached_shader_mat const *wmat = resolve_shader_material(water->shader.index, _geometry_part_type_transparent, false, w_pm, w_fl);
+			if (wmat)
+			{
+				float cam_x = render.camera.position.x;
+				float cam_y = render.camera.position.y;
+				float cam_z = render.camera.position.z;
+				float water_z = water->height - water->dynamic_height_bias * fabsf(cam_z - water->height);
+				float far_z = std::min<float>(std::max<float>(water->far_z, 32.0f), 1024.0f);
+				bool has_bounds = (water->center_and_extents.k > 1.0f && water->center_and_extents.l > 1.0f);
+				float min_x = has_bounds ? std::max<float>(water->center_and_extents.i - water->center_and_extents.k, cam_x - far_z) : (cam_x - far_z);
+				float max_x = has_bounds ? std::min<float>(water->center_and_extents.i + water->center_and_extents.k, cam_x + far_z) : (cam_x + far_z);
+				float min_y = has_bounds ? std::max<float>(water->center_and_extents.j - water->center_and_extents.l, cam_y - far_z) : (cam_y - far_z);
+				float max_y = has_bounds ? std::min<float>(water->center_and_extents.j + water->center_and_extents.l, cam_y + far_z) : (cam_y + far_z);
+				if (max_x > min_x + 0.5f && max_y > min_y + 0.5f)
+				{
+					int const kN = 24;
+					g_world_vert_scratch.clear();
+					g_world_idx_scratch.clear();
+					g_world_vert_scratch.reserve((size_t)(kN + 1) * (size_t)(kN + 1));
+					g_world_idx_scratch.reserve((size_t)kN * (size_t)kN * 6);
+					float uv_sx = (fabsf(wmat->water_vc0[0]) > 0.01f) ? wmat->water_vc0[0] : 0.15f;
+					float uv_sy = (fabsf(wmat->water_vc0[1]) > 0.01f) ? wmat->water_vc0[1] : 0.15f;
+					for (int gy = 0; gy <= kN; gy++)
+					{
+						float ty = (float)gy / (float)kN;
+						float py = has_bounds
+							? (min_y + (max_y - min_y) * ty)
+							: (cam_y + (ty * 2.0f - 1.0f) * (ty * 2.0f - 1.0f) * (ty * 2.0f - 1.0f) * far_z);
+						for (int gx = 0; gx <= kN; gx++)
+						{
+							float tx = (float)gx / (float)kN;
+							float px = has_bounds
+								? (min_x + (max_x - min_x) * tx)
+								: (cam_x + (tx * 2.0f - 1.0f) * (tx * 2.0f - 1.0f) * (tx * 2.0f - 1.0f) * far_z);
+							vk_world_vertex v = {};
+							v.px = px; v.py = py; v.pz = water_z;
+							v.nx = 0.0f; v.ny = 0.0f; v.nz = 1.0f;
+							v.tx = 1.0f; v.ty = 0.0f; v.tz = 0.0f;
+							v.bx = 0.0f; v.by = 1.0f; v.bz = 0.0f;
+							v.u0 = px * uv_sx;
+							v.v0 = py * uv_sy;
+							v.r = 1.0f; v.g = 1.0f; v.b = 1.0f; v.a = 1.0f;
+							g_world_vert_scratch.push_back(v);
+						}
+					}
+					for (int gy = 0; gy < kN; gy++)
+					{
+						for (int gx = 0; gx < kN; gx++)
+						{
+							uint32_t i0 = (uint32_t)(gy * (kN + 1) + gx);
+							uint32_t i1 = i0 + 1;
+							uint32_t i2 = i0 + (uint32_t)(kN + 1);
+							uint32_t i3 = i2 + 1;
+							g_world_idx_scratch.push_back(i0);
+							g_world_idx_scratch.push_back(i1);
+							g_world_idx_scratch.push_back(i3);
+							g_world_idx_scratch.push_back(i0);
+							g_world_idx_scratch.push_back(i3);
+							g_world_idx_scratch.push_back(i2);
+						}
+					}
+					float embm_m[4] = { 1.0f, 0.0f, 0.0f, 1.0f };
+					float sun_dir[3] = { 0.35f, 0.45f, 0.82f };
+					oh2_water_compute_bump_matrix(render.camera.forward.i, render.camera.forward.j, water->rotate_offset, embm_m);
+					oh2_water_compute_sun_dir(water->sun_direction_heading, water->sun_direction_pitch, sun_dir);
+					vk_world_draw_params wdp = base;
+					wdp.pipeline_mode = VK_WORLD_TRANSPARENT_ALPHA_TWOSIDED;
+					wdp.extra_flags = VK_WEXTRA_WATER_REFRACT | VK_WEXTRA_WATER_OCEAN;
+					wdp.flags = ((wmat->bump_vk >= VK_TEX_USER_FIRST) ? VK_WFLAG_HAS_BUMP : 0u) |
+						((wmat->envmap_vk >= VK_TEX_USER_FIRST) ? VK_WFLAG_HAS_CUBE_MAP : 0u);
+					wdp.tex_bump = wmat->bump_vk;
+					wdp.tex_envmap = wmat->envmap_vk;
+					wdp.tex_detail0 = wmat->water_fresnel_vk;
+					wdp.tex_diffuse = (wmat->water_2d_refl_vk >= VK_TEX_USER_FIRST) ? wmat->water_2d_refl_vk : wmat->water_2d_plane_vk;
+					wdp.base_uv_scale[0] = 0.01f;
+					wdp.base_uv_scale[1] = 0.01f;
+					wdp.base_uv_scale[2] = sun_dir[0];
+					wdp.base_uv_scale[3] = sun_dir[1];
+					wdp.detail_scales[0] = embm_m[0];
+					wdp.detail_scales[1] = embm_m[1];
+					wdp.detail_scales[2] = water->reflection_bump_scale;
+					wdp.detail_scales[3] = water->refraction_bump_scale;
+					wdp.bump_illum_scales[0] = 1.0f;
+					wdp.bump_illum_scales[1] = 1.0f;
+					wdp.bump_illum_scales[2] = far_z;
+					wdp.bump_illum_scales[3] = 0.0f;
+					wdp.tint[0] = water->refraction_tint.red;
+					wdp.tint[1] = water->refraction_tint.green;
+					wdp.tint[2] = water->refraction_tint.blue;
+					wdp.tint[3] = 0.90f;
+					wdp.emissive_color[0] = water->reflection_tint.red;
+					wdp.emissive_color[1] = water->reflection_tint.green;
+					wdp.emissive_color[2] = water->reflection_tint.blue;
+					wdp.emissive_color[3] = water->fresnel_scale;
+					wdp.spec_color_str[0] = water->sun_spot_color.red;
+					wdp.spec_color_str[1] = water->sun_spot_color.green;
+					wdp.spec_color_str[2] = water->sun_spot_color.blue;
+					wdp.spec_color_str[3] = water->sun_specular_power;
+					uint32_t wbits = 0u;
+					if (wmat->water_2d_refl_vk >= VK_TEX_USER_FIRST) wbits |= 1u;
+					else if (wmat->water_2d_plane_vk >= VK_TEX_USER_FIRST) wbits |= 2u;
+					if (wmat->water_fresnel_vk >= VK_TEX_USER_FIRST) wbits |= 4u;
+					float hsum = water->horizon_color.red + water->horizon_color.green + water->horizon_color.blue;
+					if (hsum > 0.01f)
+					{
+						uint32_t hr = (uint32_t)std::min<int>(255, std::max<int>(0, (int)(water->horizon_color.red * 255.0f + 0.5f)));
+						uint32_t hg = (uint32_t)std::min<int>(255, std::max<int>(0, (int)(water->horizon_color.green * 255.0f + 0.5f)));
+						uint32_t hb = (uint32_t)std::min<int>(255, std::max<int>(0, (int)(water->horizon_color.blue * 255.0f + 0.5f)));
+						wdp.env_tint_para = (hr << 16) | (hg << 8) | hb;
+						wbits |= 8u;
+					}
+					wdp.env_fresnel_packed = wbits;
+					{
+						uint32_t w_n = (uint32_t)VK_TEX_ADDR_WRAP | ((uint32_t)VK_TEX_ADDR_WRAP << 2);
+						uint32_t c_n = (uint32_t)VK_TEX_ADDR_CLAMP | ((uint32_t)VK_TEX_ADDR_CLAMP << 2);
+						wdp.sampler_addr_packed = 0x80000000u | (w_n << 0) | (c_n << 4) | (w_n << 8) | (c_n << 12) | (w_n << 16) | (c_n << 20);
+					}
+					wdp.render_time = (float)render_time_get();
+					wdp.casts_shadow = false;
+					vk_renderer_submit_3d_mesh(&wdp, g_world_vert_scratch.data(), (uint32_t)g_world_vert_scratch.size(),
+						g_world_idx_scratch.data(), (uint32_t)g_world_idx_scratch.size());
+				}
+			}
+		}
+	}
+
 	/* 4.75) Native Weather (rain streaks, snow/ash/debris particles, wind background plates) */
 	if (!game_is_ui_shell() && global_structure_bsp != NULL && render_weather_particle_systems_enabled)
 	{
@@ -5296,6 +6210,7 @@ static void submit_3d_scene(void)
 		c_render_primitive_list::reset_primitive_list(_visibility_collection_type_camera);
 		if (!game_is_ui_shell())
 		{
+			std::unordered_set<long> visited_objs;
 			c_visibility_collection *cam_col = visibility_collection_get_global_camera_collection();
 			if (cam_col && cam_col->get_objects())
 			{
@@ -5304,7 +6219,20 @@ static void submit_3d_scene(void)
 				{
 					long obj_idx = cam_col->get_objects()->get_item((short)oi);
 					unsigned long obj_flags = cam_col->get_objects()->get_flags((short)oi);
+					visited_objs.insert(obj_idx);
 					submit_visible_object_attachments_recurse(_visibility_collection_type_camera, obj_idx, obj_flags, 0);
+				}
+			}
+			/* Model-less projectiles (e.g. plasma bolts) carry [MGS2] light volumes without a hlmt and can be culled from cam_col->get_objects(). */
+			{
+				c_object_iterator<object_datum> proj_it;
+				proj_it.begin(_object_mask_projectile, 0);
+				while (proj_it.next())
+				{
+					long pidx = proj_it.get_index();
+					if (visited_objs.find(pidx) != visited_objs.end()) continue;
+					widgets_submit(_visibility_collection_type_camera, pidx, 0);
+					render_submit_lens_flares_and_light_volumes(_visibility_collection_type_camera, pidx);
 				}
 			}
 			liquid_render_submit_all();
@@ -5493,6 +6421,7 @@ struct s_particle_batch_state
 	bool is_additive;
 	bool is_add_one_one;
 	bool is_luma_only;
+	bool is_distortion;
 	bool has_crossfade;
 	real_matrix4x3 local_to_world;
 	bool has_xform;
@@ -5523,6 +6452,7 @@ enum { k_max_decal_vb_slots = 1024 };
 struct s_decal_vb_slot
 {
 	bool in_use;
+	long decal_index;
 	std::vector<byte> bytes;
 };
 static s_decal_vb_slot g_decal_vb_slots[k_max_decal_vb_slots];
@@ -5560,6 +6490,15 @@ static bool evict_oldest_non_permanent_decal(void)
 
 	long victim = (oldest_unlocked != NONE) ? oldest_unlocked : oldest_any;
 	if (victim == NONE) return false;
+	for (long i = 0; i < k_max_decal_vb_slots; i++)
+	{
+		if (g_decal_vb_slots[i].decal_index == victim)
+		{
+			g_decal_vb_slots[i].in_use = false;
+			g_decal_vb_slots[i].decal_index = NONE;
+			g_decal_vb_slots[i].bytes.clear();
+		}
+	}
 	decal_delete(victim);
 	return true;
 }
@@ -5589,7 +6528,15 @@ void rasterizer_decals_update_function_pointers(long)
 		decal_delete(to_delete[i]);
 	}
 }
-void rasterizer_decal_update_index(long) {}
+void rasterizer_decal_update_index(long decal_index)
+{
+	if (!global_decal_data || !global_decal_data->valid || decal_index == NONE) return;
+	decal_datum const *d = (decal_datum const *)datum_try_and_get(global_decal_data, decal_index);
+	if (d && d->master_decal_index == decal_index && d->cache_index >= 0 && d->cache_index < k_max_decal_vb_slots)
+	{
+		g_decal_vb_slots[d->cache_index].decal_index = decal_index;
+	}
+}
 void rasterizer_decal_check_index(long) {}
 void rasterizer_decal_vertices_begin_update(void) {}
 void rasterizer_decal_vertices_end_update(void) {}
@@ -5600,6 +6547,7 @@ void rasterizer_decal_clear_at_cache_index(long cache_index)
 	if (cache_index >= 0 && cache_index < k_max_decal_vb_slots)
 	{
 		g_decal_vb_slots[cache_index].in_use = false;
+		g_decal_vb_slots[cache_index].decal_index = NONE;
 		g_decal_vb_slots[cache_index].bytes.clear();
 	}
 }
@@ -5619,6 +6567,7 @@ long rasterizer_decal_vertices_new(long cache_size)
 			if (!g_decal_vb_slots[i].in_use)
 			{
 				g_decal_vb_slots[i].in_use = true;
+				g_decal_vb_slots[i].decal_index = NONE;
 				g_decal_vb_slots[i].bytes.assign((size_t)cache_size, 0);
 				return i;
 			}
@@ -5639,7 +6588,13 @@ void *rasterizer_decal_vertices_lock(long cache_index, long cache_size)
 
 void rasterizer_decal_vertices_delete(long cache_index)
 {
+	long di = (cache_index >= 0 && cache_index < k_max_decal_vb_slots) ? g_decal_vb_slots[cache_index].decal_index : NONE;
 	rasterizer_decal_clear_at_cache_index(cache_index);
+	if (di != NONE && global_decal_data && global_decal_data->valid &&
+		datum_try_and_get(global_decal_data, di) != NULL)
+	{
+		decal_delete(di);
+	}
 }
 
 void rasterizer_decals_flush(void)
@@ -5647,6 +6602,7 @@ void rasterizer_decals_flush(void)
 	for (long i = 0; i < k_max_decal_vb_slots; i++)
 	{
 		g_decal_vb_slots[i].in_use = false;
+		g_decal_vb_slots[i].decal_index = NONE;
 		g_decal_vb_slots[i].bytes.clear();
 	}
 }
@@ -5817,7 +6773,7 @@ static bool decorator_validate_render_data(long user_data, s_decorator_group con
 	tag_reference const *set_ref = TAG_BLOCK_GET_ELEMENT(&global_scenario->decorator_palette, group.decorator_set_index, tag_reference);
 	if (!set_ref || set_ref->index == NONE) return false;
 
-	c_decorator_cache_block const &cache_block = placement_def.get_decorator_cache_block(group.cache_block_index);
+	c_decorator_cache_block const &cache_block = placement_def.get_decorator_cache_block(group.m_decorator_cache_block_index);
 	if (!cache_block.loaded_in_cache()) return false;
 
 	c_decorator_set_definition const *set_def = c_decorator_set_definition::get(set_ref->index);
@@ -6097,9 +7053,9 @@ static void submit_world_decorators(vk_world_draw_params const &base)
 		long vi = sorted_cells[sci].vi;
 		s_visible_cell const &vis_cell = c_decorator_placement_definition::get_visible_cell(vi);
 		c_decorator_cell_collection const &cell = placement_def.get_decorator_collection(vis_cell.cell_index);
-		if (cell.m_decorator_group_count <= 0) continue;
+		if (cell.m_group_count <= 0) continue;
 
-		for (long gi = 0; gi < cell.m_decorator_group_count && quads_this_frame < k_max_decorator_quads_per_frame; gi++)
+		for (long gi = 0; gi < cell.m_group_count && quads_this_frame < k_max_decorator_quads_per_frame; gi++)
 		{
 			s_decorator_group const &group = placement_def.get_decorator_group(cell.m_first_group_index + gi);
 			if (group.placement_count <= 0) continue;
@@ -6111,8 +7067,8 @@ static void submit_world_decorators(vk_world_draw_params const &base)
 			static_assert(sizeof(c_decorator_cache_block) == 44, "c_decorator_cache_block must be 44 bytes");
 			static_assert(offsetof(structure_bsp, decorator_placement) == 0x234, "sbsp::decorator_placement offset must match mcc_content");
 			tag_block const *cb_block = reinterpret_cast<tag_block const *>(reinterpret_cast<uint8_t const *>(&placement_def) + 0x10);
-			if (group.cache_block_index < 0 || group.cache_block_index >= cb_block->count) continue;
-			c_decorator_cache_block const &cache_block = placement_def.get_decorator_cache_block(group.cache_block_index);
+			if (group.m_decorator_cache_block_index < 0 || group.m_decorator_cache_block_index >= cb_block->count) continue;
+			c_decorator_cache_block const &cache_block = placement_def.get_decorator_cache_block(group.m_decorator_cache_block_index);
 			if (!cache_block.loaded_in_cache()) continue;
 			tag_block const *cb_data = reinterpret_cast<tag_block const *>(reinterpret_cast<uint8_t const *>(&cache_block) + 0x24);
 			if (cb_data->count <= 0 || cb_data->address == NULL) continue;
@@ -6862,8 +7818,8 @@ void rasterizer_widget_draw_sprite3d_rotated(real_point3d const *point, real rad
 	};
 	normalize_vec3(cam_up, 0.0f, 0.0f, 1.0f);
 
-	real_vector3d rx = { right.i * cos_theta + cam_up.i * sin_theta, right.j * cos_theta + cam_up.j * sin_theta, right.k * cos_theta + cam_up.k * sin_theta };
-	real_vector3d ry = { -right.i * sin_theta + cam_up.i * cos_theta, -right.j * sin_theta + cam_up.j * cos_theta, -right.k * sin_theta + cam_up.k * cos_theta };
+	real_vector3d rx = { right.i * cos_theta - cam_up.i * sin_theta, right.j * cos_theta - cam_up.j * sin_theta, right.k * cos_theta - cam_up.k * sin_theta };
+	real_vector3d ry = { right.i * sin_theta + cam_up.i * cos_theta, right.j * sin_theta + cam_up.j * cos_theta, right.k * sin_theta + cam_up.k * cos_theta };
 
 	float r, g, b, a;
 	unpack_pixel32(color, r, g, b, a);
@@ -6895,6 +7851,7 @@ void rasterizer_widget_draw_sprite3d_rotated(real_point3d const *point, real rad
 			dp.pipeline_mode = VK_WORLD_TRANSPARENT_ADD_TWOSIDED;
 			dp.flags = VK_WFLAG_IS_ADDITIVE | VK_WFLAG_UNLIT | VK_WFLAG_HAS_DIFFUSE;
 			if (g_widget_tex_is_luma) dp.flags |= VK_WFLAG_LUMA_ALPHA;
+			else dp.flags |= VK_WFLAG_ADD_ONE_ONE;
 		}
 		else
 		{
@@ -6977,17 +7934,18 @@ struct s_legacy_shader_state
 };
 static s_legacy_shader_state g_legacy_shader = {};
 
-static void resolve_particle_material(long tag_index, int &out_diff_vk, bool &out_additive, bool &out_add_one_one, bool &out_luma_only)
+static void resolve_particle_material(long tag_index, int &out_diff_vk, bool &out_additive, bool &out_add_one_one, bool &out_luma_only, bool *out_is_distortion = NULL)
 {
 	out_diff_vk = 0;
 	out_additive = false;
 	out_add_one_one = false;
 	out_luma_only = false;
+	if (out_is_distortion) *out_is_distortion = false;
 	if (tag_index == NONE) return;
 
 	unsigned long grp = tag_get_group_tag(tag_index);
 	s_shader_postprocess_definition_new const *pp = NULL;
-	s_shader_template_definition const *stem = NULL;
+	s_shader_template const *stem = NULL;
 	tag_block const *fallback_params = NULL;
 
 	if (grp == PARTICLE_DEFINITION_TAG)
@@ -7005,20 +7963,21 @@ static void resolve_particle_material(long tag_index, int &out_diff_vk, bool &ou
 		if (sh && sh->postprocess_definition.count > 0 && sh->postprocess_definition.address)
 			pp = TAG_BLOCK_GET_ELEMENT(&sh->postprocess_definition, 0, s_shader_postprocess_definition_new);
 		if (sh && sh->shader_template.index != NONE)
-			stem = (s_shader_template_definition const *)safe_tag_get(SHADER_TEMPLATE_DEFINITION_TAG, sh->shader_template.index);
+			stem = (s_shader_template const *)safe_tag_get(SHADER_TEMPLATE_DEFINITION_TAG, sh->shader_template.index);
 		if (sh) fallback_params = &sh->parameters;
 	}
 
 	if (!pp) return;
 	if (!stem && pp->shader_template_index != NONE)
 	{
-		stem = (s_shader_template_definition const *)safe_tag_get(SHADER_TEMPLATE_DEFINITION_TAG, pp->shader_template_index);
+		stem = (s_shader_template const *)safe_tag_get(SHADER_TEMPLATE_DEFINITION_TAG, pp->shader_template_index);
 		char const *sname = tag_get_name(pp->shader_template_index);
 		if (sname && (str_contains_ci(sname, "distortion") || str_contains_ci(sname, "refract")))
 		{
-			return;
+			if (!out_is_distortion) return;
+			*out_is_distortion = true;
 		}
-		if (sname && (str_contains_ci(sname, "additive") || str_contains_ci(sname, "alpha_multiply_add") || str_contains_ci(sname, "_add")))
+		else if (sname && (str_contains_ci(sname, "additive") || str_contains_ci(sname, "alpha_multiply_add") || str_contains_ci(sname, "_add")))
 		{
 			out_additive = true;
 		}
@@ -7028,9 +7987,10 @@ static void resolve_particle_material(long tag_index, int &out_diff_vk, bool &ou
 		char const *sname = tag_get_name(pp->shader_template_index);
 		if (sname && (str_contains_ci(sname, "distortion") || str_contains_ci(sname, "refract")))
 		{
-			return;
+			if (!out_is_distortion) return;
+			*out_is_distortion = true;
 		}
-		if (sname && (str_contains_ci(sname, "additive") || str_contains_ci(sname, "alpha_multiply_add")))
+		else if (sname && (str_contains_ci(sname, "additive") || str_contains_ci(sname, "alpha_multiply_add")))
 		{
 			out_additive = true;
 		}
@@ -7081,7 +8041,7 @@ static void resolve_particle_material(long tag_index, int &out_diff_vk, bool &ou
 		{
 			long si = (bm_sub_idx >= 0 && bm_sub_idx < bg->bitmaps.count) ? bm_sub_idx : 0;
 			bitmap_data const *bd = TAG_BLOCK_GET_ELEMENT(&bg->bitmaps, si, bitmap_data);
-			if (bitmap_group_is_normal_map(bg, bd))
+			if (!(out_is_distortion && *out_is_distortion) && bitmap_group_is_normal_map(bg, bd))
 			{
 				return;
 			}
@@ -7273,7 +8233,8 @@ bool rasterizer_particle_group_begin(long billboard_type, long, long shader_inde
 	bool is_add = false;
 	bool is_one_one = false;
 	bool is_luma = false;
-	resolve_particle_material(shader_index, diff_vk, is_add, is_one_one, is_luma);
+	bool is_distort = false;
+	resolve_particle_material(shader_index, diff_vk, is_add, is_one_one, is_luma, &is_distort);
 	if (diff_vk < VK_TEX_USER_FIRST) return false;
 
 	g_particle_batch.active = true;
@@ -7282,6 +8243,7 @@ bool rasterizer_particle_group_begin(long billboard_type, long, long shader_inde
 	g_particle_batch.is_additive = is_add;
 	g_particle_batch.is_add_one_one = is_one_one;
 	g_particle_batch.is_luma_only = is_luma;
+	g_particle_batch.is_distortion = is_distort;
 	g_particle_batch.has_crossfade = false;
 	if (local_to_world_xform)
 	{
@@ -7537,12 +8499,22 @@ void rasterizer_particle_group_end(void)
 	if (build_view_proj_matrix(dp.view_proj, dp.camera_pos))
 	{
 		dp.tex_diffuse = g_particle_batch.diffuse_vk;
-		dp.pipeline_mode = g_particle_batch.is_additive ? VK_WORLD_TRANSPARENT_ADD_TWOSIDED : VK_WORLD_TRANSPARENT_ALPHA_TWOSIDED;
-		dp.flags = VK_WFLAG_UNLIT | VK_WFLAG_HAS_DIFFUSE;
-		if (g_particle_batch.is_additive) dp.flags |= VK_WFLAG_IS_ADDITIVE;
-		if (g_particle_batch.is_add_one_one) dp.flags |= VK_WFLAG_ADD_ONE_ONE;
-		if (g_particle_batch.is_luma_only) dp.flags |= VK_WFLAG_LUMA_ALPHA;
-		if (g_particle_batch.has_crossfade) dp.flags |= VK_WFLAG_PARTICLE_CROSSFADE;
+		if (g_particle_batch.is_distortion)
+		{
+			dp.pipeline_mode = VK_WORLD_TRANSPARENT_ALPHA_TWOSIDED;
+			dp.extra_flags = VK_WEXTRA_PARTICLE_DISTORTION;
+			dp.flags = VK_WFLAG_UNLIT | VK_WFLAG_HAS_DIFFUSE;
+			if (g_particle_batch.has_crossfade) dp.flags |= VK_WFLAG_PARTICLE_CROSSFADE;
+		}
+		else
+		{
+			dp.pipeline_mode = g_particle_batch.is_additive ? VK_WORLD_TRANSPARENT_ADD_TWOSIDED : VK_WORLD_TRANSPARENT_ALPHA_TWOSIDED;
+			dp.flags = VK_WFLAG_UNLIT | VK_WFLAG_HAS_DIFFUSE;
+			if (g_particle_batch.is_additive) dp.flags |= VK_WFLAG_IS_ADDITIVE;
+			if (g_particle_batch.is_add_one_one) dp.flags |= VK_WFLAG_ADD_ONE_ONE;
+			if (g_particle_batch.is_luma_only) dp.flags |= VK_WFLAG_LUMA_ALPHA;
+			if (g_particle_batch.has_crossfade) dp.flags |= VK_WFLAG_PARTICLE_CROSSFADE;
+		}
 		dp.tint[0] = dp.tint[1] = dp.tint[2] = dp.tint[3] = 1.0f;
 		dp.base_uv_scale[0] = dp.base_uv_scale[1] = 1.0f;
 		dp.detail_scales[0] = dp.detail_scales[1] = dp.detail_scales[2] = dp.detail_scales[3] = 1.0f;
@@ -7636,9 +8608,14 @@ bool rasterizer_submit_indices(unsigned long primitive_type, unsigned short cons
 	vk_world_draw_params dp = {};
 	if (!build_view_proj_matrix(dp.view_proj, dp.camera_pos)) return false;
 	dp.tex_diffuse = (mat && mat->diffuse_vk >= VK_TEX_USER_FIRST) ? mat->diffuse_vk : 0;
-	dp.pipeline_mode = (mat && mat->is_additive) ? VK_WORLD_TRANSPARENT_ADD : VK_WORLD_TRANSPARENT_ALPHA;
+	bool pm_add = (mat && mat->is_additive);
+	bool pm_premult = (mat && mat->is_premult_alpha);
+	dp.pipeline_mode = pm_add ? VK_WORLD_TRANSPARENT_ADD_TWOSIDED : (pm_premult ? VK_WORLD_TRANSPARENT_PREMULT_TWOSIDED : VK_WORLD_TRANSPARENT_ALPHA_TWOSIDED);
 	dp.flags = VK_WFLAG_UNLIT | ((dp.tex_diffuse >= VK_TEX_USER_FIRST) ? VK_WFLAG_HAS_DIFFUSE : 0u);
-	if (mat && mat->is_additive) dp.flags |= VK_WFLAG_IS_ADDITIVE;
+	if (pm_add) dp.flags |= VK_WFLAG_IS_ADDITIVE;
+	if (mat && mat->is_add_one_one) dp.flags |= VK_WFLAG_ADD_ONE_ONE;
+	if (mat && mat->diffuse_is_luma_only) dp.flags |= VK_WFLAG_LUMA_ALPHA;
+	if (pm_premult) dp.flags |= VK_WFLAG_PREMULT_ALPHA;
 	dp.tint[0] = dp.tint[1] = dp.tint[2] = dp.tint[3] = 1.0f;
 	dp.base_uv_scale[0] = dp.base_uv_scale[1] = 1.0f;
 	dp.detail_scales[0] = dp.detail_scales[1] = dp.detail_scales[2] = dp.detail_scales[3] = 1.0f;
@@ -7668,10 +8645,20 @@ void D3DDevice::End(void)
 		float vp_y0 = (float)render.camera.viewport_bounds.y0;
 		short vp_w = render.camera.viewport_bounds.x1 - render.camera.viewport_bounds.x0;
 		short vp_h = render.camera.viewport_bounds.y1 - render.camera.viewport_bounds.y0;
-		if (vp_w <= 0) vp_w = 640;
-		if (vp_h <= 0) vp_h = 480;
-		float vp_norm[4];
-		compute_active_vp_norm(vp_norm);
+		float vp_norm[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
+		if (game_is_ui_shell() && !render.is_ui_view && render_globals.player_window_count <= 1)
+		{
+			vp_x0 = 0.0f;
+			vp_y0 = 0.0f;
+			vp_w = (short)(g_main_ui_vp_w > 1.0f ? g_main_ui_vp_w : 640.0f);
+			vp_h = (short)(g_main_ui_vp_h > 1.0f ? g_main_ui_vp_h : 480.0f);
+		}
+		else
+		{
+			if (vp_w <= 0) vp_w = 640;
+			if (vp_h <= 0) vp_h = 480;
+			compute_active_vp_norm(vp_norm);
+		}
 
 		auto emit_quad = [&](s_se_vertex const &v0, s_se_vertex const &v1, s_se_vertex const &v2, s_se_vertex const &v3)
 		{
@@ -7765,20 +8752,53 @@ HRESULT D3DDevice::EndVisibilityTest(DWORD test_index)
 		float dist = sqrtf(ray.i * ray.i + ray.j * ray.j + ray.k * ray.k);
 		if (dist > 0.25f)
 		{
-			float trace_len = (dist > 400.0f) ? 250.0f : (dist - 0.15f);
+			float trace_len = (dist > 400.0f) ? 250.0f : std::max<float>(0.02f, dist - 0.02f);
 			real_vector3d test_vec = {
 				(ray.i / dist) * trace_len,
 				(ray.j / dist) * trace_len,
 				(ray.k / dist) * trace_len
 			};
+			/* Ignore the local player only when the camera is inside their head (first-person).
+			 * In third-person (e.g. driving the Ghost), both the driver and vehicle occlude flares behind them. */
+			long ignore_obj = NONE;
+			long active_user = players_first_active_user();
+			if (active_user != NONE)
+			{
+				long pi = player_index_from_user_index(active_user);
+				if (pi != NONE)
+				{
+					long unit_idx = player_get(pi)->unit_index;
+					if (unit_idx != NONE && object_try_and_get(unit_idx) != NULL)
+					{
+						real_point3d upos = {};
+						object_get_origin(unit_idx, &upos);
+						float dx = render.camera.position.x - upos.x;
+						float dy = render.camera.position.y - upos.y;
+						float dz_feet = render.camera.position.z - upos.z;
+						float dz_head = render.camera.position.z - (upos.z + 0.6f);
+						if ((dx * dx + dy * dy + dz_feet * dz_feet) < 0.16f ||
+							(dx * dx + dy * dy + dz_head * dz_head) < 0.16f)
+						{
+							ignore_obj = unit_idx;
+						}
+					}
+				}
+			}
 			collision_result col;
 			memset(&col, 0, sizeof(col));
 			unsigned long cflags =
 				FLAG(_collision_test_structure_bit) |
 				FLAG(_collision_test_instanced_geometry_bit) |
+				FLAG(_collision_test_objects_bit) |
+				FLAG(_collision_test_objects_vehicles_bit) |
+				FLAG(_collision_test_objects_bipeds_bit) |
+				FLAG(_collision_test_objects_scenery_bit) |
+				FLAG(_collision_test_objects_machines_bit) |
+				FLAG(_collision_test_objects_controls_bit) |
+				FLAG(_collision_test_objects_crates_bit) |
 				FLAG(_collision_test_front_facing_surfaces_bit) |
 				FLAG(_collision_test_allow_early_out_bit);
-			occluded = collision_test_vector(cflags, &render.camera.position, &test_vec, NONE, NONE, &col);
+			occluded = collision_test_vector(cflags, &render.camera.position, &test_vec, ignore_obj, NONE, &col);
 		}
 	}
 	g_vis_test_results[slot] = occluded ? 0u : total_px;
@@ -7832,6 +8852,13 @@ void D3DDevice::SetVertexData4f(INT reg, float x, float y, float z, float w)
 		g_pm_xform[reg - 12][3] = w;
 		g_pm_has_xform = true;
 		return;
+	}
+	if (g_pm_has_xform && reg >= 0 && reg < 12 && is_finite_float(x) && is_finite_float(y) && is_finite_float(z) && is_finite_float(w))
+	{
+		g_pm_color[0] = std::min<float>(1.0f, std::max<float>(0.0f, x));
+		g_pm_color[1] = std::min<float>(1.0f, std::max<float>(0.0f, y));
+		g_pm_color[2] = std::min<float>(1.0f, std::max<float>(0.0f, z));
+		g_pm_color[3] = std::min<float>(1.0f, std::max<float>(0.0f, w));
 	}
 	if (g_vis_test_active && (reg == D3DVSDE_POSITION || reg == NONE))
 	{
@@ -8007,7 +9034,7 @@ void rasterizer_hud_motion_sensor_blip_end(real_point2d const *center_point, rea
 		cmd.viewport_w = (float)vp_w;
 		cmd.viewport_h = (float)vp_h;
 		memcpy(cmd.vp_norm, vp_norm, sizeof(cmd.vp_norm));
-		cmd.blend_mode = VK_BLEND_PREMUL_ALPHA;
+		cmd.blend_mode = VK_BLEND_ADDITIVE;
 		cmd.flags = 1u | ((mask_vk >= VK_TEX_USER_FIRST) ? 2u : 0u) | 64u | (7u << 8u);
 		cmd.tint0[0] = cr * hud_fade;
 		cmd.tint0[1] = cg * hud_fade;
@@ -8497,8 +9524,8 @@ static s_native_se_override g_native_se_override = {};
 void openh2_vk_submit_weather_particles(
 	long sprites_bitmap_index,
 	short weather_type,
-	c_particle_lite_render const *particles,
-	c_particle_lite_data const *states,
+	s_weather_particle const *particles,
+	s_weather_particle_state const *states,
 	long first_particle,
 	long count,
 	float min_opacity,
@@ -8547,8 +9574,8 @@ void openh2_vk_submit_weather_particles(
 
 	for (long i = 0; i < limit; i++)
 	{
-		c_particle_lite_render const &p = particles[first_particle + i];
-		c_particle_lite_data const &st = states[first_particle + i];
+		s_weather_particle const &p = particles[first_particle + i];
+		s_weather_particle_state const &st = states[first_particle + i];
 		if (st.creation_time <= 0.0f) continue;
 		if (!is_finite_float(p.position.x) || !is_finite_float(p.position.y) || !is_finite_float(p.position.z)) continue;
 
@@ -8574,10 +9601,10 @@ void openh2_vk_submit_weather_particles(
 		}
 		else
 		{
-			float hs = std::max<float>(0.015f, std::min<float>(0.35f, p.size * 0.35f));
+			float hs = std::max<float>(0.006f, std::min<float>(0.25f, p.size * 1.15f));
 			float rx = cam_right.i * hs, ry = cam_right.j * hs, rz = cam_right.k * hs;
 			float ux = bill_up.i * hs, uy = bill_up.j * hs, uz = bill_up.k * hs;
-			float a = max_a * ca;
+			float a = ca;
 			v[0] = { p.position.x - rx - ux, p.position.y - ry - uy, p.position.z - rz - uz, 0,0,1, 1,0,0, 0,1,0, 0,1, 0,0, 0,0,0, cr,cg,cb,a };
 			v[1] = { p.position.x + rx - ux, p.position.y + ry - uy, p.position.z + rz - uz, 0,0,1, 1,0,0, 0,1,0, 1,1, 0,0, 0,0,0, cr,cg,cb,a };
 			v[2] = { p.position.x + rx + ux, p.position.y + ry + uy, p.position.z + rz + uz, 0,0,1, 1,0,0, 0,1,0, 1,0, 0,0, 0,0,0, cr,cg,cb,a };
@@ -8660,22 +9687,26 @@ void openh2_vk_submit_weather_plate(
 		float plate_d = z_near + (z_far - z_near) * (0.25f + 0.25f * (float)i);
 		if (!is_finite_float(plate_d) || plate_d < 2.0f) plate_d = 4.0f + (float)i * 6.0f;
 		if (plate_d > 80.0f) plate_d = 80.0f;
-		float hh = plate_d * tan_half * 1.15f;
-		float hw = hh * aspect;
+		float p00 = fabsf(global_window_parameters.projection.projection_matrix[0][0]);
+		float p11 = fabsf(global_window_parameters.projection.projection_matrix[1][1]);
+		float hh = (p11 > 0.05f) ? ((plate_d / p11) * 1.15f) : (plate_d * tan_half * 1.15f);
+		float hw = (p00 > 0.05f) ? ((plate_d / p00) * 1.15f) : (hh * aspect);
 
 		float cx = render.camera.position.x + cam_fwd.i * plate_d;
 		float cy = render.camera.position.y + cam_fwd.j * plate_d;
 		float cz = render.camera.position.z + cam_fwd.k * plate_d;
-		float sc = (is_finite_float(scales[i]) && fabsf(scales[i]) > 0.01f) ? scales[i] : 1.0f;
+		float sc = (is_finite_float(scales[i]) && fabsf(scales[i]) > 0.0005f) ? fabsf(scales[i]) : 0.5f;
+		float span_v = std::max<float>(0.25f, 2.0f * 1.15f * sc);
+		float span_u = span_v * (hw / std::max<float>(hh, 0.001f));
 		float ou = is_finite_float(offset_u[i]) ? offset_u[i] : 0.0f;
 		float ov = is_finite_float(offset_v[i]) ? offset_v[i] : 0.0f;
 		float a = std::max<float>(0.0f, std::min<float>(1.0f, opacities[i]));
 
 		vk_world_vertex v[4] = {
-			{ cx - cam_right.i * hw - bill_up.i * hh, cy - cam_right.j * hw - bill_up.j * hh, cz - cam_right.k * hw - bill_up.k * hh, 0,0,1, 1,0,0, 0,1,0, ou,      ov + sc, 0,0, 0,0,0, tr,tg,tb,a },
-			{ cx + cam_right.i * hw - bill_up.i * hh, cy + cam_right.j * hw - bill_up.j * hh, cz + cam_right.k * hw - bill_up.k * hh, 0,0,1, 1,0,0, 0,1,0, ou + sc, ov + sc, 0,0, 0,0,0, tr,tg,tb,a },
-			{ cx + cam_right.i * hw + bill_up.i * hh, cy + cam_right.j * hw + bill_up.j * hh, cz + cam_right.k * hw + bill_up.k * hh, 0,0,1, 1,0,0, 0,1,0, ou + sc, ov,      0,0, 0,0,0, tr,tg,tb,a },
-			{ cx - cam_right.i * hw + bill_up.i * hh, cy - cam_right.j * hw + bill_up.j * hh, cz - cam_right.k * hw + bill_up.k * hh, 0,0,1, 1,0,0, 0,1,0, ou,      ov,      0,0, 0,0,0, tr,tg,tb,a }
+			{ cx - cam_right.i * hw - bill_up.i * hh, cy - cam_right.j * hw - bill_up.j * hh, cz - cam_right.k * hw - bill_up.k * hh, 0,0,1, 1,0,0, 0,1,0, ou,          ov + span_v, 0,0, 0,0,0, tr,tg,tb,a },
+			{ cx + cam_right.i * hw - bill_up.i * hh, cy + cam_right.j * hw - bill_up.j * hh, cz + cam_right.k * hw - bill_up.k * hh, 0,0,1, 1,0,0, 0,1,0, ou + span_u, ov + span_v, 0,0, 0,0,0, tr,tg,tb,a },
+			{ cx + cam_right.i * hw + bill_up.i * hh, cy + cam_right.j * hw + bill_up.j * hh, cz + cam_right.k * hw + bill_up.k * hh, 0,0,1, 1,0,0, 0,1,0, ou + span_u, ov,          0,0, 0,0,0, tr,tg,tb,a },
+			{ cx - cam_right.i * hw + bill_up.i * hh, cy - cam_right.j * hw + bill_up.j * hh, cz - cam_right.k * hw + bill_up.k * hh, 0,0,1, 1,0,0, 0,1,0, ou,          ov,          0,0, 0,0,0, tr,tg,tb,a }
 		};
 		uint32_t idx[6] = { 0, 1, 2, 0, 2, 3 };
 		vk_world_draw_params dp = {};
@@ -8687,6 +9718,7 @@ void openh2_vk_submit_weather_plate(
 		dp.base_uv_scale[0] = dp.base_uv_scale[1] = 1.0f;
 		dp.detail_scales[0] = dp.detail_scales[1] = dp.detail_scales[2] = dp.detail_scales[3] = 1.0f;
 		dp.bump_illum_scales[0] = dp.bump_illum_scales[1] = dp.bump_illum_scales[2] = dp.bump_illum_scales[3] = 1.0f;
+		dp.sampler_addr_packed = 0x80000000u | ((uint32_t)VK_TEX_ADDR_WRAP) | (((uint32_t)VK_TEX_ADDR_WRAP) << 2);
 		vk_renderer_submit_3d_mesh(&dp, v, 4, idx, 6);
 	}
 }
@@ -8786,10 +9818,20 @@ void rasterizer_frame_begin(rasterizer_frame_begin_parameters const *parameters)
 
 void rasterizer_frame_end(void) {}
 
+static rasterizer_window_begin_parameters s_saved_ui_window_params;
+static render_camera s_saved_ui_render_camera;
+static bool s_saved_ui_window_valid = false;
+
 bool rasterizer_window_begin(rasterizer_window_begin_parameters const *parameters)
 {
 	if (parameters)
 	{
+		if (render.is_ui_view)
+		{
+			s_saved_ui_window_params = global_window_parameters;
+			s_saved_ui_render_camera = render.camera;
+			s_saved_ui_window_valid = true;
+		}
 		global_window_parameters = *parameters;
 		if (!render.is_ui_view)
 		{
@@ -8816,7 +9858,15 @@ bool rasterizer_window_begin(rasterizer_window_begin_parameters const *parameter
 	return true;
 }
 
-void rasterizer_window_end(void) {}
+void rasterizer_window_end(void)
+{
+	if (render.is_ui_view && s_saved_ui_window_valid)
+	{
+		global_window_parameters = s_saved_ui_window_params;
+		render.camera = s_saved_ui_render_camera;
+		s_saved_ui_window_valid = false;
+	}
+}
 
 bool rasterizer_scene_begin(rasterizer_scene_begin_parameters const *parameters)
 {
@@ -9101,8 +10151,15 @@ static void begin_hud_or_se_capture(long shader_index, bool reset_bitmap_ref)
 	if (shader_index != NONE)
 	{
 		s_shader_definition const *sh_emb = (s_shader_definition const *)safe_tag_get(SHADER_DEFINITION_TAG, shader_index);
+		char const *sh_emb_name = tag_get_name(shader_index);
 		char const *stem_emb = (sh_emb && sh_emb->shader_template.index != NONE) ? tag_get_name(sh_emb->shader_template.index) : NULL;
-		if (stem_emb && str_contains_ci(stem_emb, "waypoint_emblem"))
+		bool is_ui_emb_shader = sh_emb_name &&
+			!str_contains_ci(sh_emb_name, "mc_emblem") &&
+			!str_contains_ci(sh_emb_name, "elite_emblem") &&
+			(str_contains_ci(sh_emb_name, "ui_emblem") ||
+			 str_contains_ci(sh_emb_name, "ui_small_emblem") ||
+			 str_contains_ci(sh_emb_name, "ui_med_emblem"));
+		if ((stem_emb && str_contains_ci(stem_emb, "waypoint_emblem")) || is_ui_emb_shader)
 		{
 			if (!is_finite_float(raw_alpha) || raw_alpha <= 0.001f)
 			{
@@ -9586,6 +10643,7 @@ void rasterizer_shader_submit(long shader_index, long, long, long, long, real)
 	else
 	{
 		g_last_world_shader_index = shader_index;
+		g_pm_color[0] = g_pm_color[1] = g_pm_color[2] = g_pm_color[3] = 1.0f;
 	}
 }
 

@@ -198,22 +198,21 @@ void main()
 		}
 		else if (hudMode == 7u)
 		{
-			// Motion sensor circular backdrop + sweep ring with Xbox D3DTADDRESS_BORDER + mask (VK_BLEND_PREMUL_ALPHA)
+			// Motion sensor expanding sweep ring clipped by Xbox circular mask (pure additive, matching Xbox alpha=0 offscreen composite)
 			bool inSweep = (vUv0.x >= 0.0 && vUv0.x <= 1.0 && vUv0.y >= 0.0 && vUv0.y <= 1.0);
-			vec4 sw = inSweep ? texture(uTex0, vUv0) : vec4(0.0, 0.0, 0.0, 70.0 / 255.0);
+			vec4 sw = inSweep ? texture(uTex0, vUv0) : vec4(0.0);
 			float maskA = ((pc.flags & 2u) != 0u) ? texture(uTex1, vUv1).a : 1.0;
 			float radMask = 1.0 - smoothstep(0.475, 0.498, length(vUv1 - vec2(0.5)));
 			float clip = maskA * radMask;
 			if (clip < 0.004) discard;
-			float discA = clamp(max(sw.a, 70.0 / 255.0) * clip * pc.tint0.a, 0.0, 1.0);
-			vec3 col = pc.tint0.rgb * (0.18 * discA) + sw.rgb * pc.tint0.rgb * clip;
-			outColor = vec4(col, discA) * vColor;
+			vec3 col = sw.rgb * pc.tint0.rgb * clip;
+			outColor = vec4(col, 1.0) * vColor;
 			return;
 		}
 
 		// hudMode == 0u: widget_gradient_flash / widget_simple_custom
-		vec3 bodyCol = mix(pc.tint1.rgb, unpackRgb24(pc.uHudParam0), clamp(s.b, 0.0, 1.0));
-		vec3 hudCol = mix(bodyCol, pc.tint0.rgb, clamp(s.g, 0.0, 1.0));
+		vec3 bodyCol = mix(pc.tint1.rgb, unpackRgb24(pc.uHudParam0), clamp(s.g, 0.0, 1.0));
+		vec3 hudCol = mix(bodyCol, pc.tint0.rgb, clamp(s.b, 0.0, 1.0));
 		float vis = max(max(s.r, s.g), s.b);
 		// Preserve translucent alpha-only pixels (e.g. motion_sensor's (0,0,0,36..92) blue disc inlay).
 		float hudA = ((vis > 0.004 || s.a < 0.995) ? s.a : 0.0) * pc.tint0.a;

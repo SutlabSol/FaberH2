@@ -96,7 +96,13 @@ enum vk_world_extra_flags
 	VK_WEXTRA_ALPHA_TEST_IN_ILLUM = 1u << 4,
 	VK_WEXTRA_WATER_REFRACT      = 1u << 5,
 	VK_WEXTRA_BLOOM_ALPHA        = 1u << 6,
-	VK_WEXTRA_OPAQUE_BLOOM_ALPHA = 1u << 7
+	VK_WEXTRA_OPAQUE_BLOOM_ALPHA = 1u << 7,
+	VK_WEXTRA_ILLUM_GREEN_MASK   = 1u << 8,
+	VK_WEXTRA_ILLUM_3_CHANNEL    = 1u << 9,
+	VK_WEXTRA_PLASMA_MASK_OFFSET = 1u << 10,
+	VK_WEXTRA_PARTICLE_DISTORTION = 1u << 11,
+	VK_WEXTRA_SUN_VOLUME          = 1u << 12,
+	VK_WEXTRA_WATER_OCEAN         = 1u << 13
 };
 
 enum
@@ -344,6 +350,9 @@ static inline void vk_clamp_window_rect_to_work_area(
 	if (*out_x < work_left) *out_x = work_left;
 	if (*out_y < work_top) *out_y = work_top;
 }
+
+/* Switches between borderless fullscreen and centered windowed mode live (Alt+Enter / F10). */
+void vk_renderer_set_fullscreen(bool fullscreen);
 
 /* Decodes a Halo 2 3D volume bitmap (optionally NV2A 3D Morton-swizzled) into a 2D atlas of padded slices. */
 bool vk_decode_bitmap_3d_atlas_to_rgba8(

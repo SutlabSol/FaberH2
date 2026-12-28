@@ -13,10 +13,13 @@
  *   - On failure:    oh2_save_guard_rollback(host_path) restores .oh2bak over host_path.
  */
 
+#include <stdint.h>
+
 bool oh2_save_guard_recover(char const *host_path);
 bool oh2_save_guard_begin_write(char const *host_path);
 bool oh2_save_guard_commit(char const *host_path);
 bool oh2_save_guard_rollback(char const *host_path);
 bool oh2_save_guard_has_backup(char const *host_path);
+bool oh2_save_guard_verify_exact_size(uint64_t actual_size, uint64_t payload_size, uint64_t signature_size);
 
 #endif // __OPENH2_SAVE_GUARD_H__

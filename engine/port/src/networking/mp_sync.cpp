@@ -1,4 +1,5 @@
 #include "mp_sync.h"
+#include "ed25519.h"
 #include "port/port_runtime.h"
 
 #ifdef _WIN32
@@ -200,6 +201,57 @@ bool oh2_mp_decode_kill_event(uint8_t const *buf, size_t len, uint32_t *out_seq,
 	return true;
 }
 
+/* port: halo07 native text chat codec */
+bool oh2_mp_encode_text_chat(uint32_t seq, oh2_mp_text_chat_event const *ev, std::vector<uint8_t> *out)
+{
+	if (!ev || !out) return false;
+	if (ev->text_len > k_mp_text_chat_max_len) return false;
+	if (ev->channel > k_mp_chat_channel_sys) return false;
+
+	oh2_mp_text_chat_event clean = *ev;
+	sanitize_name(clean.sender_name, ev->sender_name);
+	size_t n = 0;
+	for (size_t i = 0; i < (size_t)ev->text_len && ev->text[i] != '\0' && n < k_mp_text_chat_max_len; i++)
+	{
+		unsigned char c = (unsigned char)ev->text[i];
+		clean.text[n++] = (c >= 32) ? (char)c : ' ';
+	}
+	memset(clean.text + n, 0, sizeof(clean.text) - n);
+	clean.text_len = (uint8_t)n;
+
+	oh2_mp_packet_header hdr = {};
+	memcpy(hdr.magic, "OH2S", 4);
+	hdr.version = k_mp_sync_proto_version;
+	hdr.type = k_mp_pkt_text_chat;
+	hdr.payload_len = (uint16_t)sizeof(oh2_mp_text_chat_event);
+	hdr.seq = seq;
+
+	out->resize(sizeof(hdr) + sizeof(clean));
+	memcpy(out->data(), &hdr, sizeof(hdr));
+	memcpy(out->data() + sizeof(hdr), &clean, sizeof(clean));
+	return true;
+}
+
+bool oh2_mp_decode_text_chat(uint8_t const *buf, size_t len, uint32_t *out_seq, oh2_mp_text_chat_event *out_ev)
+{
+	oh2_mp_packet_header hdr;
+	if (!validate_header(buf, len, k_mp_pkt_text_chat, &hdr)) return false;
+	if (hdr.payload_len != sizeof(oh2_mp_text_chat_event)) return false;
+	oh2_mp_text_chat_event ev;
+	memcpy(&ev, buf + sizeof(hdr), sizeof(ev));
+	if (ev.text_len > k_mp_text_chat_max_len) return false;
+	if (ev.channel > k_mp_chat_channel_sys) return false;
+	ev.sender_name[k_mp_sync_name_len - 1] = '\0';
+	ev.text[ev.text_len] = '\0';
+	for (size_t i = 0; i < (size_t)ev.text_len; i++)
+	{
+		if ((unsigned char)ev.text[i] < 32) ev.text[i] = ' ';
+	}
+	if (out_seq) *out_seq = hdr.seq;
+	if (out_ev) *out_ev = ev;
+	return true;
+}
+
 bool oh2_mp_encode_simple(uint8_t type, uint32_t seq, uint32_t peer_id, std::vector<uint8_t> *out)
 {
 	if (!out) return false;
@@ -218,7 +270,7 @@ bool oh2_mp_encode_simple(uint8_t type, uint32_t seq, uint32_t peer_id, std::vec
 
 /* ---------- Dedicated Server & Client Runtime (Win32 Winsock2) */
 
-#if defined(_WIN32) && !defined(OPENH2_UNIT_TEST)
+#if defined(_WIN32)
 
 struct s_mp_server_peer
 {
@@ -227,12 +279,20 @@ struct s_mp_server_peer
 	uint32_t peer_id = 0;
 	uint32_t last_seq = 0;
 	DWORD last_seen_ms = 0;
+	DWORD last_hit_ms = 0;
 	oh2_mp_player_state state = {};
+};
+
+struct s_mp_ip_join_rate
+{
+	uint32_t ip = 0;
+	DWORD last_join_ms = 0;
 };
 
 struct s_mp_server_state
 {
 	s_mp_server_peer peers[k_mp_sync_max_players];
+	s_mp_ip_join_rate join_rates[k_mp_sync_max_players * 2];
 	uint32_t server_tick = 0;
 	DWORD last_snap_ms = 0;
 	oh2_mp_sync_stats stats = {};
@@ -258,6 +318,9 @@ struct s_mp_client_state
 	oh2_mp_sync_stats stats = {};
 	s_mp_remote_interp remotes[k_mp_sync_max_players];
 	int remote_count = 0;
+	oh2_mp_text_chat_event chat_ring[64];
+	int chat_write_idx = 0;
+	int chat_count = 0;
 };
 
 static s_mp_server_state g_srv;
@@ -271,6 +334,37 @@ static bool sockaddr_eq(sockaddr_in const &a, sockaddr_in const &b)
 void oh2_mp_server_reset(void)
 {
 	g_srv = s_mp_server_state{};
+}
+
+int oh2_mp_server_peer_count(void)
+{
+	int count = 0;
+	for (int i = 0; i < k_mp_sync_max_players; i++)
+	{
+		if (g_srv.peers[i].active) count++;
+	}
+	return count;
+}
+
+static bool allow_ip_join(uint32_t ip, DWORD now)
+{
+	int oldest = 0;
+	for (int i = 0; i < (int)(sizeof(g_srv.join_rates) / sizeof(g_srv.join_rates[0])); i++)
+	{
+		if (g_srv.join_rates[i].ip == ip)
+		{
+			if ((DWORD)(now - g_srv.join_rates[i].last_join_ms) < 500u) return false;
+			g_srv.join_rates[i].last_join_ms = now;
+			return true;
+		}
+		if ((DWORD)(now - g_srv.join_rates[i].last_join_ms) > (DWORD)(now - g_srv.join_rates[oldest].last_join_ms))
+		{
+			oldest = i;
+		}
+	}
+	g_srv.join_rates[oldest].ip = ip;
+	g_srv.join_rates[oldest].last_join_ms = now;
+	return true;
 }
 
 void oh2_mp_server_handle_packet(uintptr_t udp_sock, void const *from_sockaddr, int from_len, uint8_t const *buf, int len)
@@ -308,26 +402,69 @@ void oh2_mp_server_handle_packet(uintptr_t udp_sock, void const *from_sockaddr, 
 		int free_slot = -1;
 		for (int i = 0; i < k_mp_sync_max_players; i++)
 		{
-			if (g_srv.peers[i].active && (g_srv.peers[i].peer_id == st.peer_id || sockaddr_eq(g_srv.peers[i].addr, *from)))
+			if (g_srv.peers[i].active)
 			{
-				slot = i;
-				break;
+				/* Strictly match BOTH source address and peer_id; never rebind an active peer's address. */
+				if (sockaddr_eq(g_srv.peers[i].addr, *from) && g_srv.peers[i].peer_id == st.peer_id)
+				{
+					slot = i;
+					break;
+				}
+				if (g_srv.peers[i].peer_id == st.peer_id)
+				{
+					g_srv.stats.packets_rejected++;
+					return;
+				}
 			}
-			if (!g_srv.peers[i].active && free_slot < 0) free_slot = i;
+			else if (free_slot < 0)
+			{
+				free_slot = i;
+			}
 		}
-		if (slot < 0) slot = free_slot;
-		if (slot < 0) return;
+		if (slot < 0)
+		{
+			if (free_slot < 0 || !allow_ip_join(from->sin_addr.S_un.S_addr, now))
+			{
+				g_srv.stats.packets_rejected++;
+				return;
+			}
+			slot = free_slot;
+		}
 
 		s_mp_server_peer &p = g_srv.peers[slot];
 		bool is_new = !p.active;
+		if (!is_new)
+		{
+			/* Enforce monotonic sequence window (reject replayed/stale packets). */
+			int32_t delta = (int32_t)(seq - p.last_seq);
+			if (delta <= 0)
+			{
+				g_srv.stats.packets_rejected++;
+				return;
+			}
+		}
 		p.active = true;
 		p.addr = *from;
 		p.peer_id = st.peer_id;
 		p.last_seq = seq;
 		p.last_seen_ms = now;
-		/* Preserve server-authoritative kill/death counters */
-		st.kills = is_new ? 0 : p.state.kills;
-		st.deaths = is_new ? 0 : p.state.deaths;
+		/* Keep health, shield, team, kills, and deaths server-authoritative for existing peers. */
+		if (is_new)
+		{
+			st.kills = 0;
+			st.deaths = 0;
+			st.health = 100.0f;
+			st.shield = 100.0f;
+			st.team = (uint8_t)(slot & 1);
+		}
+		else
+		{
+			st.kills = p.state.kills;
+			st.deaths = p.state.deaths;
+			st.health = p.state.health;
+			st.shield = p.state.shield;
+			st.team = p.state.team;
+		}
 		p.state = st;
 		if (is_new)
 		{
@@ -343,17 +480,30 @@ void oh2_mp_server_handle_packet(uintptr_t udp_sock, void const *from_sockaddr, 
 			g_srv.stats.packets_rejected++;
 			return;
 		}
+		s_mp_server_peer *sender = nullptr;
 		s_mp_server_peer *victim = nullptr;
-		s_mp_server_peer *attacker = nullptr;
 		for (int i = 0; i < k_mp_sync_max_players; i++)
 		{
 			if (!g_srv.peers[i].active) continue;
-			if (g_srv.peers[i].peer_id == ev.victim_id) victim = &g_srv.peers[i];
-			if (g_srv.peers[i].peer_id == ev.attacker_id) attacker = &g_srv.peers[i];
+			if (sockaddr_eq(g_srv.peers[i].addr, *from) && g_srv.peers[i].peer_id == ev.attacker_id)
+			{
+				sender = &g_srv.peers[i];
+			}
+			if (g_srv.peers[i].peer_id == ev.victim_id)
+			{
+				victim = &g_srv.peers[i];
+			}
 		}
+		if (!sender || !victim || sender == victim || (DWORD)(now - sender->last_hit_ms) < 50u)
+		{
+			g_srv.stats.packets_rejected++;
+			return;
+		}
+		sender->last_hit_ms = now;
+		s_mp_server_peer *attacker = sender;
 		if (victim)
 		{
-			float rem = ev.damage;
+			float rem = (ev.damage > 200.0f) ? 200.0f : ev.damage;
 			if (victim->state.shield > 0.0f)
 			{
 				float take = (rem < victim->state.shield) ? rem : victim->state.shield;
@@ -381,7 +531,7 @@ void oh2_mp_server_handle_packet(uintptr_t udp_sock, void const *from_sockaddr, 
 					{
 						for (int i = 0; i < k_mp_sync_max_players; i++)
 						{
-							if (g_srv.peers[i].active)
+							if (g_srv.peers[i].active && s != INVALID_SOCKET)
 							{
 								sendto(s, (char const *)pkt.data(), (int)pkt.size(), 0,
 									(sockaddr const *)&g_srv.peers[i].addr, sizeof(sockaddr_in));
@@ -390,6 +540,48 @@ void oh2_mp_server_handle_packet(uintptr_t udp_sock, void const *from_sockaddr, 
 						}
 					}
 				}
+			}
+		}
+	}
+	else if (hdr.type == k_mp_pkt_text_chat)
+	{
+		uint32_t cseq = 0;
+		oh2_mp_text_chat_event chat_ev;
+		if (!oh2_mp_decode_text_chat(buf, (size_t)len, &cseq, &chat_ev))
+		{
+			g_srv.stats.packets_rejected++;
+			return;
+		}
+		int sender_slot = -1;
+		for (int i = 0; i < k_mp_sync_max_players; i++)
+		{
+			if (g_srv.peers[i].active && sockaddr_eq(g_srv.peers[i].addr, *from))
+			{
+				sender_slot = i;
+				break;
+			}
+		}
+		if (sender_slot < 0)
+		{
+			g_srv.stats.packets_rejected++;
+			return;
+		}
+		chat_ev.source_peer_id = g_srv.peers[sender_slot].peer_id;
+		chat_ev.team = g_srv.peers[sender_slot].state.team;
+		sanitize_name(chat_ev.sender_name, g_srv.peers[sender_slot].state.name);
+		chat_ev.source_is_server = 0;
+		std::vector<uint8_t> pkt;
+		if (!oh2_mp_encode_text_chat(++g_srv.server_tick, &chat_ev, &pkt)) return;
+		for (int i = 0; i < k_mp_sync_max_players; i++)
+		{
+			if (!g_srv.peers[i].active) continue;
+			if (chat_ev.routed_players_mask != 0 && ((chat_ev.routed_players_mask & (1u << i)) == 0)) continue;
+			if (chat_ev.channel == k_mp_chat_channel_team && g_srv.peers[i].state.team != chat_ev.team) continue;
+			if (s != INVALID_SOCKET)
+			{
+				sendto(s, (char const *)pkt.data(), (int)pkt.size(), 0,
+					(sockaddr const *)&g_srv.peers[i].addr, sizeof(sockaddr_in));
+				g_srv.stats.packets_sent++;
 			}
 		}
 	}
@@ -440,9 +632,12 @@ void oh2_mp_server_tick(uintptr_t udp_sock)
 	for (int i = 0; i < k_mp_sync_max_players; i++)
 	{
 		if (!g_srv.peers[i].active) continue;
-		sendto(s, (char const *)pkt.data(), (int)pkt.size(), 0,
-			(sockaddr const *)&g_srv.peers[i].addr, sizeof(sockaddr_in));
-		g_srv.stats.packets_sent++;
+		if (s != INVALID_SOCKET)
+		{
+			sendto(s, (char const *)pkt.data(), (int)pkt.size(), 0,
+				(sockaddr const *)&g_srv.peers[i].addr, sizeof(sockaddr_in));
+			g_srv.stats.packets_sent++;
+		}
 	}
 }
 
@@ -535,7 +730,7 @@ bool oh2_mp_client_start(char const *address_port, char const *player_name)
 	g_cli.active = true;
 	g_cli.sock = s;
 	g_cli.server_addr = srv;
-	g_cli.local_peer_id = (uint32_t)(GetCurrentProcessId() ^ (GetTickCount() * 2654435761u));
+	oh2_random_bytes((uint8_t *)&g_cli.local_peer_id, sizeof(g_cli.local_peer_id));
 	if (g_cli.local_peer_id == 0) g_cli.local_peer_id = 0x51A7A001u;
 	sanitize_name(g_cli.player_name, player_name);
 	port_log("mp_sync[cli]: started UDP sync to %s (peer_id=0x%08X, name='%s')",
@@ -571,6 +766,11 @@ void oh2_mp_client_tick(void)
 		int flen = sizeof(from);
 		int n = recvfrom(g_cli.sock, (char *)rx, sizeof(rx), 0, (sockaddr *)&from, &flen);
 		if (n <= 0) break;
+		if (!sockaddr_eq(from, g_cli.server_addr))
+		{
+			g_cli.stats.packets_rejected++;
+			continue;
+		}
 
 		uint32_t tick = 0;
 		std::vector<oh2_mp_player_state> players;
@@ -604,11 +804,21 @@ void oh2_mp_client_tick(void)
 		{
 			oh2_mp_kill_event ke;
 			uint32_t kseq = 0;
+			oh2_mp_text_chat_event ce;
+			uint32_t cseq = 0;
 			if (oh2_mp_decode_kill_event(rx, (size_t)n, &kseq, &ke))
 			{
 				g_cli.stats.packets_recv++;
 				port_log("mp_sync[cli]: kill event killer=0x%08X victim=0x%08X (%u kills)",
 					ke.killer_id, ke.victim_id, (unsigned)ke.killer_kills);
+			}
+			else if (oh2_mp_decode_text_chat(rx, (size_t)n, &cseq, &ce))
+			{
+				g_cli.stats.packets_recv++;
+				g_cli.chat_ring[g_cli.chat_write_idx] = ce;
+				g_cli.chat_write_idx = (g_cli.chat_write_idx + 1) % 64;
+				if (g_cli.chat_count < 64) g_cli.chat_count++;
+				port_log("mp_sync[cli]: chat[%u] %s: %s", (unsigned)ce.channel, ce.sender_name, ce.text);
 			}
 			else
 			{
@@ -663,10 +873,43 @@ void oh2_mp_client_get_remote_players(std::vector<oh2_mp_player_state> *out)
 	}
 }
 
+bool oh2_mp_client_send_chat(uint8_t channel, char const *text)
+{
+	if (!g_cli.active || g_cli.sock == INVALID_SOCKET || !text || !text[0]) return false;
+	oh2_mp_text_chat_event ev = {};
+	ev.routed_players_mask = 0xFFFFFFFFu;
+	ev.source_peer_id = g_cli.local_peer_id;
+	ev.channel = (channel <= k_mp_chat_channel_sys) ? channel : k_mp_chat_channel_all;
+	ev.source_is_server = 0;
+	sanitize_name(ev.sender_name, g_cli.player_name);
+	size_t n = strlen(text);
+	if (n > k_mp_text_chat_max_len) n = k_mp_text_chat_max_len;
+	memcpy(ev.text, text, n);
+	ev.text_len = (uint8_t)n;
+	std::vector<uint8_t> pkt;
+	if (!oh2_mp_encode_text_chat(++g_cli.send_seq, &ev, &pkt)) return false;
+	int sent = sendto(g_cli.sock, (char const *)pkt.data(), (int)pkt.size(), 0,
+		(sockaddr const *)&g_cli.server_addr, sizeof(sockaddr_in));
+	if (sent > 0) g_cli.stats.packets_sent++;
+	return sent == (int)pkt.size();
+}
+
+void oh2_mp_client_get_chat_messages(std::vector<oh2_mp_text_chat_event> *out)
+{
+	if (!out) return;
+	out->clear();
+	int start = (g_cli.chat_write_idx - g_cli.chat_count + 64) % 64;
+	for (int i = 0; i < g_cli.chat_count; i++)
+	{
+		out->push_back(g_cli.chat_ring[(start + i) % 64]);
+	}
+}
+
 #else /* POSIX / non-Windows stubs for M11 build targets */
 void oh2_mp_server_reset(void) {}
 void oh2_mp_server_handle_packet(uintptr_t, void const *, int, uint8_t const *, int) {}
 void oh2_mp_server_tick(uintptr_t) {}
+int oh2_mp_server_peer_count(void) { return 0; }
 void oh2_mp_server_get_stats(oh2_mp_sync_stats *out) { if (out) *out = oh2_mp_sync_stats{}; }
 void oh2_mp_server_shutdown(void) {}
 bool oh2_mp_client_start(char const *, char const *) { return false; }
@@ -675,4 +918,6 @@ void oh2_mp_client_shutdown(void) {}
 bool oh2_mp_client_is_active(void) { return false; }
 void oh2_mp_client_get_stats(oh2_mp_sync_stats *out) { if (out) *out = oh2_mp_sync_stats{}; }
 void oh2_mp_client_get_remote_players(std::vector<oh2_mp_player_state> *out) { if (out) out->clear(); }
+bool oh2_mp_client_send_chat(uint8_t, char const *) { return false; }
+void oh2_mp_client_get_chat_messages(std::vector<oh2_mp_text_chat_event> *out) { if (out) out->clear(); }
 #endif

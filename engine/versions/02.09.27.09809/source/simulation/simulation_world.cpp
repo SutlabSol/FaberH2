@@ -101,6 +101,7 @@ void c_simulation_world::initialize_world(c_simulation_type_collection *type_col
 	m_world_state = _simulation_world_state_none;
 	m_time_running = false;
 	m_time_immediate_update = false;
+	m_authority_join_time_msec = 0; /* port: TU1.5 */
 	m_attached_to_map = false;
 	m_out_of_sync = false;
 	m_next_update_number = 0;
@@ -150,6 +151,7 @@ void c_simulation_world::reset_world()
 	m_time_immediate_update = false;
 	m_out_of_sync = false;
 	m_gamestate_flushed = false;
+	m_authority_join_time_msec = 0; /* port: TU1.5 */
 
 	if (is_distributed())
 	{
@@ -1233,6 +1235,17 @@ void c_simulation_world::update_authority_join_progress()
 	}
 }
 
+/* port: TU1.5 cumulative authority join timeout check */
+bool c_simulation_world::authority_join_timeout_expired() const
+{
+	long total_msec = m_authority_join_time_msec;
+	if (m_world_state == _simulation_world_state_joining)
+	{
+		total_msec += network_time_since(m_world_state_data.joining.join_start_timestamp);
+	}
+	return total_msec >= g_network_configuration.simulation.world.join_timeout;
+}
+
 void c_simulation_world::update_authority_active()
 {
 	match_assert(THIS_FILE, 1740, exists());
@@ -1241,6 +1254,10 @@ void c_simulation_world::update_authority_active()
 
 	if (!is_local())
 	{
+		unsigned long tracked_machine_mask = 0;
+		unsigned long active_machine_mask = 0;
+		unsigned long session_machine_mask = m_watcher ? m_watcher->get_machine_valid_mask() : 0;
+		long local_machine_index = get_machine_index();
 		s_simulation_world_view_iterator iterator;
 		c_simulation_view *view;
 		iterator_begin(&iterator, k_simulation_view_mask_client);
@@ -1250,8 +1267,18 @@ void c_simulation_world::update_authority_active()
 
 			if (!view->is_dead(NULL))
 			{
+				long remote_machine_index = view->get_machine_index();
+				if (remote_machine_index >= 0 && remote_machine_index < k_network_maximum_machines_per_session && remote_machine_index != local_machine_index)
+				{
+					SET_BIT(tracked_machine_mask, remote_machine_index, true);
+				}
+
 				if (view->active())
 				{
+					if (remote_machine_index >= 0 && remote_machine_index < k_network_maximum_machines_per_session)
+					{
+						SET_BIT(active_machine_mask, remote_machine_index, true);
+					}
 				}
 				else if (view->get_view_establishment_mode() == _simulation_view_establishment_mode_active)
 				{
@@ -1263,6 +1290,44 @@ void c_simulation_world::update_authority_active()
 				else
 				{
 					update_establishing_view(view);
+				}
+			}
+		}
+
+		/* port: TU1.5 stall protection — pause active views or boot blocking late/stalled peers */
+		unsigned long blocking_machine_mask = tracked_machine_mask & session_machine_mask & ~active_machine_mask;
+		if (blocking_machine_mask != 0)
+		{
+			long tracked_count = count_bits<unsigned long>(tracked_machine_mask);
+			long blocking_count = count_bits<unsigned long>(blocking_machine_mask);
+			real blocking_fraction = (tracked_count > 0) ? ((real)blocking_count / (real)tracked_count) : 0.0f;
+
+			if (blocking_fraction >= g_network_configuration.simulation.world.join_progress_fraction_threshold)
+			{
+				if (authority_join_timeout_expired())
+				{
+					NETWORK_EVENT(_network_event_level_warning, (
+						"simulation:world: update_authority_active: booting blocking machines 0x%04X (fraction=%.2f, elapsed=%dms)",
+						blocking_machine_mask, blocking_fraction, m_authority_join_time_msec));
+					if (m_watcher)
+					{
+						m_watcher->boot_machines(blocking_machine_mask, false);
+					}
+				}
+				else
+				{
+					NETWORK_EVENT(_network_event_level_message, (
+						"simulation:world: update_authority_active: pausing active views for blocking machines 0x%04X (fraction=%.2f)",
+						blocking_machine_mask, blocking_fraction));
+					iterator_begin(&iterator, k_simulation_view_mask_client);
+					while (iterator_next(&iterator, &view))
+					{
+						if (!view->is_dead(NULL) && view->get_view_establishment_mode() > _simulation_view_establishment_mode_established)
+						{
+							view->set_view_establishment(_simulation_view_establishment_mode_established, view->get_view_establishment_identifier());
+						}
+					}
+					change_state_joining(tracked_machine_mask);
 				}
 			}
 		}
@@ -2585,6 +2650,12 @@ void c_simulation_world::change_state_active()
 	match_assert(THIS_FILE, 3609, exists());
 
 	match_assert(THIS_FILE, 3612, is_joining());
+
+	/* port: TU1.5 accumulate authority join duration across pauses */
+	if (is_authority())
+	{
+		m_authority_join_time_msec += network_time_since(m_world_state_data.joining.join_start_timestamp);
+	}
 
 	m_unsuccessful_join_attempts = 0;
 

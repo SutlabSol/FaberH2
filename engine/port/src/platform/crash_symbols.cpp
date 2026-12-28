@@ -11,8 +11,20 @@ static bool g_sym_ready = false;
 
 static BOOL CALLBACK sym_init_cb(PINIT_ONCE, PVOID, PVOID *)
 {
-	SymSetOptions(SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS | SYMOPT_LOAD_LINES);
-	g_sym_ready = SymInitialize(GetCurrentProcess(), NULL, TRUE) != FALSE;
+	char exe_dir[MAX_PATH] = "";
+	DWORD n = GetModuleFileNameA(NULL, exe_dir, (DWORD)sizeof(exe_dir));
+	if (n > 0 && n < MAX_PATH)
+	{
+		char *slash = strrchr(exe_dir, '\\');
+		if (slash) *slash = '\0';
+	}
+	else
+	{
+		exe_dir[0] = '\0';
+	}
+	SymSetOptions(SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS | SYMOPT_LOAD_LINES |
+		SYMOPT_SECURE | SYMOPT_NO_PROMPTS | SYMOPT_EXACT_SYMBOLS | SYMOPT_FAIL_CRITICAL_ERRORS);
+	g_sym_ready = exe_dir[0] != '\0' && SymInitialize(GetCurrentProcess(), exe_dir, TRUE) != FALSE;
 	return TRUE;
 }
 

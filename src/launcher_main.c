@@ -1,5 +1,5 @@
 /*
- * HALO 2 (FaberH2) - FaberOnline Suite Native Launcher (v0.2.4)
+ * HALO 2 (FaberH2) - FaberOnline Suite Native Launcher (v0.7.0)
  *
  * Enforces the FaberOnline Suite Exclusive Launch Gate (FABER_SUITE_GAMES_CONTRACT.md):
  *   - Must be launched by a live FaberOnline.exe (HALO_EXTERNAL_LAUNCHPAD=1 + valid PID).
@@ -22,6 +22,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <bcrypt.h>
 #include <wincodec.h>
 #include <shellapi.h>
 #include <stdio.h>
@@ -32,12 +33,12 @@
 #define APP_SLUG       "faberh2"
 #define APP_TITLE      "HALO 2"
 #define APP_SUBTITLE   "FaberH2 - Native Halo 2 PC Port (Vulkan)"
-#define APP_VERSION    "0.2.4"
+#define APP_VERSION    "0.8.0"
 #define APP_GAME_ID    2
 #define APP_XBOX_EXE   "default.xbe"
 #define APP_XBOX_SUB   "halo2_xbox"
 #define APP_MCC_REL    "halo2\\h2_maps_win64_dx11"
-#define APP_UPSTREAM   "Based on OpenCommunityEdition/OpenH2 (AGPL-3.0)"
+#define APP_UPSTREAM   "Fork of OpenCommunityEdition/halo2 (AGPL-3.0)"
 #define APP_FEATURES   "Vulkan renderer, Modern (60 FPS + interp) & Xbox Authentic (30 FPS / stock FOV), game_id=2"
 #define APP_ACCENT     ((COLORREF)0x00FFA848)
 
@@ -58,6 +59,7 @@ struct app_state
 	char relay_addr[160];
 	char api_url[256];
 	char blam_live_url[256];
+	char join_session[32];
 	int xbox_maps;
 	int mcc_maps;
 	int engine_ready;
@@ -102,6 +104,24 @@ static int check_suite_launch_gate(DWORD *out_pid)
 	{
 		CloseHandle(hp);
 		return 0;
+	}
+	{
+		char img[MAX_PATH * 2];
+		DWORD img_sz = (DWORD)sizeof(img);
+		if (!QueryFullProcessImageNameA(hp, 0, img, &img_sz))
+		{
+			CloseHandle(hp);
+			return 0;
+		}
+		{
+			const char *base = strrchr(img, '\\');
+			base = base ? (base + 1) : img;
+			if (_stricmp(base, "FaberOnline.exe") != 0)
+			{
+				CloseHandle(hp);
+				return 0;
+			}
+		}
 	}
 	CloseHandle(hp);
 	if (out_pid) *out_pid = pid;
@@ -227,6 +247,8 @@ static void probe_cgnat_relay(void)
 	char ip_a[32] = "";
 	unsigned int nonce = (unsigned int)GetTickCount();
 
+	if (BCryptGenRandom(NULL, (PUCHAR)&nonce, (ULONG)sizeof(nonce), BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0)
+		nonce = (unsigned int)(GetTickCount() ^ GetCurrentProcessId());
 	if (g_st.relay_addr[0])
 	{
 		colon = strrchr(g_st.relay_addr, ':');
@@ -265,6 +287,9 @@ static void probe_cgnat_relay(void)
 	snprintf(pstr, sizeof(pstr), "%u", (unsigned)port_a);
 	if (getaddrinfo(host, pstr, &hints, &res) == 0 && res)
 	{
+		struct sockaddr_storage expected_a;
+		int expected_a_len = (int)res->ai_addrlen;
+		memcpy(&expected_a, res->ai_addr, (size_t)expected_a_len);
 		memcpy(req, "FTSQ", 4); memcpy(req + 4, &nonce, 4); memset(req + 8, 0, 4);
 		sendto(sock, (const char *)req, 12, 0, res->ai_addr, (int)res->ai_addrlen);
 		freeaddrinfo(res);
@@ -274,7 +299,8 @@ static void probe_cgnat_relay(void)
 		{
 			struct sockaddr_storage from; int fl = (int)sizeof(from);
 			n = recvfrom(sock, (char *)rsp, (int)sizeof(rsp), 0, (struct sockaddr *)&from, &fl);
-			if (n >= 14 && memcmp(rsp, "FTSR", 4) == 0 && memcmp(rsp + 4, &nonce, 4) == 0)
+			if (n >= 14 && fl == expected_a_len && memcmp(&from, &expected_a, (size_t)expected_a_len) == 0 &&
+				memcmp(rsp, "FTSR", 4) == 0 && memcmp(rsp + 4, &nonce, 4) == 0)
 			{
 				ok_a = 1;
 				snprintf(ip_a, sizeof(ip_a), "%u.%u.%u.%u", rsp[8], rsp[9], rsp[10], rsp[11]);
@@ -288,6 +314,9 @@ static void probe_cgnat_relay(void)
 		snprintf(pstr, sizeof(pstr), "%u", (unsigned)port_b);
 		if (getaddrinfo(host, pstr, &hints, &res) == 0 && res)
 		{
+			struct sockaddr_storage expected_b;
+			int expected_b_len = (int)res->ai_addrlen;
+			memcpy(&expected_b, res->ai_addr, (size_t)expected_b_len);
 			memcpy(req, "FTSQ", 4); memcpy(req + 4, &nonce, 4); memset(req + 8, 0, 4);
 			sendto(sock, (const char *)req, 12, 0, res->ai_addr, (int)res->ai_addrlen);
 			freeaddrinfo(res);
@@ -297,7 +326,8 @@ static void probe_cgnat_relay(void)
 			{
 				struct sockaddr_storage from; int fl = (int)sizeof(from);
 				n = recvfrom(sock, (char *)rsp, (int)sizeof(rsp), 0, (struct sockaddr *)&from, &fl);
-				if (n >= 14 && memcmp(rsp, "FTSR", 4) == 0 && memcmp(rsp + 4, &nonce, 4) == 0)
+				if (n >= 14 && fl == expected_b_len && memcmp(&from, &expected_b, (size_t)expected_b_len) == 0 &&
+					memcmp(rsp, "FTSR", 4) == 0 && memcmp(rsp + 4, &nonce, 4) == 0)
 				{
 					ok_b = 1;
 					pub_b = (unsigned short)(((unsigned)rsp[12] << 8) | rsp[13]);
@@ -322,13 +352,25 @@ static void probe_cgnat_relay(void)
 
 static void launch_parent_faberonline(void)
 {
-	char exe_dir[640], parent[700], args[128];
+	char exe_dir[640], rel[700], parent[700], cmd[896];
+	DWORD attr;
+	STARTUPINFOA si;
+	PROCESS_INFORMATION pi;
 	get_exe_dir(exe_dir, sizeof(exe_dir));
-	snprintf(parent, sizeof(parent), "%s\\..\\..\\FaberOnline.exe", exe_dir);
-	if (GetFileAttributesA(parent) != INVALID_FILE_ATTRIBUTES)
+	snprintf(rel, sizeof(rel), "%s\\..\\..\\FaberOnline.exe", exe_dir);
+	if (GetFullPathNameA(rel, (DWORD)sizeof(parent), parent, NULL) > 0 &&
+		(attr = GetFileAttributesA(parent)) != INVALID_FILE_ATTRIBUTES &&
+		!(attr & FILE_ATTRIBUTE_DIRECTORY))
 	{
-		snprintf(args, sizeof(args), "--launch %s", APP_SLUG);
-		ShellExecuteA(NULL, "open", parent, args, NULL, SW_SHOWNORMAL);
+		memset(&si, 0, sizeof(si));
+		memset(&pi, 0, sizeof(pi));
+		si.cb = sizeof(si);
+		snprintf(cmd, sizeof(cmd), "\"%s\" --launch %s", parent, APP_SLUG);
+		if (CreateProcessA(parent, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi))
+		{
+			CloseHandle(pi.hThread);
+			CloseHandle(pi.hProcess);
+		}
 	}
 	else
 	{
@@ -468,7 +510,29 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 		else if (LOWORD(wp) == IDC_BTN_OPEN_MAPS)
 		{
 			const char *d = g_st.data_dir[0] ? g_st.data_dir : g_st.xbox_dir;
-			if (d[0]) ShellExecuteA(NULL, "open", d, NULL, NULL, SW_SHOWNORMAL);
+			if (d[0] && !(d[0] == '\\' && d[1] == '\\') && !(d[0] == '/' && d[1] == '/'))
+			{
+				DWORD attr = GetFileAttributesA(d);
+				if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY))
+				{
+					char sys_root[MAX_PATH], explorer[MAX_PATH], cmd[1024];
+					if (GetWindowsDirectoryA(sys_root, (UINT)sizeof(sys_root)) > 0)
+					{
+						STARTUPINFOA si;
+						PROCESS_INFORMATION pi;
+						memset(&si, 0, sizeof(si));
+						memset(&pi, 0, sizeof(pi));
+						si.cb = sizeof(si);
+						snprintf(explorer, sizeof(explorer), "%s\\explorer.exe", sys_root);
+						snprintf(cmd, sizeof(cmd), "\"%s\" \"%s\"", explorer, d);
+						if (CreateProcessA(explorer, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi))
+						{
+							CloseHandle(pi.hThread);
+							CloseHandle(pi.hProcess);
+						}
+					}
+				}
+			}
 		}
 		else if (LOWORD(wp) == IDC_BTN_RETURN_HUB)
 		{
@@ -507,8 +571,15 @@ static void ensure_dir_tree(const char *path)
 {
 	char tmp[720];
 	char *p;
+	size_t len;
 	if (!path || !path[0]) return;
 	snprintf(tmp, sizeof(tmp), "%s", path);
+	len = strlen(tmp);
+	if (len <= 3)
+	{
+		CreateDirectoryA(tmp, NULL);
+		return;
+	}
 	for (p = tmp + 3; *p; p++)
 	{
 		if (*p == '\\' || *p == '/')
@@ -530,13 +601,13 @@ static HMODULE try_load_faberlite32_dll(const char *exe_dir)
 	{
 		snprintf(cand, sizeof(cand), "%s\\FaberOnline\\runtime\\FaberOnlineLite.dll", local_app);
 		if (file_exists_a(cand))
-			h = LoadLibraryA(cand);
+			h = LoadLibraryExA(cand, NULL, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
 	}
 	if (!h && exe_dir && exe_dir[0])
 	{
 		snprintf(cand, sizeof(cand), "%s\\FaberOnlineLite.dll", exe_dir);
 		if (file_exists_a(cand))
-			h = LoadLibraryA(cand);
+			h = LoadLibraryExA(cand, NULL, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
 	}
 	return h;
 }
@@ -574,48 +645,238 @@ static void resolve_faberh2_paths(const char *exe_dir)
 	}
 }
 
+static void normalize_mcc_root_path(const char *in, char *out, size_t out_sz)
+{
+	size_t len;
+	const char leaf[] = "h2_maps_win64_dx11";
+	const size_t leaf_len = sizeof(leaf) - 1;
+	if (!out || out_sz == 0) return;
+	out[0] = '\0';
+	if (!in || !in[0]) return;
+	len = strlen(in);
+	while (len > 0 && (in[len - 1] == '\\' || in[len - 1] == '/'))
+	{
+		if (len == 3 && in[1] == ':') break;
+		len--;
+	}
+	if (len >= out_sz) len = out_sz - 1;
+	memcpy(out, in, len);
+	out[len] = '\0';
+	if (len > leaf_len + 1)
+	{
+		char sep = out[len - leaf_len - 1];
+		if ((sep == '\\' || sep == '/') && _stricmp(out + len - leaf_len, leaf) == 0)
+		{
+			size_t cut = len - leaf_len - 1;
+			if (cut == 2 && out[1] == ':') cut = 3;
+			out[cut] = '\0';
+		}
+	}
+}
+
+static int g_display_override = 0; /* 0=default borderless (unless config.toml says false), 1=fullscreen, -1=windowed */
+
+static int config_toml_explicitly_windowed(const char *user_dir)
+{
+	char path[760], line[256];
+	FILE *f;
+	if (!user_dir || !user_dir[0]) return 0;
+	snprintf(path, sizeof(path), "%s\\config.toml", user_dir);
+	f = fopen(path, "r");
+	if (!f) return 0;
+	while (fgets(line, sizeof(line), f))
+	{
+		char *p = line;
+		while (*p == ' ' || *p == '\t') p++;
+		if (strncmp(p, "fullscreen", 10) == 0 && (p[10] == ' ' || p[10] == '\t' || p[10] == '='))
+		{
+			char *eq = strchr(p + 10, '=');
+			if (eq)
+			{
+				eq++;
+				while (*eq == ' ' || *eq == '\t') eq++;
+				if (strncmp(eq, "false", 5) == 0 || eq[0] == '0')
+				{
+					fclose(f);
+					return 1;
+				}
+				if (strncmp(eq, "true", 4) == 0 || eq[0] == '1')
+				{
+					fclose(f);
+					return 0;
+				}
+			}
+		}
+	}
+	fclose(f);
+	return 0;
+}
+
+static int append_raw(char *dst, size_t cap, size_t *off, const char *txt)
+{
+	size_t n = strlen(txt);
+	if (*off + n + 1 > cap) return 0;
+	memcpy(dst + *off, txt, n);
+	*off += n;
+	dst[*off] = '\0';
+	return 1;
+}
+
+static int append_quoted_win32_arg(char *dst, size_t cap, size_t *off, const char *flag, const char *val)
+{
+	size_t i, bs = 0;
+	if (flag && flag[0])
+	{
+		if (!append_raw(dst, cap, off, " ") || !append_raw(dst, cap, off, flag)) return 0;
+	}
+	if (!append_raw(dst, cap, off, flag && flag[0] ? " \"" : "\"")) return 0;
+	for (i = 0; val && val[i]; i++)
+	{
+		char c = val[i];
+		if (c == '\r' || c == '\n') continue;
+		if (c == '\\')
+		{
+			bs++;
+		}
+		else if (c == '"')
+		{
+			size_t k;
+			for (k = 0; k < bs * 2 + 1; k++) if (!append_raw(dst, cap, off, "\\")) return 0;
+			if (!append_raw(dst, cap, off, "\"")) return 0;
+			bs = 0;
+		}
+		else
+		{
+			char ch[2] = { c, '\0' };
+			size_t k;
+			for (k = 0; k < bs; k++) if (!append_raw(dst, cap, off, "\\")) return 0;
+			if (!append_raw(dst, cap, off, ch)) return 0;
+			bs = 0;
+		}
+	}
+	{
+		size_t k;
+		for (k = 0; k < bs * 2; k++) if (!append_raw(dst, cap, off, "\\")) return 0;
+	}
+	return append_raw(dst, cap, off, "\"");
+}
+
+static void json_escape_str(const char *src, char *dst, size_t cap)
+{
+	size_t i, o = 0;
+	if (!dst || cap == 0) return;
+	for (i = 0; src && src[i] && o + 2 < cap; i++)
+	{
+		unsigned char c = (unsigned char)src[i];
+		if (c == '"' || c == '\\')
+		{
+			if (o + 3 >= cap) break;
+			dst[o++] = '\\';
+			dst[o++] = (char)c;
+		}
+		else if (c < 0x20)
+		{
+			if (o + 7 >= cap) break;
+			o += (size_t)snprintf(dst + o, cap - o, "\\u%04x", (unsigned)c);
+		}
+		else
+		{
+			dst[o++] = (char)c;
+		}
+	}
+	dst[o] = '\0';
+}
+
 static int launch_real_faberh2(const char *exe_dir)
 {
-	char user_dir[720], logs_dir[720], cmd[2048];
+	char user_dir[720], logs_dir[720], log_path[760], mcc_norm[720], cmd[2048];
 	size_t off;
+	int use_fullscreen;
 	STARTUPINFOA si;
 	PROCESS_INFORMATION pi;
 	DWORD exit_code = 0;
+	FILE *lf;
 
 	snprintf(user_dir, sizeof(user_dir), "%s\\saves\\%s", exe_dir, g_st.xbox_authentic ? "xbox" : "faberh2");
 	snprintf(logs_dir, sizeof(logs_dir), "%s\\logs", exe_dir);
+	snprintf(log_path, sizeof(log_path), "%s\\launcher_last.log", logs_dir);
 	ensure_dir_tree(user_dir);
 	ensure_dir_tree(logs_dir);
 
-	off = (size_t)snprintf(cmd, sizeof(cmd),
-		"\"%s\" --game-dir \"%s\" --user-dir \"%s\" --retail-net",
-		g_st.engine_exe_path, g_st.resolved_game_dir, user_dir);
+	if (g_display_override == 1) use_fullscreen = 1;
+	else if (g_display_override == -1) use_fullscreen = 0;
+	else use_fullscreen = !config_toml_explicitly_windowed(user_dir);
+
+	mcc_norm[0] = '\0';
+	if (!g_st.xbox_authentic && g_st.mcc_dir[0] && g_st.mcc_maps > 0 && _stricmp(g_st.content_source, "xbox") != 0)
+		normalize_mcc_root_path(g_st.mcc_dir, mcc_norm, sizeof(mcc_norm));
+
+	off = 0;
+	cmd[0] = '\0';
+	if (!append_quoted_win32_arg(cmd, sizeof(cmd), &off, NULL, g_st.engine_exe_path) ||
+		!append_quoted_win32_arg(cmd, sizeof(cmd), &off, "--user-dir", user_dir) ||
+		!append_raw(cmd, sizeof(cmd), &off, " --retail-net ") ||
+		!append_raw(cmd, sizeof(cmd), &off, use_fullscreen ? "--fullscreen" : "--windowed"))
+		return 1;
+	if (g_st.resolved_game_dir[0] &&
+		!append_quoted_win32_arg(cmd, sizeof(cmd), &off, "--game-dir", g_st.resolved_game_dir))
+		return 1;
 	if (g_st.xbox_authentic)
-		off += (size_t)snprintf(cmd + off, sizeof(cmd) - off, " --fps 30 --no-interp");
+	{
+		if (!append_raw(cmd, sizeof(cmd), &off, " --xbox-authentic --fps 30 --no-interp --no-tu15-balance")) return 1;
+	}
 	else
-		off += (size_t)snprintf(cmd + off, sizeof(cmd) - off, " --fps 60 --interp");
-	if (g_st.gamertag[0] && off + 64 < sizeof(cmd))
-		off += (size_t)snprintf(cmd + off, sizeof(cmd) - off, " --player-name \"%s\"", g_st.gamertag);
-	if (!g_st.xbox_authentic && g_st.mcc_dir[0] && g_st.mcc_maps > 0 && off + 720 < sizeof(cmd))
-		off += (size_t)snprintf(cmd + off, sizeof(cmd) - off, " --mcc-dir \"%s\"", g_st.mcc_dir);
+	{
+		if (!append_raw(cmd, sizeof(cmd), &off, " --fps 60 --interp --tu15-balance")) return 1;
+	}
+	if (g_st.gamertag[0] &&
+		!append_quoted_win32_arg(cmd, sizeof(cmd), &off, "--player-name", g_st.gamertag))
+		return 1;
+	if (mcc_norm[0] &&
+		!append_quoted_win32_arg(cmd, sizeof(cmd), &off, "--mcc-dir", mcc_norm))
+		return 1;
 	if (g_st.blam_live_url[0] &&
 		(strncmp(g_st.blam_live_url, "https://", 8) == 0 || strncmp(g_st.blam_live_url, "http://", 7) == 0) &&
-		!strpbrk(g_st.blam_live_url, "\"\r\n") &&
-		off + strlen(g_st.blam_live_url) + 24 < sizeof(cmd))
+		!strpbrk(g_st.blam_live_url, "\"\r\n"))
 	{
-		off += (size_t)snprintf(cmd + off, sizeof(cmd) - off, " --blam-live-url \"%s\"", g_st.blam_live_url);
+		if (!append_quoted_win32_arg(cmd, sizeof(cmd), &off, "--blam-live-url", g_st.blam_live_url)) return 1;
 	}
-	(void)off;
+	if (g_st.join_session[0])
+	{
+		if (!append_quoted_win32_arg(cmd, sizeof(cmd), &off, "--join-session", g_st.join_session)) return 1;
+	}
+
+	lf = fopen(log_path, "wb");
+	if (lf)
+	{
+		fprintf(lf, "version=%s\nmode=%s\nfullscreen=%d\ncontent_source=%s\nresolved_game_dir=%s\nmcc_dir_in=%s\nmcc_dir_norm=%s\ncmd=%s\n",
+			APP_VERSION,
+			g_st.xbox_authentic ? "xbox" : "faberh2",
+			use_fullscreen,
+			g_st.content_source[0] ? g_st.content_source : "none",
+			g_st.resolved_game_dir,
+			g_st.mcc_dir,
+			mcc_norm,
+			cmd);
+		fflush(lf);
+		fclose(lf);
+	}
 
 	memset(&si, 0, sizeof(si));
 	memset(&pi, 0, sizeof(pi));
 	si.cb = sizeof(si);
 	if (!CreateProcessA(g_st.engine_exe_path, cmd, NULL, NULL, FALSE, 0, NULL, exe_dir, &si, &pi))
+	{
+		lf = fopen(log_path, "ab");
+		if (lf) { fprintf(lf, "create_process_error=%lu\n", (unsigned long)GetLastError()); fclose(lf); }
 		return 1;
+	}
 	WaitForSingleObject(pi.hProcess, INFINITE);
 	GetExitCodeProcess(pi.hProcess, &exit_code);
 	CloseHandle(pi.hThread);
 	CloseHandle(pi.hProcess);
+	lf = fopen(log_path, "ab");
+	if (lf) { fprintf(lf, "exit_code=%lu\n", (unsigned long)exit_code); fclose(lf); }
 	return (int)exit_code;
 }
 
@@ -629,12 +890,17 @@ int main(int argc, char **argv)
 	WNDCLASSA wc;
 	MSG msg;
 
+	SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+	SetDllDirectoryA("");
+
 	for (i = 1; i < argc; i++)
 	{
 		if (strcmp(argv[i], "--check-gate") == 0) check_gate = 1;
 		else if (strcmp(argv[i], "--smoke-test") == 0) smoke_test = 1;
 		else if (strcmp(argv[i], "--no-exec") == 0) no_exec = 1;
 		else if (strcmp(argv[i], "--xbox-authentic") == 0) g_st.xbox_authentic = 1;
+		else if (strcmp(argv[i], "--fullscreen") == 0) g_display_override = 1;
+		else if (strcmp(argv[i], "--windowed") == 0) g_display_override = -1;
 		else if (strcmp(argv[i], "--mode") == 0 && i + 1 < argc)
 		{
 			i++;
@@ -674,6 +940,24 @@ int main(int argc, char **argv)
 	env_get("HALO_FABER_RELAY_ADDR", g_st.relay_addr, sizeof(g_st.relay_addr));
 	env_get("HALO_FABER_API_URL", g_st.api_url, sizeof(g_st.api_url));
 	env_get("HALO_FABER_BLAM_LIVE_URL", g_st.blam_live_url, sizeof(g_st.blam_live_url));
+	{
+		char jbuf[64];
+		if (env_get("HALO_FABER_JOIN_SESSION", jbuf, sizeof(jbuf)) && strlen(jbuf) == 16)
+		{
+			size_t ji;
+			int jvalid = 1;
+			for (ji = 0; ji < 16; ji++)
+			{
+				char ch = jbuf[ji];
+				if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F')))
+				{
+					jvalid = 0;
+					break;
+				}
+			}
+			if (jvalid) snprintf(g_st.join_session, sizeof(g_st.join_session), "%s", jbuf);
+		}
+	}
 	env_get("HALO_FABER_GAMERTAG", g_st.gamertag, sizeof(g_st.gamertag));
 	snprintf(g_st.cgnat_status, sizeof(g_st.cgnat_status),
 		"Ready (relay=%s). Click TEST CGNAT / RELAY to probe.", g_st.relay_addr[0] ? g_st.relay_addr : "127.0.0.1:47800");
@@ -690,12 +974,14 @@ int main(int argc, char **argv)
 
 	if (smoke_test)
 	{
+		char src_esc[128];
+		json_escape_str(g_st.content_source[0] ? g_st.content_source : "none", src_esc, sizeof(src_esc));
 		printf("{\"ok\":true,\"app\":\"%s\",\"slug\":\"%s\",\"version\":\"%s\",\"engine\":\"FaberH2-Vulkan\",\"mode\":\"%s\",\"game_id\":%d,\"parent_pid\":%lu,\"banner_loaded\":%s,\"banner_w\":%d,\"banner_h\":%d,\"source\":\"%s\",\"faberh2_engine_ready\":%s,\"xbox_xbe_ready\":%s,\"xbox_maps\":%d,\"mcc_maps\":%d,\"blam_live_configured\":%s}\n",
 			APP_DIR_NAME, APP_SLUG, APP_VERSION,
 			g_st.xbox_authentic ? "xbox" : "faberh2",
 			APP_GAME_ID, (unsigned long)parent_pid,
 			g_st.banner_bmp ? "true" : "false", g_st.banner_w, g_st.banner_h,
-			g_st.content_source[0] ? g_st.content_source : "none",
+			src_esc,
 			g_st.engine_ready ? "true" : "false",
 			g_st.xbox_xbe_ready ? "true" : "false",
 			g_st.xbox_maps, g_st.mcc_maps,
@@ -705,7 +991,7 @@ int main(int argc, char **argv)
 		return 0;
 	}
 
-	if (!no_exec && g_st.engine_ready && g_st.xbox_xbe_ready)
+	if (!no_exec && g_st.engine_ready && (g_st.xbox_xbe_ready || (!g_st.xbox_authentic && g_st.mcc_maps > 0)))
 	{
 		int rc;
 		h_lite = try_load_faberlite32_dll(exe_dir);

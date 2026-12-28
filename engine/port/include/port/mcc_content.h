@@ -12,6 +12,53 @@
 
 bool mcc_content_auto_detect(char *out_halo2_dir, size_t out_size);
 bool mcc_content_initialize(char const *halo2_dir);
+
+/* Pure helper: trims trailing slashes and strips a trailing "\h2_maps_win64_dx11" leaf (case-insensitive)
+ * so callers passing either "<MCC>\halo2" or "<MCC>\halo2\h2_maps_win64_dx11" resolve to "<MCC>\halo2".
+ * Returns true if the leaf was stripped, false if input was kept as-is (after trimming).
+ */
+static inline bool mcc_strip_maps_subdir(char const *input, char *out, size_t out_size)
+{
+	if (!out || out_size == 0) return false;
+	out[0] = '\0';
+	if (!input || !input[0]) return false;
+
+	size_t len = strlen(input);
+	while (len > 0 && (input[len - 1] == '\\' || input[len - 1] == '/'))
+	{
+		if (len == 3 && input[1] == ':') break;
+		len--;
+	}
+	if (len >= out_size) len = out_size - 1;
+	memcpy(out, input, len);
+	out[len] = '\0';
+
+	static char const k_leaf[] = "h2_maps_win64_dx11";
+	size_t const leaf_len = sizeof(k_leaf) - 1;
+	if (len > leaf_len + 1)
+	{
+		char sep = out[len - leaf_len - 1];
+		if (sep == '\\' || sep == '/')
+		{
+			bool match = true;
+			for (size_t i = 0; i < leaf_len; i++)
+			{
+				char a = out[len - leaf_len + i];
+				char b = k_leaf[i];
+				if (a >= 'A' && a <= 'Z') a = (char)(a - 'A' + 'a');
+				if (a != b) { match = false; break; }
+			}
+			if (match)
+			{
+				size_t cut = len - leaf_len - 1;
+				if (cut == 2 && out[1] == ':') cut = 3;
+				out[cut] = '\0';
+				return true;
+			}
+		}
+	}
+	return false;
+}
 void mcc_content_shutdown(void);
 bool mcc_content_is_active(void);
 

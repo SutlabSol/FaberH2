@@ -6,13 +6,18 @@
 #include "creatures/creature_definitions.h"
 #include "cseries/cseries_errors.h"
 #include "game/game.h"
+#include "game/game_engine.h" /* port: TU1.5 game_engine_fixup_multiplayer_tags */
 #include "game/game_globals.h"
 #include "game/game_options.h"
 #include "game/materials.h"
 #include "game/players.h"
 #include "hs/object_lists.h"
+#include "main/level_definitions.h" /* port: TU1.5 netpoint map_id check */
 #include "main/loading.h"
 #include "main/main_time.h"
+#ifdef OPENH2_NATIVE
+#include "port/port_runtime.h" /* port: tu15_mp_balance toggle */
+#endif
 #include "math/color_math.h"
 #include "math/integer_math.h"
 #include "math/real_math.h"
@@ -26,6 +31,7 @@
 #include "rasterizer/rasterizer_main.h"
 #include "saved_games/player_profile.h"
 #include "scenario/scenario.h"
+#include "scenario/scenario_definitions.h" /* port: TU1.5 s_scenario_level_data */
 #include "scenario/scenario_load_parameters.h"
 #ifdef TAG_BUILD
 #include "scenario/scenario_resource_definitions.h"
@@ -983,6 +989,63 @@ static void scenario_tags_fixup(void)
 		case VEHICLE_DEFINITION_TAG:
 			vehicle_definition_fixup(tag_index);
 			break;
+		}
+	}
+
+	/* port: TU1.5 multiplayer netpoint fixups (Beavercreek & Burial Mounds/Dune) + v1.1 MP tag balance */
+	{
+		bool apply_tu15 = true;
+#ifdef OPENH2_NATIVE
+		apply_tu15 = port_get_config()->tu15_mp_balance;
+#endif
+		if (apply_tu15 && global_scenario && global_scenario->type == _scenario_type_multiplayer)
+		{
+			if (global_scenario->level_data.count > 0)
+			{
+				struct s_tu15_scenario_level_data
+				{
+					tag_reference level_strings;
+					tag_block campaign_levels;
+					tag_block multiplayer_levels;
+				};
+				s_tu15_scenario_level_data *level_data = TAG_BLOCK_GET_ELEMENT(&global_scenario->level_data, 0, s_tu15_scenario_level_data);
+				if (level_data && level_data->multiplayer_levels.count > 0)
+				{
+					s_multiplayer_ui_level_definition *mp_level = TAG_BLOCK_GET_ELEMENT(&level_data->multiplayer_levels, 0, s_multiplayer_ui_level_definition);
+					if (mp_level)
+					{
+						cache_files_enable_writes();
+						if (mp_level->map_id == 100) /* Beavercreek teleporter exits */
+						{
+							if (5 < global_scenario->netgame_flags.count)
+							{
+								scenario_netpoint *np5 = TAG_BLOCK_GET_ELEMENT(&global_scenario->netgame_flags, 5, scenario_netpoint);
+								if (np5) np5->position.x += 0.75f;
+							}
+							if (6 < global_scenario->netgame_flags.count)
+							{
+								scenario_netpoint *np6 = TAG_BLOCK_GET_ELEMENT(&global_scenario->netgame_flags, 6, scenario_netpoint);
+								if (np6) np6->position.x -= 0.75f;
+							}
+						}
+						else if (mp_level->map_id == 1200) /* Burial Mounds / Dune teleporter sources */
+						{
+							if (2 < global_scenario->netgame_flags.count)
+							{
+								scenario_netpoint *np2 = TAG_BLOCK_GET_ELEMENT(&global_scenario->netgame_flags, 2, scenario_netpoint);
+								if (np2) np2->position.z -= 0.1f;
+							}
+							if (3 < global_scenario->netgame_flags.count)
+							{
+								scenario_netpoint *np3 = TAG_BLOCK_GET_ELEMENT(&global_scenario->netgame_flags, 3, scenario_netpoint);
+								if (np3) np3->position.z -= 0.1f;
+							}
+						}
+						cache_files_disable_writes();
+					}
+				}
+			}
+			game_engine_fixup_multiplayer_tags();
 		}
 	}
 }

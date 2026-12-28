@@ -650,6 +650,26 @@ bool c_simulation_watcher::boot_machine(s_machine_identifier const *machine_iden
 	return success;
 }
 
+/* port: TU1.5 boot multiple blocking machines by valid-machine bitmask */
+void c_simulation_watcher::boot_machines(unsigned long machine_mask, bool notify) const
+{
+	if (m_session == NULL || !m_session->is_host())
+	{
+		return;
+	}
+	for (long machine_index = 0; machine_index < k_maximum_machines; machine_index++)
+	{
+		if (TEST_BIT(machine_mask, machine_index) && TEST_BIT(m_machine_valid_mask, machine_index))
+		{
+			long boot_peer_index = m_session->find_peer_by_machine_identifier(&m_machine_identifiers[machine_index]);
+			if (boot_peer_index != NONE)
+			{
+				m_session->host_boot_machine(boot_peer_index, notify);
+			}
+		}
+	}
+}
+
 bool c_simulation_watcher::in_online_networked_session() const
 {
 	bool in_online_session = false;

@@ -93,6 +93,7 @@ public:
 	c_simulation_world()
 	{
 		m_world_type = _simulation_world_type_none;
+		m_authority_join_time_msec = 0;
 	}
 
 	~c_simulation_world()
@@ -384,6 +385,7 @@ private:
 	void update_authority_join_progress();
 	void update_authority_active();
 	void update_authority_handoff();
+	bool authority_join_timeout_expired() const; /* port: TU1.5 */
 	void update_client_join_initiate();
 	void update_client_join_progress();
 	void update_client_failure();
@@ -434,6 +436,7 @@ private:
 	bool m_gamestate_flushed;
 	bool m_attached_to_map;
 	long m_unsuccessful_join_attempts;
+	long m_authority_join_time_msec; /* port: TU1.5 cumulative authority join time */
 	unsigned long m_last_active_timestamp;
 	long m_next_view_establishment_identifier;
 	long m_view_count;

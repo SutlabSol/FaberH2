@@ -340,6 +340,7 @@ bool weapon_magazine_starting_continuous_reload(long weapon_index, short magazin
 void weapon_hold_trigger_hs(long weapon_index, long trigger_index, bool hold);
 void weapon_barrel_fire(long weapon_index, short barrel_index);
 void weapon_barrel_recover(long weapon_index, short barrel_index);
+void weapon_barrel_accelerate_error(long weapon_index, long barrel_index); /* port: TU1.5 weapon bloom sync */
 bool weapon_setup_first_person_emulation(long weapon_index, string_id state_name);
 void emulated_first_person_animation_callback(long user_param, real frame, s_animation_key_event const *key_event);
 void weapon_send_message_to_unit(long weapon_index, e_unit_messages unit_message);

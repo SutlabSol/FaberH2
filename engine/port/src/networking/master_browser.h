@@ -118,7 +118,7 @@ bool oh2_browser_fetch_servers(
 	oh2_browser_stats *out_stats);
 
 /* Direct UDP ping + Ed25519-verified join handshake */
-bool oh2_client_connect_udp(char const *address_port, char const *player_name, oh2_join_result *out);
+bool oh2_client_connect_udp(char const *address_port, char const *player_name, oh2_join_result *out, char const *expected_host_key_id = nullptr);
 
 /* Shared overlay primitives (reuses the 5x7 font atlas across F2 browser & F10 options) */
 void oh2_overlay_draw_rect(float vw, float vh, float x, float y, float w, float h, float r, float g, float b, float a);

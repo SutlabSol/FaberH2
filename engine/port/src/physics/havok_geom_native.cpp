@@ -241,3 +241,135 @@ oh2_hk_vec3 oh2_geom_capsule_support(oh2_hk_vec3 const &a, oh2_hk_vec3 const &b,
 	oh2_hk_vec3 chosen = (dot3(b, n) >= dot3(a, n)) ? b : a;
 	return add3(chosen, scale3(n, r));
 }
+
+static inline bool is_finite_geom_f(float v)
+{
+	return (v == v) && (v >= -3.402823e38f && v <= 3.402823e38f);
+}
+
+float oh2_vehicle_hull_friction(
+	bool frictionless_with_driver,
+	bool occupied,
+	bool has_suspension,
+	bool flipped,
+	float normal_k)
+{
+	if (frictionless_with_driver && occupied)
+	{
+		return 0.0f;
+	}
+	if (occupied && has_suspension && !flipped)
+	{
+		return (normal_k > 0.60f) ? 0.15f : 0.22f;
+	}
+	return (normal_k > 0.60f) ? 0.35f : 0.20f;
+}
+
+float oh2_vehicle_hull_restitution(float vn, float normal_k)
+{
+	if (normal_k > 0.60f)
+	{
+		return (fabsf(vn) < 2.5f) ? 0.0f : 0.02f;
+	}
+	return (fabsf(vn) < 1.5f) ? 0.05f : 0.15f;
+}
+
+float oh2_vehicle_impact_accel(float vn, float jn, float inv_mass)
+{
+	if (!is_finite_geom_f(vn) || !is_finite_geom_f(jn) || !is_finite_geom_f(inv_mass))
+	{
+		return 0.0f;
+	}
+	if (vn >= -1.8f || jn <= 0.0f || inv_mass <= 0.0f)
+	{
+		return 0.0f;
+	}
+	return jn * inv_mass;
+}
+
+bool oh2_vehicle_sphere_probe_distance(
+	float cx, float cy, float cz,
+	float hx, float hy, float hz,
+	float nx, float ny, float nz,
+	float radius,
+	bool is_center_probe,
+	float *out_dist)
+{
+	if (!out_dist || !is_finite_geom_f(radius) || radius <= 0.0f)
+	{
+		return false;
+	}
+	float dx = cx - hx;
+	float dy = cy - hy;
+	float dz = cz - hz;
+	float perp = dx * nx + dy * ny + dz * nz;
+	if (!is_finite_geom_f(perp) || perp <= -0.35f)
+	{
+		return false;
+	}
+	float d = 0.0f;
+	if (is_center_probe)
+	{
+		if (perp > radius + 0.02f)
+		{
+			return false;
+		}
+		d = perp;
+	}
+	else
+	{
+		float d3_sq = dx * dx + dy * dy + dz * dz;
+		if (!is_finite_geom_f(d3_sq))
+		{
+			return false;
+		}
+		float d3 = sqrtf(d3_sq);
+		if (d3 > radius)
+		{
+			return false;
+		}
+		d = d3;
+	}
+	if (d < 0.0f) d = 0.0f;
+	if (d > radius) d = radius;
+	*out_dist = d;
+	return true;
+}
+
+float oh2_vehicle_center_belly_clearance(
+	float aabb_center_k,
+	float aabb_half_k,
+	float com_k,
+	bool has_suspension,
+	bool flipped)
+{
+	if (flipped)
+	{
+		float half_span = aabb_half_k * 0.5f;
+		return (half_span > 0.05f) ? half_span : 0.05f;
+	}
+	float hull_min_z = -(aabb_center_k - aabb_half_k);
+	float com_guard = (com_k < 0.0f) ? (-com_k + 0.08f) : (has_suspension ? -0.25f : -0.05f);
+	return (hull_min_z > com_guard) ? hull_min_z : com_guard;
+}
+
+bool oh2_vehicle_has_active_control(
+	bool has_motion_unit,
+	bool has_weapon_unit,
+	float driver_power,
+	float gunner_power,
+	bool is_alien_fighter,
+	bool override_deactivation)
+{
+	if (has_motion_unit || has_weapon_unit || driver_power > 0.01f || gunner_power > 0.01f)
+	{
+		return true;
+	}
+	/* Halo 2's vehicle_update_control() forces throttle.i = 0.4f (cruising throttle)
+	 * on alien_fighter (Banshee) even when empty and unpowered. */
+	if (is_alien_fighter)
+	{
+		return false;
+	}
+	return override_deactivation;
+}

@@ -643,6 +643,8 @@ static void network_configuration_initialize_simulation_constants(void)
 		s_simulation_world_configuration *simulation_world_configuration = &simulation_configuration->world;
 		simulation_world_configuration->maximum_catchup_views = 8;
 		simulation_world_configuration->join_timeout = 60000;
+		simulation_world_configuration->establishing_view_timeout = 45000; /* port: TU1.5 */
+		simulation_world_configuration->join_progress_fraction_threshold = 0.25f; /* port: TU1.5 */
 		simulation_world_configuration->maximum_catchup_attempts = 3;
 		simulation_world_configuration->catchup_failure_timeout = 2000;
 		simulation_world_configuration->client_join_failure_count = 5;

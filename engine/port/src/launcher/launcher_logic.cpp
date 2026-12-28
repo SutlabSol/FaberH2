@@ -39,11 +39,29 @@ static std::string quote_arg(char const *s)
 	std::string out("\"");
 	if (s)
 	{
+		size_t bs = 0;
 		for (size_t i = 0; s[i]; i++)
 		{
-			if (s[i] == '"') out.push_back('\\');
-			out.push_back(s[i]);
+			char c = s[i];
+			if (c == '\r' || c == '\n') continue;
+			if (c == '\\')
+			{
+				bs++;
+			}
+			else if (c == '"')
+			{
+				out.append(bs * 2 + 1, '\\');
+				out.push_back('"');
+				bs = 0;
+			}
+			else
+			{
+				if (bs > 0) out.append(bs, '\\');
+				out.push_back(c);
+				bs = 0;
+			}
 		}
+		if (bs > 0) out.append(bs * 2, '\\');
 	}
 	out.push_back('"');
 	return out;

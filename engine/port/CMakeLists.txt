@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(FaberH2 VERSION 0.2.4 LANGUAGES C CXX)
+project(FaberH2 VERSION 0.7.0 LANGUAGES C CXX)
 
 if(NOT MSVC)
 	message(FATAL_ERROR "OpenH2 native port currently requires MSVC x86.")
@@ -10,12 +10,12 @@ if(NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
 endif()
 
 set(OPENH2_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/..")
-set(OPENH2_SOURCE_DIR "${OPENH2_ROOT}/versions/02.09.27.09809/source")
-set(OPENH2_OBJECTS_JSON "${OPENH2_ROOT}/config/halo2_xbox_02.09.27.09809_Sep_27_2004_profile/objects.json")
+set(OPENH2_SOURCE_DIR "${OPENH2_ROOT}/versions/02.09.27.09809_TU1.5/source")
+set(OPENH2_OBJECTS_JSON "${OPENH2_ROOT}/config/halo2_xbox_02.09.27.09809_Mar_20_2007_debug/objects.json")
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 
-# Generate CMake source lists from the authoritative Sep 27 objects.json
+# Generate CMake source lists from the authoritative TU 1.5 objects.json
 set(OPENH2_GENERATED_SOURCES_CMAKE "${CMAKE_CURRENT_BINARY_DIR}/openh2_sources.cmake")
 execute_process(
 	COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/cmake/gen_sources.py"
@@ -46,6 +46,8 @@ set(OPENH2_GAME_CXX_FLAGS
 	/Zc:forScope-
 	/Zc:wchar_t
 	/EHa
+	/GS
+	/guard:cf
 	/arch:SSE
 	/DPROFILE
 	/D_XBOX
@@ -61,33 +63,27 @@ set(OPENH2_GAME_CXX_FLAGS
 )
 
 # Static libraries mirroring objects.json
-add_library(openh2_zlib STATIC ${OPENH2_ZLIB_SOURCES})
-target_include_directories(openh2_zlib PRIVATE "${OPENH2_SOURCE_DIR}")
+# Phase 3A: use modern zlib 1.3.2 from third_party/zlib (retires TU 1.5 zlib 1.1.4)
+set(OPENH2_ZLIB_132_SOURCES
+	"${CMAKE_CURRENT_SOURCE_DIR}/third_party/zlib/adler32.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/third_party/zlib/crc32.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/third_party/zlib/deflate.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/third_party/zlib/inffast.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/third_party/zlib/inflate.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/third_party/zlib/inftrees.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/third_party/zlib/trees.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/third_party/zlib/uncompr.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/third_party/zlib/zutil.c"
+)
+add_library(openh2_zlib STATIC ${OPENH2_ZLIB_132_SOURCES})
+target_include_directories(openh2_zlib PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/zlib")
 target_compile_options(openh2_zlib PRIVATE
 	/nologo /TC /arch:SSE
+	/GS
+	/guard:cf
 	/DZ_PREFIX
-	/DzlibVersion=blam_zlibVersion
-	/DzError=blam_zError
-	/DDEF_MEM_LEVEL=8
 	/D_CRT_SECURE_NO_WARNINGS
 	/wd4018 /wd4244 /wd4267 /wd4996
-)
-
-add_library(openh2_libtiff STATIC ${OPENH2_LIBTIFF_SOURCES})
-target_include_directories(openh2_libtiff PRIVATE "${OPENH2_SOURCE_DIR}")
-target_compile_options(openh2_libtiff PRIVATE
-	/nologo /TC /arch:SSE
-	/DNDEBUG
-	/DMSDOS
-	/Dopen=_open
-	/Dclose=_close
-	/Dread=_read
-	/Dwrite=_write
-	/Dlseek=_lseek
-	/Dfstat=_fstat
-	/D_CRT_SECURE_NO_WARNINGS
-	/D_CRT_NONSTDC_NO_WARNINGS
-	/wd4018 /wd4101 /wd4244 /wd4267 /wd4996
 )
 
 foreach(lib_name blamlib objectslib networkinglib graphicslib executable_shared)
@@ -110,7 +106,7 @@ add_library(openh2_port STATIC ${OPENH2_PORT_SOURCES})
 target_include_directories(openh2_port PRIVATE
 	${OPENH2_COMMON_INCLUDES}
 	"${CMAKE_CURRENT_SOURCE_DIR}/third_party/vulkan/include"
-	"${OPENH2_SOURCE_DIR}/zlib"
+	"${CMAKE_CURRENT_SOURCE_DIR}/third_party/zlib"
 )
 target_compile_options(openh2_port PRIVATE ${OPENH2_GAME_CXX_FLAGS} /DZ_PREFIX)
 
@@ -127,13 +123,13 @@ target_link_libraries(openh2 PRIVATE
 	openh2_objectslib
 	openh2_networkinglib
 	openh2_graphicslib
-	openh2_libtiff
 	openh2_zlib
 	ws2_32
 	winhttp
 	advapi32
 	winmm
 	dbghelp
+	bcrypt
 	user32
 	gdi32
 	shell32
@@ -147,7 +143,10 @@ target_link_libraries(openh2 PRIVATE
 
 target_link_options(openh2 PRIVATE
 	/LARGEADDRESSAWARE
-	/DYNAMICBASE:NO
+	/DYNAMICBASE
+	/NXCOMPAT
+	/SAFESEH
+	/GUARD:CF
 	/SUBSYSTEM:CONSOLE
 	/STACK:4194304
 	/DEBUG
@@ -162,6 +161,8 @@ add_executable(openh2_tests
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/networking/ed25519.cpp"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/networking/hl_listing.cpp"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/networking/mp_sync.cpp"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/networking/halostats_telemetry.cpp"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/content/custom_map_manager.cpp"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/networking/ares_live_client.cpp"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/networking/network_compat.cpp"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/config/config_toml.cpp"
@@ -176,6 +177,7 @@ add_executable(openh2_tests
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/physics/havok_geom_native.cpp"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/physics/havok_mopp_vm.cpp"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/platform/save_guard.cpp"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/platform/faberlive_profile.cpp"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/rasterizer/visual_parity.cpp"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/sound/reverb_dsp.cpp"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/sound/spatial_audio.cpp"
@@ -197,6 +199,8 @@ target_compile_options(openh2_tests PRIVATE
 target_link_libraries(openh2_tests PRIVATE
 	ws2_32
 	advapi32
+	bcrypt
+	winhttp
 )
 set_target_properties(openh2_tests PROPERTIES OUTPUT_NAME "faberh2_tests")
 
@@ -216,10 +220,18 @@ target_compile_options(openh2_launcher PRIVATE
 	/nologo
 	/std:c++14
 	/EHsc
+	/GS
+	/guard:cf
 	/DOPENH2_LAUNCHER
 	/DOPENH2_UNIT_TEST
 	/D_CRT_SECURE_NO_WARNINGS
 	/wd4244 /wd4267 /wd4996
+)
+target_link_options(openh2_launcher PRIVATE
+	/DYNAMICBASE
+	/NXCOMPAT
+	/SAFESEH
+	/GUARD:CF
 )
 target_link_libraries(openh2_launcher PRIVATE
 	comctl32

@@ -22,7 +22,13 @@ enum
 	k_mp_pkt_hit_event      = 0x12,
 	k_mp_pkt_kill_event     = 0x13,
 	k_mp_pkt_disconnect     = 0x14,
-	k_mp_pkt_keepalive      = 0x15
+	k_mp_pkt_keepalive      = 0x15,
+	k_mp_pkt_text_chat      = 0x16, /* port: halo07 native in-game text chat */
+
+	k_mp_text_chat_max_len  = 128,
+	k_mp_chat_channel_all   = 0,
+	k_mp_chat_channel_team  = 1,
+	k_mp_chat_channel_sys   = 2
 };
 
 enum
@@ -86,6 +92,21 @@ struct oh2_mp_kill_event
 };
 static_assert(sizeof(oh2_mp_kill_event) == 16, "oh2_mp_kill_event must be 16 bytes");
 
+/* port: halo07 s_network_message_text_chat payload model */
+struct oh2_mp_text_chat_event
+{
+	uint32_t session_id;
+	uint32_t routed_players_mask;
+	uint32_t source_peer_id;
+	uint8_t  channel;
+	uint8_t  source_is_server;
+	uint8_t  team;
+	uint8_t  text_len;
+	char     sender_name[k_mp_sync_name_len];
+	char     text[k_mp_text_chat_max_len + 1];
+};
+static_assert(sizeof(oh2_mp_text_chat_event) == 161, "oh2_mp_text_chat_event must be 161 bytes");
+
 #pragma pack(pop)
 
 struct oh2_mp_sync_stats
@@ -111,6 +132,9 @@ bool oh2_mp_decode_hit_event(uint8_t const *buf, size_t len, uint32_t *out_seq, 
 bool oh2_mp_encode_kill_event(uint32_t seq, oh2_mp_kill_event const *ev, std::vector<uint8_t> *out);
 bool oh2_mp_decode_kill_event(uint8_t const *buf, size_t len, uint32_t *out_seq, oh2_mp_kill_event *out_ev);
 
+bool oh2_mp_encode_text_chat(uint32_t seq, oh2_mp_text_chat_event const *ev, std::vector<uint8_t> *out);
+bool oh2_mp_decode_text_chat(uint8_t const *buf, size_t len, uint32_t *out_seq, oh2_mp_text_chat_event *out_ev);
+
 bool oh2_mp_encode_simple(uint8_t type, uint32_t seq, uint32_t peer_id, std::vector<uint8_t> *out);
 bool oh2_mp_is_sync_packet(uint8_t const *buf, size_t len);
 
@@ -118,6 +142,7 @@ bool oh2_mp_is_sync_packet(uint8_t const *buf, size_t len);
 void oh2_mp_server_reset(void);
 void oh2_mp_server_handle_packet(uintptr_t udp_sock, void const *from_sockaddr, int from_len, uint8_t const *buf, int len);
 void oh2_mp_server_tick(uintptr_t udp_sock);
+int  oh2_mp_server_peer_count(void);
 void oh2_mp_server_get_stats(oh2_mp_sync_stats *out);
 void oh2_mp_server_shutdown(void);
 
@@ -128,5 +153,7 @@ void oh2_mp_client_shutdown(void);
 bool oh2_mp_client_is_active(void);
 void oh2_mp_client_get_stats(oh2_mp_sync_stats *out);
 void oh2_mp_client_get_remote_players(std::vector<oh2_mp_player_state> *out);
+bool oh2_mp_client_send_chat(uint8_t channel, char const *text);
+void oh2_mp_client_get_chat_messages(std::vector<oh2_mp_text_chat_event> *out);
 
 #endif // __OPENH2_MP_SYNC_H__

@@ -3823,24 +3823,33 @@ bool c_network_session::leader_request_boot_machine(
 	return success;
 }
 
-bool c_network_session::host_boot_machine(long peer_index)
+bool c_network_session::host_boot_machine(long peer_index, bool notify)
 {
 	bool success = false;
 
 	if (is_host())
 	{
 		NETWORK_EVENT(_network_event_level_message, (
-			"session:membership: [%s] booting machine [#%d] locally",
+			"session:membership: [%s] booting machine [#%d] locally (notify=%d)",
 			transport_secure_identifier_to_string(&m_session_id),
-			peer_index));
+			peer_index,
+			notify ? 1 : 0));
 
 		if (m_local_peer_index == peer_index)
 		{
 			change_local_state_dead(_network_session_death_reason_booted);
 		}
-		else
+		else if (notify)
 		{
 			session_membership_boot_peer(peer_index);
+		}
+		else
+		{
+			/* port: TU1.5 silent removal for stalled/blocking peers */
+			if (!membership_is_locked())
+			{
+				session_membership_remove_peer_internal(peer_index);
+			}
 		}
 		success = true;
 	}
@@ -5886,7 +5895,7 @@ long c_network_session::election_generate_initial_decision(
 	decision->host_address = m_session_membership.peers[m_local_peer_index].secure_address;
 	decision->host_update_number = m_session_membership.update_number;
 	decision->host_peer = m_local_peer_index;
-	decision->host_upstream_bandwidth = m_session_membership.peers[m_local_peer_index].properties.estimated_upstream_bandwidth_bps;
+	decision->host_upstream_bandwidth = m_session_membership.peers[m_local_peer_index].properties.get_estimated_upstream_bandwidth_bps(); /* port: TU1.5 */
 	transport_secure_address_extract_identifier(&m_session_membership.peers[m_local_peer_index].secure_address, &decision->peer_identifiers[0]);
 	decision->peer_count = 1;
 	decision->connected_peer_mask = 1;
@@ -7981,6 +7990,17 @@ static bool compare_peers_as_hosts(long peer_index_a, long peer_index_b, long pe
 	long b_connections = count_bits<dword>(peer_b->properties.connectivity.connectivity_mask);
 	long a_local_player_count = peer_a->player_count;
 	long b_local_player_count = peer_b->player_count;
+	bool a_host_banned = peer_a->properties.get_host_banned(); /* port: TU1.5 */
+	bool b_host_banned = peer_b->properties.get_host_banned(); /* port: TU1.5 */
+
+	/* port: TU1.5 deprioritize peers flagged host_banned during host election */
+	if (a_host_banned != b_host_banned)
+	{
+		NETWORK_EVENT(_network_event_level_message, (
+			"session:handoff: compare peer #%d [host_banned=%d] %c peer #%d [host_banned=%d]",
+			peer_index_a, a_host_banned ? 1 : 0, a_host_banned ? '<' : '>', peer_index_b, b_host_banned ? 1 : 0));
+		return !a_host_banned;
+	}
 
 	/* the nat type is not compared any more; the block is needed for the match */
 	if (false)
@@ -8044,8 +8064,8 @@ static bool compare_peers_as_hosts(long peer_index_a, long peer_index_b, long pe
 
 		match_assert(THIS_FILE, 10347, peer_count>1 && peer_count<=k_network_maximum_machines_per_session);
 
-		long peer_a_upstream_bandwidth_bps = MIN(peer_a->properties.estimated_upstream_bandwidth_bps, g_network_configuration.bandwidth.upstream_bandwidth_desired_bps[peer_count]);
-		long peer_b_upstream_bandwidth_bps = MIN(peer_b->properties.estimated_upstream_bandwidth_bps, g_network_configuration.bandwidth.upstream_bandwidth_desired_bps[peer_count]);
+		long peer_a_upstream_bandwidth_bps = MIN(peer_a->properties.get_estimated_upstream_bandwidth_bps(), g_network_configuration.bandwidth.upstream_bandwidth_desired_bps[peer_count]); /* port: TU1.5 */
+		long peer_b_upstream_bandwidth_bps = MIN(peer_b->properties.get_estimated_upstream_bandwidth_bps(), g_network_configuration.bandwidth.upstream_bandwidth_desired_bps[peer_count]); /* port: TU1.5 */
 
 		host_advantage += (real)(peer_a_upstream_bandwidth_bps - peer_b_upstream_bandwidth_bps) * g_network_configuration.bandwidth.handoff_bandwidth_weight;
 		real weighted_latency_delta = (real)(latency_msec_b - latency_msec_a) * g_network_configuration.bandwidth.handoff_latency_weight;
@@ -8123,7 +8143,7 @@ void c_network_session::idle_host_handoff()
 					NETWORK_EVENT(_network_event_level_message, (
 						"session:handoff: [%s] host-handoff (remain) aborting handoff, we were the best (host up %d down %d latency %d)",
 						transport_secure_identifier_to_string(&m_session_id),
-						host_peer->properties.estimated_upstream_bandwidth_bps,
+						host_peer->properties.get_estimated_upstream_bandwidth_bps(),
 						host_peer->properties.estimated_downstream_bandwidth_bps,
 						host_peer->properties.connectivity.latency_estimate_msec));
 					abort_host_handoff = true;
@@ -8137,10 +8157,10 @@ void c_network_session::idle_host_handoff()
 					transport_secure_identifier_to_string(&m_session_id),
 					state_data->host_leaving ? "leaving" : "remain",
 					get_peer_description(best_peer_index),
-					host_peer->properties.estimated_upstream_bandwidth_bps,
+					host_peer->properties.get_estimated_upstream_bandwidth_bps(),
 					host_peer->properties.estimated_downstream_bandwidth_bps,
 					host_peer->properties.connectivity.latency_estimate_msec,
-					best_peer->properties.estimated_upstream_bandwidth_bps,
+					best_peer->properties.get_estimated_upstream_bandwidth_bps(),
 					best_peer->properties.estimated_downstream_bandwidth_bps,
 					best_peer->properties.connectivity.latency_estimate_msec));
 				SET_BIT(state_data->handoff_eligable_peer_mask, best_peer_index, false);

@@ -48,6 +48,7 @@ struct oh2_user_settings
 	char game_dir[512];
 	char ffmpeg_path[512];
 	bool utility_drive_cache;
+	bool tu15_mp_balance;     /* true = Bungie TU1.5 v1.1 MP tag/netpoint balance (default) */
 
 	/* [debug] */
 	bool debug_console;

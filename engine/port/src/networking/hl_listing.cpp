@@ -11,7 +11,7 @@ static std::string sanitize_ascii_hl(char const *src, size_t max_len)
 {
 	std::string out;
 	if (!src) return out;
-	for (size_t i = 0; src[i] && out.size() < max_len; i++)
+	for (size_t i = 0; i < max_len && src[i]; i++)
 	{
 		unsigned char c = (unsigned char)src[i];
 		out.push_back((c >= 32 && c < 127) ? (char)c : ' ');
@@ -144,9 +144,9 @@ bool oh2_listing_parse_and_verify(uint8_t const *bytes, size_t len, oh2_listing_
 	{
 		if (off >= len) return false;
 		size_t sl = bytes[off++];
-		if (sl > max_l || off + sl > len) return false;
+		if (sl > max_l || sl > len - off) return false;
+		if (memchr(bytes + off, '\0', sl) != NULL) return false;
 		dst = sanitize_ascii_hl((char const *)(bytes + off), sl);
-		dst.resize(sl);
 		off += sl;
 		return true;
 	};

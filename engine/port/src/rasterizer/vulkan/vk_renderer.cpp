@@ -211,6 +211,9 @@ struct vk_state
 	bool window_minimized;
 	bool framebuffer_resized;
 	bool mouse_captured;
+	bool manual_mouse_release;
+	bool was_in_gameplay;
+	char last_mouse_map[64];
 	bool is_fullscreen;
 	WINDOWPLACEMENT windowed_placement;
 	bool supports_anisotropy;
@@ -403,6 +406,22 @@ static void set_mouse_capture(HWND hwnd, bool capture)
 	}
 }
 
+static void enable_process_dpi_awareness(void)
+{
+	typedef BOOL (WINAPI *PFN_SetProcessDpiAwarenessContext)(HANDLE);
+	HMODULE user32 = GetModuleHandleA("user32.dll");
+	if (user32)
+	{
+		PFN_SetProcessDpiAwarenessContext fn =
+			(PFN_SetProcessDpiAwarenessContext)GetProcAddress(user32, "SetProcessDpiAwarenessContext");
+		if (fn && fn((HANDLE)(INT_PTR)-4)) /* DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 */
+		{
+			return;
+		}
+	}
+	SetProcessDPIAware();
+}
+
 static void apply_window_fullscreen(HWND hwnd, bool fullscreen)
 {
 	if (!hwnd) return;
@@ -423,6 +442,7 @@ static void apply_window_fullscreen(HWND hwnd, bool fullscreen)
 				SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
 			g_vk_state.is_fullscreen = true;
 			g_vk_state.framebuffer_resized = true;
+			port_get_config()->fullscreen = true;
 		}
 	}
 	else
@@ -436,7 +456,13 @@ static void apply_window_fullscreen(HWND hwnd, bool fullscreen)
 			SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
 		g_vk_state.is_fullscreen = false;
 		g_vk_state.framebuffer_resized = true;
+		port_get_config()->fullscreen = false;
 	}
+}
+
+void vk_renderer_set_fullscreen(bool fullscreen)
+{
+	apply_window_fullscreen(g_vk_state.hwnd, fullscreen);
 }
 
 static LRESULT CALLBACK openh2_vk_wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
@@ -483,7 +509,9 @@ static LRESULT CALLBACK openh2_vk_wndproc(HWND hwnd, UINT msg, WPARAM wParam, LP
 		}
 		if (wParam == VK_F3)
 		{
-			set_mouse_capture(hwnd, !g_vk_state.mouse_captured);
+			bool next_capture = !g_vk_state.mouse_captured;
+			g_vk_state.manual_mouse_release = !next_capture;
+			set_mouse_capture(hwnd, next_capture);
 			return 0;
 		}
 		if (wParam == VK_F2 && !oh2_browser_is_visible())
@@ -498,6 +526,7 @@ static LRESULT CALLBACK openh2_vk_wndproc(HWND hwnd, UINT msg, WPARAM wParam, LP
 		if (oh2_browser_on_key((int)wParam)) return 0;
 		if (wParam == VK_ESCAPE && g_vk_state.mouse_captured)
 		{
+			g_vk_state.manual_mouse_release = true;
 			set_mouse_capture(hwnd, false);
 		}
 		port_input_on_key((int)wParam, true, 0);
@@ -538,6 +567,7 @@ static LRESULT CALLBACK openh2_vk_wndproc(HWND hwnd, UINT msg, WPARAM wParam, LP
 			port_config const *pcfg = port_get_config();
 			if (pcfg && pcfg->current_map[0] && _stricmp(pcfg->current_map, "mainmenu") != 0)
 			{
+				g_vk_state.manual_mouse_release = false;
 				set_mouse_capture(hwnd, true);
 			}
 		}
@@ -580,9 +610,33 @@ void vk_renderer_pump_messages(void)
 		TranslateMessage(&msg);
 		DispatchMessageA(&msg);
 	}
-	if (g_vk_state.mouse_captured && (oh2_browser_is_visible() || oh2_options_is_visible() || port_input_is_ui_active()))
+	port_config const *pcfg = port_get_config();
+	char const *cur_map = (pcfg && pcfg->current_map[0]) ? pcfg->current_map : "";
+	bool in_map = cur_map[0] != '\0' && _stricmp(cur_map, "mainmenu") != 0;
+	bool overlay_open = oh2_browser_is_visible() || oh2_options_is_visible() || port_input_is_ui_active();
+	bool in_gameplay = in_map && !overlay_open;
+	if (_stricmp(g_vk_state.last_mouse_map, cur_map) != 0)
+	{
+		strncpy(g_vk_state.last_mouse_map, cur_map, sizeof(g_vk_state.last_mouse_map) - 1);
+		g_vk_state.last_mouse_map[sizeof(g_vk_state.last_mouse_map) - 1] = '\0';
+		if (in_map)
+		{
+			g_vk_state.manual_mouse_release = false;
+		}
+	}
+	if (in_gameplay && !g_vk_state.was_in_gameplay)
+	{
+		g_vk_state.manual_mouse_release = false;
+	}
+	g_vk_state.was_in_gameplay = in_gameplay;
+	if (!in_gameplay && g_vk_state.mouse_captured)
 	{
 		set_mouse_capture(g_vk_state.hwnd, false);
+	}
+	else if (in_gameplay && !g_vk_state.mouse_captured && !g_vk_state.manual_mouse_release &&
+		g_vk_state.hwnd && GetForegroundWindow() == g_vk_state.hwnd)
+	{
+		set_mouse_capture(g_vk_state.hwnd, true);
 	}
 }
 
@@ -3525,6 +3579,7 @@ bool vk_renderer_init(void)
 	memset(&g_vk_state.windowed_placement, 0, sizeof(g_vk_state.windowed_placement));
 
 	if (!vk_loader_init_global()) return false;
+	enable_process_dpi_awareness();
 
 	HINSTANCE hinst = GetModuleHandleA(NULL);
 	WNDCLASSEXA wc = {};
@@ -3551,6 +3606,16 @@ bool vk_renderer_init(void)
 			g_vk_state.win_w = (uint32_t)win_outer_w;
 			g_vk_state.win_h = (uint32_t)win_outer_h;
 			g_vk_state.is_fullscreen = true;
+			/* Seed restore placement so Alt+Enter from a borderless launch restores a centered window. */
+			RECT wrc = { 0, 0, (LONG)req_w, (LONG)req_h };
+			AdjustWindowRect(&wrc, WS_OVERLAPPEDWINDOW, FALSE);
+			int rw = wrc.right - wrc.left, rh = wrc.bottom - wrc.top, rx = mi.rcWork.left, ry = mi.rcWork.top;
+			vk_clamp_window_rect_to_work_area(
+				mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom,
+				&rw, &rh, &rx, &ry);
+			g_vk_state.windowed_placement.length = sizeof(WINDOWPLACEMENT);
+			g_vk_state.windowed_placement.showCmd = SW_SHOWNORMAL;
+			g_vk_state.windowed_placement.rcNormalPosition = { rx, ry, rx + rw, ry + rh };
 		}
 	}
 	else

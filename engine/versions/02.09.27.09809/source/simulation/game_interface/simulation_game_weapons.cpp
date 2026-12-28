@@ -878,6 +878,7 @@ bool c_simulation_weapon_fire_event_definition::apply_game_event(long entity_ref
 
 					weapon_barrel_fire(weapon_index, (short)weapon_fire_data->barrel_index);
 					weapon_barrel_recover(weapon_index, (short)weapon_fire_data->barrel_index);
+					weapon_barrel_accelerate_error(weapon_index, weapon_fire_data->barrel_index); /* port: TU1.5 weapon bloom sync */
 					weapon_fire_barrels(weapon_index);
 
 					if (gunner_unit_index != NONE && weapon_fire_data->projectile_impact_valid)

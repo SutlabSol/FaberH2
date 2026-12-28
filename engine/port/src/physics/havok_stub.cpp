@@ -205,7 +205,7 @@ public:
 
 	virtual void *allocate(int nbytes, HK_MEMORY_CLASS cl)
 	{
-		if (nbytes < 0) return NULL;
+		if (nbytes < 0 || nbytes > (256 * 1024 * 1024) - static_cast<int>(sizeof(s_alloc_header))) return NULL;
 		int req = nbytes + static_cast<int>(sizeof(s_alloc_header));
 		s_alloc_header *hdr = static_cast<s_alloc_header *>(allocateChunk(req, cl));
 		if (!hdr) return NULL;
@@ -234,6 +234,7 @@ public:
 		if (nbytes < 0) return NULL;
 		if (alignment < 1) alignment = 1;
 		if (alignment > 16) alignment = 16;
+		if (nbytes > (256 * 1024 * 1024) - alignment - static_cast<int>(sizeof(s_alloc_header))) return NULL;
 		int req = nbytes + alignment + static_cast<int>(sizeof(s_alloc_header));
 		uint8_t *raw = static_cast<uint8_t *>(allocateChunk(req, cl));
 		if (!raw) return NULL;
@@ -527,6 +528,7 @@ static void run_mopp_sphere_wrapper(
 
 hkMoppCode *mopp_code_data_get_mopp_code(tag_data *data, long offset)
 {
+	static long const k_max_mopp_code_bytes = 16 * 1024 * 1024;
 	if (!data || !data->address || offset < 0 || data->size < hkMoppCode::k_header_size)
 	{
 		return &s_stub_mopp_code;
@@ -536,7 +538,7 @@ hkMoppCode *mopp_code_data_get_mopp_code(tag_data *data, long offset)
 		return &s_stub_mopp_code;
 	}
 	hkMoppCode *code = reinterpret_cast<hkMoppCode *>(reinterpret_cast<uint8_t *>(data->address) + offset);
-	if (code->m_size < hkMoppCode::k_header_size || offset + code->m_size > data->size)
+	if (code->m_size < hkMoppCode::k_header_size || code->m_size > k_max_mopp_code_bytes || code->m_size > data->size - offset)
 	{
 		return &s_stub_mopp_code;
 	}
@@ -1121,7 +1123,15 @@ bool physics_model_instance_new(s_physics_model_instance *instance, long object_
 
 real_matrix4x3 const *s_physics_model_instance::get_node_matrix(long node_index) const
 {
-	if (matrices && node_index >= 0) return &matrices[node_index];
+	if (matrices && node_index >= 0)
+	{
+		long ncnt = 0;
+		real_matrix4x3 const *cur = object_get_node_matrices(object_index, &ncnt);
+		if (cur == matrices && node_index < ncnt)
+		{
+			return &matrices[node_index];
+		}
+	}
 	return &object_matrix;
 }
 

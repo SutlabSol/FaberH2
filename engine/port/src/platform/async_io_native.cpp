@@ -166,7 +166,6 @@ void oh2_async_io_stop(void)
 	g_async_stopping = true;
 	th = g_async_thread;
 	g_async_thread = NULL;
-	g_async_running = false;
 	WakeAllConditionVariable(&g_async_work_cv);
 	LeaveCriticalSection(&g_async_cs);
 
@@ -179,6 +178,7 @@ void oh2_async_io_stop(void)
 	EnterCriticalSection(&g_async_cs);
 	/* Clear slot pointers while preserving monotonic g_async_next_id across restarts */
 	memset(g_async_slots, 0, sizeof(g_async_slots));
+	g_async_running = false;
 	g_async_stopping = false;
 	WakeAllConditionVariable(&g_async_done_cv);
 	LeaveCriticalSection(&g_async_cs);

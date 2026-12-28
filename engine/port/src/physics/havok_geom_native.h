@@ -123,4 +123,39 @@ static inline bool oh2_biped_should_use_radial_foot_probe(bool center_found, flo
 	return (center_normal_k >= 0.96f) && (horiz_speed_sq > 0.04f);
 }
 
+/* Vehicle chassis hull contact helpers (matching Halo 2 havok_component.cpp / havok_utilities.cpp). */
+float oh2_vehicle_hull_friction(
+	bool frictionless_with_driver,
+	bool occupied,
+	bool has_suspension,
+	bool flipped,
+	float normal_k);
+
+float oh2_vehicle_hull_restitution(float vn, float normal_k);
+
+float oh2_vehicle_impact_accel(float vn, float jn, float inv_mass);
+
+bool oh2_vehicle_sphere_probe_distance(
+	float cx, float cy, float cz,
+	float hx, float hy, float hz,
+	float nx, float ny, float nz,
+	float radius,
+	bool is_center_probe,
+	float *out_dist);
+
+float oh2_vehicle_center_belly_clearance(
+	float aabb_center_k,
+	float aabb_half_k,
+	float com_k,
+	bool has_suspension,
+	bool flipped);
+
+bool oh2_vehicle_has_active_control(
+	bool has_motion_unit,
+	bool has_weapon_unit,
+	float driver_power,
+	float gunner_power,
+	bool is_alien_fighter,
+	bool override_deactivation);
+
 #endif // __OPENH2_HAVOK_GEOM_NATIVE_H__

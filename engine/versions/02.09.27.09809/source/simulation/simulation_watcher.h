@@ -59,6 +59,7 @@ public:
 	unsigned long get_player_in_game_mask() const;
 	unsigned long get_machine_valid_mask() const;
 	bool boot_machine(s_machine_identifier const *machine_identifier) const;
+	void boot_machines(unsigned long machine_mask, bool notify) const; /* port: TU1.5 blocking-client boot */
 	bool in_online_networked_session() const;
 	bool get_player_is_in_game(long player_index, s_player_identifier const *player_identifier) const;
 	bool get_machine_is_host(s_machine_identifier const *machine_identifier) const;

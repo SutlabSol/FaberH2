@@ -366,7 +366,7 @@ static bool browse_folder(HWND parent, char const *title, char *out, size_t out_
 	bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
 	LPITEMIDLIST pidl = SHBrowseForFolderA(&bi);
 	if (!pidl) return false;
-	bool ok = (SHGetPathFromIDListA(pidl, out) != FALSE) && out_sz > 0;
+	bool ok = (out_sz >= MAX_PATH) && (SHGetPathFromIDListA(pidl, out) != FALSE);
 	CoTaskMemFree(pidl);
 	return ok;
 }
@@ -689,6 +689,8 @@ static LRESULT CALLBACK main_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
 int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR lpCmdLine, int nCmdShow)
 {
+	SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+	SetDllDirectoryA("");
 	if (!get_exe_dir_launcher(g_app.opts.exe_dir, sizeof(g_app.opts.exe_dir)))
 		_snprintf_s(g_app.opts.exe_dir, sizeof(g_app.opts.exe_dir), _TRUNCATE, ".");
 	char def_game[512];

@@ -19,6 +19,7 @@
 #include <ctype.h>
 #include <vector>
 #include <string>
+#include <unordered_set>
 #include <algorithm>
 
 static HANDLE g_iso_handle = INVALID_HANDLE_VALUE;
@@ -100,14 +101,19 @@ static bool read_raw(uint64_t abs_offset, void *buffer, DWORD size, DWORD *out_r
 	return true;
 }
 
-static std::vector<uint32_t> g_visited_dir_sectors;
+struct s_dir_interval { uint64_t start; uint64_t end; };
+static std::vector<s_dir_interval> g_visited_dir_intervals;
+static const int k_xiso_max_depth = 32;
+static const size_t k_xiso_max_entries = 16384u;
 
-static void walk_directory(uint32_t sector, uint32_t size, char const *prefix)
+static void walk_directory(uint32_t sector, uint32_t size, char const *prefix, int depth)
 {
+	if (depth > k_xiso_max_depth || g_entries.size() >= k_xiso_max_entries) return;
 	if (sector == 0 || size == 0 || size > 16 * 1024 * 1024) return;
 	/* Reject directory tables that overlap the XDVDFS volume descriptor (sector 32)
-	 * or extend beyond the ISO image bounds, and guard against directory cycles. */
+	 * or extend beyond the ISO image bounds, and guard against directory cycles/overlaps. */
 	uint64_t dir_off = g_iso_base_offset + (uint64_t)sector * 2048ULL;
+	uint64_t dir_end = dir_off + (uint64_t)size;
 	uint64_t vd_start = g_iso_base_offset + 0x10000ULL;
 	uint64_t vd_end = vd_start + 2048ULL;
 	if (g_iso_file_size > 0 && (dir_off > g_iso_file_size || (uint64_t)size > g_iso_file_size - dir_off))
@@ -115,20 +121,20 @@ static void walk_directory(uint32_t sector, uint32_t size, char const *prefix)
 		port_log("XISO: rejecting out-of-bounds directory table sector=%u size=%u", sector, size);
 		return;
 	}
-	if (dir_off < vd_end && dir_off + (uint64_t)size > vd_start)
+	if (dir_off < vd_end && dir_end > vd_start)
 	{
 		port_log("XISO: rejecting directory table overlapping XDVDFS volume descriptor (sector=%u)", sector);
 		return;
 	}
-	for (size_t i = 0; i < g_visited_dir_sectors.size(); i++)
+	for (size_t i = 0; i < g_visited_dir_intervals.size(); i++)
 	{
-		if (g_visited_dir_sectors[i] == sector)
+		if (dir_off < g_visited_dir_intervals[i].end && dir_end > g_visited_dir_intervals[i].start)
 		{
-			port_log("XISO: rejecting cyclic directory reference to sector=%u", sector);
+			port_log("XISO: rejecting cyclic/overlapping directory reference to sector=%u", sector);
 			return;
 		}
 	}
-	g_visited_dir_sectors.push_back(sector);
+	g_visited_dir_intervals.push_back({ dir_off, dir_end });
 
 	std::vector<BYTE> data(size);
 	DWORD got = 0;
@@ -186,11 +192,12 @@ static void walk_directory(uint32_t sector, uint32_t size, char const *prefix)
 		entry.size = fsize;
 		entry.is_directory = (attr & 0x10) != 0;
 
+		if (g_entries.size() >= k_xiso_max_entries) break;
 		g_entries.push_back(entry);
 
 		if (entry.is_directory)
 		{
-			walk_directory(fsec, fsize, entry.path);
+			walk_directory(fsec, fsize, entry.path, depth + 1);
 		}
 	}
 }
@@ -255,8 +262,29 @@ bool xiso_mount(char const *iso_path)
 	}
 	g_iso_file_size = (uint64_t)fsz.QuadPart;
 
-	g_visited_dir_sectors.clear();
-	walk_directory(root_sector, root_size, "");
+	g_visited_dir_intervals.clear();
+	walk_directory(root_sector, root_size, "", 0);
+
+	/* Detect case-insensitive duplicate paths. */
+	{
+		std::unordered_set<std::string> seen_paths;
+		size_t uniq = 0;
+		for (size_t i = 0; i < g_entries.size(); i++)
+		{
+			char norm[260];
+			normalize_path(g_entries[i].path, norm, sizeof(norm));
+			if (seen_paths.insert(norm).second)
+			{
+				if (uniq != i) g_entries[uniq] = g_entries[i];
+				uniq++;
+			}
+			else
+			{
+				port_log("XISO: rejecting duplicate path '%s'", g_entries[i].path);
+			}
+		}
+		g_entries.resize(uniq);
+	}
 
 	/* Validate non-empty file extents stay strictly inside the ISO image bounds
 	 * and do not overlap the XDVDFS volume descriptor (sector 32). */
@@ -339,7 +367,7 @@ void xiso_unmount(void)
 	g_iso_mount_generation++;
 	if (g_iso_mount_generation == 0) g_iso_mount_generation = 1;
 	g_entries.clear();
-	g_visited_dir_sectors.clear();
+	g_visited_dir_intervals.clear();
 	g_iso_base_offset = 0;
 	g_iso_file_size = 0;
 	if (g_iso_handle != INVALID_HANDLE_VALUE)
@@ -479,6 +507,44 @@ static bool ensure_parent_dirs_local(char const *file_path)
 	return ensure_dir_recursive(tmp);
 }
 
+static bool is_reserved_xiso_device_name(char const *seg, size_t seg_len)
+{
+	while (seg_len > 0 && (seg[seg_len - 1] == ' ' || seg[seg_len - 1] == '.')) seg_len--;
+	size_t base_len = seg_len;
+	for (size_t i = 0; i < seg_len; i++)
+	{
+		if (seg[i] == '.') { base_len = i; break; }
+	}
+	if (base_len == 3)
+	{
+		if (_strnicmp(seg, "CON", 3) == 0 || _strnicmp(seg, "PRN", 3) == 0 ||
+			_strnicmp(seg, "AUX", 3) == 0 || _strnicmp(seg, "NUL", 3) == 0)
+			return true;
+	}
+	else if (base_len == 4)
+	{
+		if ((_strnicmp(seg, "COM", 3) == 0 || _strnicmp(seg, "LPT", 3) == 0) &&
+			seg[3] >= '1' && seg[3] <= '9')
+			return true;
+	}
+	return false;
+}
+
+static bool has_forbidden_windows_ext(char const *entry_path)
+{
+	static char const *const k_bad_exts[] = {
+		".exe", ".dll", ".bat", ".cmd", ".com", ".ps1", ".vbs",
+		".js", ".msi", ".scr", ".pif", ".hta", ".lnk"
+	};
+	char const *dot = strrchr(entry_path, '.');
+	if (!dot) return false;
+	for (size_t i = 0; i < sizeof(k_bad_exts) / sizeof(k_bad_exts[0]); i++)
+	{
+		if (_stricmp(dot, k_bad_exts[i]) == 0) return true;
+	}
+	return false;
+}
+
 bool xiso_validate_entry_path(char const *entry_path)
 {
 	if (!entry_path || !entry_path[0]) return false;
@@ -498,6 +564,8 @@ bool xiso_validate_entry_path(char const *entry_path)
 			if (seg_len == 0) return false;
 			if (seg_len == 1 && seg_start[0] == '.') return false;
 			if (seg_len == 2 && seg_start[0] == '.' && seg_start[1] == '.') return false;
+			if (seg_start[seg_len - 1] == ' ' || seg_start[seg_len - 1] == '.') return false;
+			if (is_reserved_xiso_device_name(seg_start, seg_len)) return false;
 			seg_start = entry_path + i + 1;
 		}
 		else
@@ -506,6 +574,7 @@ bool xiso_validate_entry_path(char const *entry_path)
 			if (c == ':' || c == '<' || c == '>' || c == '"' || c == '|' || c == '?' || c == '*') return false;
 		}
 	}
+	if (has_forbidden_windows_ext(entry_path)) return false;
 	return true;
 }
 
@@ -570,10 +639,12 @@ bool xiso_validate_halo2_game_dir(char const *dir)
 	return has_valid_xbox_map_file(mm) && has_valid_xbox_map_file(sh);
 }
 
-static void join_dest_win_path(char const *dest_dir, char const *rel_path, char *out, size_t out_size)
+static bool join_dest_win_path(char const *dest_dir, char const *rel_path, char *out, size_t out_size)
 {
+	if (!dest_dir || !out || out_size == 0) return false;
 	char base[512];
-	_snprintf_s(base, sizeof(base), _TRUNCATE, "%s", dest_dir);
+	int bn = _snprintf_s(base, sizeof(base), _TRUNCATE, "%s", dest_dir);
+	if (bn < 0 || (size_t)bn >= sizeof(base)) return false;
 	for (char *p = base; *p; p++)
 	{
 		if (*p == '/') *p = '\\';
@@ -584,19 +655,16 @@ static void join_dest_win_path(char const *dest_dir, char const *rel_path, char 
 		base[--len] = '\0';
 	}
 	char rel[260];
-	_snprintf_s(rel, sizeof(rel), _TRUNCATE, "%s", rel_path ? rel_path : "");
+	int rn = _snprintf_s(rel, sizeof(rel), _TRUNCATE, "%s", rel_path ? rel_path : "");
+	if (rn < 0 || (size_t)rn >= sizeof(rel)) return false;
 	for (char *p = rel; *p; p++)
 	{
 		if (*p == '/') *p = '\\';
 	}
-	if (rel[0])
-	{
-		_snprintf_s(out, out_size, _TRUNCATE, "%s\\%s", base, rel);
-	}
-	else
-	{
-		_snprintf_s(out, out_size, _TRUNCATE, "%s", base);
-	}
+	int n = rel[0]
+		? _snprintf_s(out, out_size, _TRUNCATE, "%s\\%s", base, rel)
+		: _snprintf_s(out, out_size, _TRUNCATE, "%s", base);
+	return n >= 0 && (size_t)n < out_size;
 }
 
 bool xiso_extract_all_ex(
@@ -679,8 +747,12 @@ bool xiso_extract_all_ex(
 	}
 
 	char done_marker[512], work_marker[512];
-	join_dest_win_path(dest_dir, ".openh2_extracted", done_marker, sizeof(done_marker));
-	join_dest_win_path(dest_dir, ".openh2_extracting", work_marker, sizeof(work_marker));
+	if (!join_dest_win_path(dest_dir, ".openh2_extracted", done_marker, sizeof(done_marker)) ||
+		!join_dest_win_path(dest_dir, ".openh2_extracting", work_marker, sizeof(work_marker)))
+	{
+		set_error_msg(out_error, out_error_size, "Destination path too long.");
+		return false;
+	}
 	DeleteFileA(done_marker);
 	{
 		HANDLE mh = CreateFileA(work_marker, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
@@ -698,8 +770,8 @@ bool xiso_extract_all_ex(
 		if (g_entries[i].is_directory)
 		{
 			char dir_out[512];
-			join_dest_win_path(dest_dir, g_entries[i].path, dir_out, sizeof(dir_out));
-			if (!ensure_dir_recursive(dir_out))
+			if (!join_dest_win_path(dest_dir, g_entries[i].path, dir_out, sizeof(dir_out)) ||
+				!ensure_dir_recursive(dir_out))
 			{
 				set_error_msg(out_error, out_error_size,
 					"Failed to create directory '%s' (err=%lu).", dir_out, GetLastError());
@@ -722,8 +794,8 @@ bool xiso_extract_all_ex(
 		if (e.is_directory) continue;
 
 		char out_path[512];
-		join_dest_win_path(dest_dir, e.path, out_path, sizeof(out_path));
-		if (!ensure_parent_dirs_local(out_path))
+		if (!join_dest_win_path(dest_dir, e.path, out_path, sizeof(out_path)) ||
+			!ensure_parent_dirs_local(out_path))
 		{
 			set_error_msg(out_error, out_error_size,
 				"Failed to create parent directories for '%s'.", out_path);
@@ -737,11 +809,22 @@ bool xiso_extract_all_ex(
 			return false;
 		}
 
-		HANDLE out_h = CreateFileA(out_path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+		HANDLE out_h = CreateFileA(out_path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+			FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
 		if (out_h == INVALID_HANDLE_VALUE)
 		{
 			set_error_msg(out_error, out_error_size,
 				"Failed to create output file '%s' (err=%lu).", out_path, GetLastError());
+			return false;
+		}
+		BY_HANDLE_FILE_INFORMATION fi_out = {};
+		if (!GetFileInformationByHandle(out_h, &fi_out) ||
+			(fi_out.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0 ||
+			fi_out.nNumberOfLinks != 1)
+		{
+			CloseHandle(out_h);
+			set_error_msg(out_error, out_error_size,
+				"Refusing to overwrite reparse point or hardlinked file '%s'.", out_path);
 			return false;
 		}
 

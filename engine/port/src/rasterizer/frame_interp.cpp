@@ -291,6 +291,29 @@ void oh2_frame_interp_cam_local_to_world_mat4x3(
 	out_world_m->pos[2] += interp_cam_pos.z;
 }
 
+oh2_interp_vec3 oh2_frame_interp_apply_pivot_delta(
+	oh2_interp_vec3 const &live_cam_pos,
+	oh2_interp_vec3 const &prev_pivot,
+	oh2_interp_vec3 const &curr_pivot,
+	float alpha)
+{
+	if (!fi_finite(live_cam_pos.x) || !fi_finite(live_cam_pos.y) || !fi_finite(live_cam_pos.z) ||
+		!fi_finite(prev_pivot.x) || !fi_finite(prev_pivot.y) || !fi_finite(prev_pivot.z) ||
+		!fi_finite(curr_pivot.x) || !fi_finite(curr_pivot.y) || !fi_finite(curr_pivot.z))
+	{
+		return live_cam_pos;
+	}
+	if (!fi_finite(alpha)) alpha = 1.0f;
+	if (alpha < 0.0f) alpha = 0.0f;
+	if (alpha > 1.0f) alpha = 1.0f;
+	float back = 1.0f - alpha;
+	return {
+		live_cam_pos.x - back * (curr_pivot.x - prev_pivot.x),
+		live_cam_pos.y - back * (curr_pivot.y - prev_pivot.y),
+		live_cam_pos.z - back * (curr_pivot.z - prev_pivot.z)
+	};
+}
+
 bool oh2_build_camera_relative_view_proj(
 	float w2v_scale,
 	float const w2v_fwd[3],

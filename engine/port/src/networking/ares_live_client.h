@@ -379,12 +379,70 @@ void oh2_ares_get_runtime_summary(
 	char *out_sig_state, size_t sig_sz,
 	uint32_t *out_signals_handled);
 
+/* Canonical BlamLive identity, URL scoping, ticket & h2gr PGCR helpers */
+uint64_t oh2_blam_derive_xuid_from_player_id(char const *player_id);
+std::string oh2_ares_format_xuid_hex(uint64_t xuid);
+bool oh2_ares_is_valid_session_id_hex(char const *s);
+std::string oh2_ares_scope_halo2_url(char const *base_url);
+void oh2_ares_set_ticket(char const *ticket);
+std::string oh2_ares_redact_ticket_url(std::string const &url);
+
+struct oh2_h2gr_weapon_stat
+{
+	uint8_t  weapon_id = 0;
+	uint16_t kills = 0;
+	uint16_t deaths = 0;
+	uint16_t headshots = 0;
+	uint32_t shots_fired = 0;
+	uint32_t shots_hit = 0;
+};
+
+struct oh2_h2gr_player_stat
+{
+	uint64_t xuid = 0;
+	char gamertag[16] = {};
+	int16_t team = -1;
+	uint16_t standing = 0;
+	int32_t score = 0;
+	int32_t stats[45] = {};
+	uint16_t medals[24] = {};
+	uint32_t flags = 8u; /* bit0=won, bit1=quit, bit2=disconnected, bit3=completed */
+	std::vector<oh2_h2gr_weapon_stat> weapons;
+};
+
+struct oh2_h2gr_match_pgcr
+{
+	bool is_campaign = false;
+	int32_t hopper_id = -1;
+	uint32_t duration_sec = 0;
+	uint64_t finished_at_sec = 0;
+	char map_name[32] = {};
+	char gametype[32] = {};
+	char session_id[17] = {};
+	int32_t team_scores[8] = {};
+	std::vector<oh2_h2gr_player_stat> players;
+};
+
+std::vector<uint8_t> oh2_ares_encode_h2gr_pgcr_blf(oh2_h2gr_match_pgcr const &match);
+bool oh2_ares_upload_pgcr_blf(char const *base_url, std::vector<uint8_t> const &blf_bytes, std::string *out_err = NULL);
+void oh2_ares_upload_pgcr_blf_async(std::vector<uint8_t> blf_bytes);
+bool oh2_ares_update_session_slots(
+	char const *base_url,
+	char const *session_id_hex,
+	int filled_pub,
+	int filled_priv,
+	char const *map_name,
+	char const *gametype,
+	char const *host_gt,
+	std::string *out_err = NULL);
+
 /* Self-test & runtime lifecycle hooks */
 bool oh2_ares_run_self_test(char const *ares_url);
 bool oh2_ares_host_start(void);
 void oh2_ares_host_tick(void);
 void oh2_ares_host_shutdown(void);
 bool oh2_ares_matchmake_join(port_config *cfg);
+bool oh2_ares_join_session_by_id(port_config *cfg, char const *session_id_hex, std::string *out_err = NULL);
 void oh2_ares_client_shutdown(void);
 
 #endif // __OPENH2_ARES_LIVE_CLIENT_H__

@@ -291,3 +291,67 @@ void oh2_map_mouse_to_ui_coords(
 	*out_ui_x = vp_clamp(ux, 0.0f, ui_w);
 	*out_ui_y = vp_clamp(uy, 0.0f, ui_h);
 }
+
+void oh2_water_compute_bump_matrix(
+	float cam_fwd_x,
+	float cam_fwd_y,
+	float rotate_offset,
+	float out_m2x2[4])
+{
+	if (!out_m2x2) return;
+	float angle = 0.0f;
+	if (vp_is_finite(cam_fwd_x) && vp_is_finite(cam_fwd_y) &&
+		(cam_fwd_x * cam_fwd_x + cam_fwd_y * cam_fwd_y) > 1e-8f)
+	{
+		angle = atan2f(cam_fwd_x, cam_fwd_y);
+	}
+	if (vp_is_finite(rotate_offset))
+	{
+		angle += rotate_offset;
+	}
+	float s = sinf(angle);
+	float c = cosf(angle);
+	out_m2x2[0] = c;
+	out_m2x2[1] = s;
+	out_m2x2[2] = -s;
+	out_m2x2[3] = c;
+}
+
+void oh2_water_compute_sun_dir(
+	float heading,
+	float pitch,
+	float out_dir[3])
+{
+	if (!out_dir) return;
+	if (!vp_is_finite(heading) || !vp_is_finite(pitch))
+	{
+		out_dir[0] = 0.35f; out_dir[1] = 0.45f; out_dir[2] = 0.82f;
+		return;
+	}
+	float sin_theta = sinf(heading);
+	float cos_theta = cosf(heading);
+	float sin_phi = sinf(pitch);
+	float cos_phi = cosf(pitch);
+	float x = cos_theta * sin_phi;
+	float y = sin_theta * sin_phi;
+	float z = cos_phi;
+	float len = sqrtf(x * x + y * y + z * z);
+	if (!vp_is_finite(len) || len < 1e-4f)
+	{
+		out_dir[0] = 0.35f; out_dir[1] = 0.45f; out_dir[2] = 0.82f;
+		return;
+	}
+	out_dir[0] = x / len;
+	out_dir[1] = y / len;
+	out_dir[2] = z / len;
+}
+
+void oh2_embm_unpack_signed_rg8(
+	uint8_t r8,
+	uint8_t g8,
+	float *out_du,
+	float *out_dv)
+{
+	if (out_du) *out_du = vp_clamp(((float)r8 - 128.0f) / 127.0f, -1.0f, 1.0f);
+	if (out_dv) *out_dv = vp_clamp(((float)g8 - 128.0f) / 127.0f, -1.0f, 1.0f);
+}

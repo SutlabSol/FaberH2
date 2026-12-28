@@ -6,11 +6,14 @@
 #include "port/port_runtime.h"
 
 #include <xbdm.h>
+#include <bcrypt.h>
 #include <stdio.h>
 #include <string.h>
 #include <wchar.h>
 #include <vector>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 
 /* ---------- XBDM & Xbox system stubs */
 
@@ -138,7 +141,13 @@ namespace
 				if (strcmp(fd.cFileName, ".") == 0 || strcmp(fd.cFileName, "..") == 0) continue;
 				char child[600];
 				_snprintf_s(child, sizeof(child), _TRUNCATE, "%s\\%s", dir_path, fd.cFileName);
-				if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+				if (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)
+				{
+					/* Never recurse into junctions or symlinks. */
+					if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ::RemoveDirectoryA(child);
+					else ::DeleteFileA(child);
+				}
+				else if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
 				{
 					delete_directory_recursive(child);
 				}
@@ -168,6 +177,16 @@ namespace
 	};
 
 	static unsigned long const k_save_find_magic = 0x53464831UL; /* 'SFH1' */
+	static std::unordered_set<s_save_find_handle *> g_live_find_handles;
+
+	struct s_sig_ctx
+	{
+		BCRYPT_ALG_HANDLE alg;
+		BCRYPT_HASH_HANDLE hash;
+	};
+	static std::unordered_map<HANDLE, s_sig_ctx> g_live_sig_handles;
+	static uintptr_t g_next_sig_id = 1;
+	static unsigned char const k_save_hmac_key[32] = "FaberH2-SaveGame-HMAC-SHA256-v1";
 
 	static bool find_existing_save_folder(char const *host_root, LPCWSTR name, char *out_folder_name, size_t out_folder_size)
 	{
@@ -221,13 +240,75 @@ HRESULT __stdcall DmIsFastCAPEnabled(void) { return 0; }
 HRESULT __stdcall DmStartProfiling(LPCSTR, DWORD) { return XBDM_NOERR; }
 HRESULT __stdcall DmStopProfiling(void) { return XBDM_NOERR; }
 
-HANDLE WINAPI XCalculateSignatureBegin(DWORD) { return (HANDLE)0x1; }
-DWORD  WINAPI XCalculateSignatureUpdate(HANDLE, BYTE const *, ULONG) { return ERROR_SUCCESS; }
-DWORD  WINAPI XCalculateSignatureEnd(HANDLE, void *pSig)
+HANDLE WINAPI XCalculateSignatureBegin(DWORD)
 {
-	if (pSig) memset(pSig, 0, sizeof(XCALCSIG_SIGNATURE));
+	BCRYPT_ALG_HANDLE alg = NULL;
+	BCRYPT_HASH_HANDLE hash = NULL;
+	if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, NULL, BCRYPT_ALG_HANDLE_HMAC_FLAG) != 0)
+	{
+		return INVALID_HANDLE_VALUE;
+	}
+	if (BCryptCreateHash(alg, &hash, NULL, 0, (PUCHAR)k_save_hmac_key, (ULONG)sizeof(k_save_hmac_key), 0) != 0)
+	{
+		BCryptCloseAlgorithmProvider(alg, 0);
+		return INVALID_HANDLE_VALUE;
+	}
+	lock_saves();
+	HANDLE h = (HANDLE)(g_next_sig_id++);
+	if (g_next_sig_id == 0 || h == INVALID_HANDLE_VALUE)
+	{
+		g_next_sig_id = 2;
+		h = (HANDLE)1;
+	}
+	g_live_sig_handles[h] = { alg, hash };
+	unlock_saves();
+	return h;
+}
+
+DWORD WINAPI XCalculateSignatureUpdate(HANDLE hCalcSig, BYTE const *pbData, ULONG cbData)
+{
+	if (!pbData && cbData > 0) return ERROR_INVALID_PARAMETER;
+	lock_saves();
+	auto it = g_live_sig_handles.find(hCalcSig);
+	if (it == g_live_sig_handles.end())
+	{
+		unlock_saves();
+		return ERROR_INVALID_HANDLE;
+	}
+	BCRYPT_HASH_HANDLE hash = it->second.hash;
+	unlock_saves();
+	if (cbData == 0) return ERROR_SUCCESS;
+	return (BCryptHashData(hash, (PUCHAR)pbData, cbData, 0) == 0) ? ERROR_SUCCESS : ERROR_GEN_FAILURE;
+}
+
+DWORD WINAPI XCalculateSignatureEnd(HANDLE hCalcSig, void *pSig)
+{
+	lock_saves();
+	auto it = g_live_sig_handles.find(hCalcSig);
+	if (it == g_live_sig_handles.end())
+	{
+		unlock_saves();
+		return ERROR_INVALID_HANDLE;
+	}
+	s_sig_ctx ctx = it->second;
+	g_live_sig_handles.erase(it);
+	unlock_saves();
+
+	unsigned char digest[32] = {};
+	NTSTATUS st = BCryptFinishHash(ctx.hash, digest, sizeof(digest), 0);
+	BCryptDestroyHash(ctx.hash);
+	BCryptCloseAlgorithmProvider(ctx.alg, 0);
+	if (st != 0) return ERROR_GEN_FAILURE;
+	if (pSig)
+	{
+		memcpy(pSig, digest, XCALCSIG_SIGNATURE_SIZE <= sizeof(digest) ? XCALCSIG_SIGNATURE_SIZE : sizeof(digest));
+	}
 	return ERROR_SUCCESS;
 }
+DWORD  WINAPI XCalculateSignatureGetSize(DWORD) { return XCALCSIG_SIGNATURE_SIZE; }
+HANDLE WINAPI XLoadContentSignatures(char const *) { return INVALID_HANDLE_VALUE; }
+BOOL   WINAPI XLocateSignatureByName(HANDLE, char const *, DWORD, DWORD, BYTE **, DWORD *) { return FALSE; }
+VOID   WINAPI XCloseContentSignatures(HANDLE) {}
 
 DWORD WINAPI XGetLaunchInfo(PDWORD pdwType, LAUNCH_DATA *pData)
 {
@@ -422,6 +503,9 @@ HANDLE WINAPI XFindFirstSaveGame(LPCSTR lpRootPathName, XGAME_FIND_DATA *lpFindG
 	_snprintf_s(lpFindGameData->szSaveGameDirectory, sizeof(lpFindGameData->szSaveGameDirectory), _TRUNCATE, "%s", e.xbox_dir);
 	wcsncpy_s(lpFindGameData->szSaveGameName, 64, e.display_name, _TRUNCATE);
 	sh->index = 1;
+	lock_saves();
+	g_live_find_handles.insert(sh);
+	unlock_saves();
 	::SetLastError(ERROR_SUCCESS);
 	return (HANDLE)sh;
 }
@@ -434,8 +518,11 @@ BOOL WINAPI XFindNextSaveGame(HANDLE hFindGame, XGAME_FIND_DATA *lpFindGameData)
 		return FALSE;
 	}
 	s_save_find_handle *sh = (s_save_find_handle *)hFindGame;
-	if (sh->magic != k_save_find_magic || sh->index >= sh->entries.size())
+	lock_saves();
+	if (g_live_find_handles.find(sh) == g_live_find_handles.end() ||
+		sh->magic != k_save_find_magic || sh->index >= sh->entries.size())
 	{
+		unlock_saves();
 		::SetLastError(ERROR_NO_MORE_FILES);
 		return FALSE;
 	}
@@ -445,6 +532,7 @@ BOOL WINAPI XFindNextSaveGame(HANDLE hFindGame, XGAME_FIND_DATA *lpFindGameData)
 	lpFindGameData->wfd = e.wfd;
 	_snprintf_s(lpFindGameData->szSaveGameDirectory, sizeof(lpFindGameData->szSaveGameDirectory), _TRUNCATE, "%s", e.xbox_dir);
 	wcsncpy_s(lpFindGameData->szSaveGameName, 64, e.display_name, _TRUNCATE);
+	unlock_saves();
 	::SetLastError(ERROR_SUCCESS);
 	return TRUE;
 }
@@ -453,11 +541,15 @@ BOOL WINAPI XFindClose(HANDLE hFindGame)
 {
 	if (!hFindGame || hFindGame == INVALID_HANDLE_VALUE) return TRUE;
 	s_save_find_handle *sh = (s_save_find_handle *)hFindGame;
-	if (sh->magic == k_save_find_magic)
+	lock_saves();
+	auto it = g_live_find_handles.find(sh);
+	if (it != g_live_find_handles.end())
 	{
+		g_live_find_handles.erase(it);
 		sh->magic = 0;
 		delete sh;
 	}
+	unlock_saves();
 	return TRUE;
 }
 

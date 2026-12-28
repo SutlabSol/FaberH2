@@ -283,6 +283,12 @@ bool biped_update(long biped_index)
 		{
 			e_object_type parent_object_type = object_get_type(parent_object_index);
 
+			/* port: TU1.5 guard preventing biped from remaining stuck in melee physics while parented */
+			if (biped->biped.physics.get_mode() == c_character_physics_component::_mode_melee)
+			{
+				biped_enter_default_physics(biped_index);
+			}
+
 			if (parent_object_type == _object_type_vehicle)
 			{
 				vehicle_datum *vehicle = vehicle_get(parent_object_index);

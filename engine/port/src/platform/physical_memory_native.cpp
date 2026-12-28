@@ -46,8 +46,11 @@ bool debug_physical_memory = false;
 
 static DWORD sanitize_win32_protect(DWORD flProtect)
 {
-	DWORD clean = flProtect & ~(PAGE_WRITECOMBINE | PAGE_NOCACHE | PAGE_GUARD);
-	if (clean == 0) clean = PAGE_READWRITE;
+	DWORD clean = flProtect & ~(PAGE_WRITECOMBINE | PAGE_NOCACHE | PAGE_GUARD |
+		PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY);
+	if (flProtect & (PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)) clean = PAGE_READWRITE;
+	else if (flProtect & PAGE_EXECUTE_READ) clean = PAGE_READONLY;
+	else if (clean == 0) clean = PAGE_READWRITE;
 	return clean;
 }
 
@@ -60,7 +63,8 @@ extern "C" LPVOID WINAPI XPhysicalAlloc(SIZE_T dwSize, ULONG_PTR ulPhysicalAddre
 		DWORD old_prot = 0;
 		if (physical_memory_globals.reserved_base &&
 			(uintptr_t)addr >= k_physical_memory_reserve_address &&
-			(uintptr_t)addr + dwSize <= k_physical_memory_reserve_address + g_physical_memory_reserve_size)
+			dwSize <= g_physical_memory_reserve_size &&
+			(uintptr_t)addr - k_physical_memory_reserve_address <= g_physical_memory_reserve_size - dwSize)
 		{
 			VirtualProtect(addr, dwSize, clean, &old_prot);
 			return addr;
@@ -166,7 +170,7 @@ void physical_memory_dispose(void)
 void physical_memory_stage_push(memory_stage stage)
 {
 	memory_stage cur = physical_memory_globals.current_stage;
-	if (stage >= k_memory_stage_count) return;
+	if (stage < 0 || stage >= k_memory_stage_count || cur < 0 || cur >= k_memory_stage_count) return;
 	physical_memory_globals.low_stage_address[stage] = physical_memory_globals.low_stage_address[cur];
 	physical_memory_globals.hi_stage_address[stage] = physical_memory_globals.hi_stage_address[cur];
 	physical_memory_globals.current_stage = stage;
@@ -174,6 +178,7 @@ void physical_memory_stage_push(memory_stage stage)
 
 void physical_memory_stage_pop(memory_stage stage)
 {
+	if (stage <= _memory_stage_initial || stage >= k_memory_stage_count) return;
 	if (physical_memory_globals.current_stage <= _memory_stage_initial) return;
 	for (long i = 0; i < k_maximum_physical_allocations; i++)
 	{
@@ -242,27 +247,30 @@ s_physical_memory_journal_entry *physical_memory_get_next_journal_entry(memory_s
 
 void *_physical_memory_malloc(memory_stage stage, char const *name, long size, unsigned long flags, char const *file, long line)
 {
+	if (size <= 0) return NULL;
 	memory_stage current_stage = physical_memory_globals.current_stage;
 	long rounded_size = physical_memory_round_up_allocation_size(size);
+	if (rounded_size <= 0) return NULL;
 	unsigned long low = physical_memory_globals.low_stage_address[current_stage];
 	unsigned long hi = physical_memory_globals.hi_stage_address[current_stage];
 	unsigned long addr = 0;
 
+	if (hi < low || (unsigned long)rounded_size > hi - low)
+	{
+		port_log("ERROR: _physical_memory_malloc('%s', %ld) out of memory! (remaining=%ld)",
+			name ? name : "?", size, physical_memory_get_remaining());
+		return NULL;
+	}
+
 	if (TEST_BIT(flags, _physical_memory_fixed_address_bit))
 	{
-		if (low + (unsigned long)rounded_size <= hi)
-		{
-			addr = low;
-			physical_memory_globals.low_stage_address[current_stage] = low + (unsigned long)rounded_size;
-		}
+		addr = low;
+		physical_memory_globals.low_stage_address[current_stage] = low + (unsigned long)rounded_size;
 	}
 	else
 	{
-		if (hi - (unsigned long)rounded_size >= low)
-		{
-			addr = hi - (unsigned long)rounded_size;
-			physical_memory_globals.hi_stage_address[current_stage] = addr;
-		}
+		addr = hi - (unsigned long)rounded_size;
+		physical_memory_globals.hi_stage_address[current_stage] = addr;
 	}
 
 	if (!addr)

@@ -8,6 +8,11 @@
  * including NV2A power-of-two 2D Morton unswizzle and BC1/BC2/BC3 (DXT1/3/5).
  */
 
+static int const k_vk_max_tex_dim = 4096;
+static int const k_vk_max_vol_depth = 256;
+static int const k_vk_max_atlas_dim = 16384;
+static uint64_t const k_vk_max_tex_bytes = 64ULL * 1024ULL * 1024ULL;
+
 static inline uint32_t morton_index_2d(uint32_t x, uint32_t y, uint32_t w, uint32_t h)
 {
 	uint32_t mask_x = w - 1;
@@ -16,7 +21,7 @@ static inline uint32_t morton_index_2d(uint32_t x, uint32_t y, uint32_t w, uint3
 	uint32_t bit = 1;
 	uint32_t xbit = 1;
 	uint32_t ybit = 1;
-	while (mask_x || mask_y)
+	while ((mask_x || mask_y) && bit != 0)
 	{
 		if (mask_x)
 		{
@@ -25,7 +30,7 @@ static inline uint32_t morton_index_2d(uint32_t x, uint32_t y, uint32_t w, uint3
 			xbit <<= 1;
 			mask_x >>= 1;
 		}
-		if (mask_y)
+		if (mask_y && bit != 0)
 		{
 			if (y & ybit) idx |= bit;
 			bit <<= 1;
@@ -102,9 +107,9 @@ static void decode_dxt(int fmt, int width, int height, uint8_t const *src, size_
 	{
 		for (int bx = 0; bx < bw; bx++)
 		{
-			size_t boff = (size_t)(by * bw + bx) * block_bytes;
-			if (boff + block_bytes > src_size) return;
-			uint8_t const *blk = src + boff;
+			uint64_t boff64 = ((uint64_t)by * (uint64_t)bw + (uint64_t)bx) * (uint64_t)block_bytes;
+			if (boff64 > (uint64_t)src_size || (uint64_t)block_bytes > (uint64_t)src_size - boff64) return;
+			uint8_t const *blk = src + (size_t)boff64;
 			uint8_t texels[16][4];
 
 			if (fmt == 14) /* DXT1 */
@@ -174,7 +179,10 @@ bool vk_decode_bitmap_to_rgba8_paletted(
 	uint32_t const *palette_256,
 	uint8_t *dst_rgba8)
 {
-	if (!src || !dst_rgba8 || width <= 0 || height <= 0) return false;
+	if (!src || !dst_rgba8 || width <= 0 || height <= 0 ||
+		width > k_vk_max_tex_dim || height > k_vk_max_tex_dim) return false;
+	uint64_t out_bytes = (uint64_t)width * (uint64_t)height * 4ULL;
+	if (out_bytes > k_vk_max_tex_bytes) return false;
 
 	if (halo_format == 14 || halo_format == 15 || halo_format == 16)
 	{
@@ -198,8 +206,8 @@ bool vk_decode_bitmap_to_rgba8_paletted(
 		return false;
 	}
 
-	size_t needed = (size_t)width * (size_t)height * (size_t)bpp;
-	if (src_size < needed)
+	uint64_t needed64 = (uint64_t)width * (uint64_t)height * (uint64_t)bpp;
+	if (needed64 > k_vk_max_tex_bytes || (uint64_t)src_size < needed64)
 	{
 		return false;
 	}
@@ -296,27 +304,27 @@ bool vk_decode_bitmap_to_rgba8_paletted(
 					out[0] = p[0]; out[1] = p[0]; out[2] = p[0]; out[3] = 255;
 				}
 				break;
-			case 22: /* v8u8 signed normal map (reconstruct tangent-space Z) */
+			case 22: /* v8u8 signed DX6 EMBM bump map (water_mip, distortion_ring, distortion_ripple) */
+			case 23: /* g8b8 signed DX6 water bump map (water_deltatemple, water_earthcity_beach) */
 			{
-				float nx = (float)(int8_t)p[0] / 127.0f;
-				float ny = (float)(int8_t)p[1] / 127.0f;
-				float nz2 = 1.0f - nx * nx - ny * ny;
-				float nz = (nz2 > 0.0f) ? sqrtf(nz2) : 0.0f;
-				int rx = (int)((nx * 0.5f + 0.5f) * 255.0f + 0.5f);
-				int ry = (int)((ny * 0.5f + 0.5f) * 255.0f + 0.5f);
-				int rz = (int)((nz * 0.5f + 0.5f) * 255.0f + 0.5f);
+				int su = (int)(int8_t)p[0];
+				int sv = (int)(int8_t)p[1];
+				int rx = 128 + su;
+				int ry = 128 + sv;
 				if (rx < 0) rx = 0; else if (rx > 255) rx = 255;
 				if (ry < 0) ry = 0; else if (ry > 255) ry = 255;
-				if (rz < 0) rz = 0; else if (rz > 255) rz = 255;
+				float du = (float)su / 127.0f;
+				float dv = (float)sv / 127.0f;
+				float nz2 = 1.0f - du * du - dv * dv;
+				float nz = (nz2 > 0.0f) ? sqrtf(nz2) : 0.0f;
+				int rz = 128 + (int)(nz * 127.0f + 0.5f);
+				if (rz < 128) rz = 128; else if (rz > 255) rz = 255;
 				out[0] = (uint8_t)rx;
 				out[1] = (uint8_t)ry;
 				out[2] = (uint8_t)rz;
 				out[3] = 255;
 				break;
 			}
-			case 23: /* g8b8 */
-				out[0] = 0; out[1] = p[0]; out[2] = p[1]; out[3] = 255;
-				break;
 			}
 		}
 	}
@@ -345,7 +353,7 @@ static inline uint32_t morton_index_3d(uint32_t x, uint32_t y, uint32_t z, uint3
 	uint32_t xb = 1;
 	uint32_t yb = 1;
 	uint32_t zb = 1;
-	while (mx || my || mz)
+	while ((mx || my || mz) && bit != 0)
 	{
 		if (mx)
 		{
@@ -354,14 +362,14 @@ static inline uint32_t morton_index_3d(uint32_t x, uint32_t y, uint32_t z, uint3
 			xb <<= 1;
 			mx >>= 1;
 		}
-		if (my)
+		if (my && bit != 0)
 		{
 			if (y & yb) idx |= bit;
 			bit <<= 1;
 			yb <<= 1;
 			my >>= 1;
 		}
-		if (mz)
+		if (mz && bit != 0)
 		{
 			if (z & zb) idx |= bit;
 			bit <<= 1;
@@ -382,10 +390,13 @@ void vk_bitmap_3d_atlas_dims(
 	int *out_atlas_h)
 {
 	if (width <= 0) width = 1;
+	if (width > k_vk_max_tex_dim) width = k_vk_max_tex_dim;
 	if (height <= 0) height = 1;
+	if (height > k_vk_max_tex_dim) height = k_vk_max_tex_dim;
 	if (depth <= 0) depth = 1;
+	if (depth > k_vk_max_vol_depth) depth = k_vk_max_vol_depth;
 	int cols = 1;
-	while (cols * cols < depth)
+	while (cols < 256 && cols * cols < depth)
 	{
 		cols <<= 1;
 	}
@@ -410,7 +421,8 @@ bool vk_decode_bitmap_3d_atlas_to_rgba8(
 	int *out_atlas_h,
 	uint8_t *dst_rgba8)
 {
-	if (!src || !dst_rgba8 || width <= 0 || height <= 0 || depth <= 0)
+	if (!src || !dst_rgba8 || width <= 0 || height <= 0 || depth <= 0 ||
+		width > k_vk_max_tex_dim || height > k_vk_max_tex_dim || depth > k_vk_max_vol_depth)
 	{
 		return false;
 	}
@@ -434,14 +446,23 @@ bool vk_decode_bitmap_3d_atlas_to_rgba8(
 		return false;
 	}
 
-	size_t needed = (size_t)width * (size_t)height * (size_t)depth * (size_t)bpp;
-	if (src_size < needed)
+	uint64_t needed64 = (uint64_t)width * (uint64_t)height * (uint64_t)depth * (uint64_t)bpp;
+	if (needed64 > k_vk_max_tex_bytes || (uint64_t)src_size < needed64)
 	{
 		return false;
 	}
 
 	int cols = 1, rows = 1, atlas_w = 0, atlas_h = 0;
 	vk_bitmap_3d_atlas_dims(width, height, depth, &cols, &rows, &atlas_w, &atlas_h);
+	if (atlas_w <= 0 || atlas_h <= 0 || atlas_w > k_vk_max_atlas_dim || atlas_h > k_vk_max_atlas_dim)
+	{
+		return false;
+	}
+	uint64_t atlas_bytes = (uint64_t)atlas_w * (uint64_t)atlas_h * 4ULL;
+	if (atlas_bytes > k_vk_max_tex_bytes)
+	{
+		return false;
+	}
 	if (out_cols) *out_cols = cols;
 	if (out_rows) *out_rows = rows;
 	if (out_atlas_w) *out_atlas_w = atlas_w;

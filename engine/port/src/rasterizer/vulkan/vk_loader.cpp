@@ -8,7 +8,7 @@ oh2_vk_procs g_vk;
 bool vk_loader_init_global(void)
 {
 	memset(&g_vk, 0, sizeof(g_vk));
-	g_vk.library = LoadLibraryA("vulkan-1.dll");
+	g_vk.library = LoadLibraryExA("vulkan-1.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
 	if (!g_vk.library)
 	{
 		port_log("vulkan: failed to load vulkan-1.dll (err=%lu)", GetLastError());

@@ -176,7 +176,11 @@ HANDLE WINAPI port_CreateFileA(
 
 	char host[512] = "";
 	bool is_game = false;
-	port_translate_path_ex(lpFileName, want_write, host, sizeof(host), &is_game);
+	if (!port_translate_path_ex(lpFileName, want_write, host, sizeof(host), &is_game) || !host[0])
+	{
+		SetLastError(ERROR_ACCESS_DENIED);
+		return INVALID_HANDLE_VALUE;
+	}
 
 	if (want_write || dwCreationDisposition != OPEN_EXISTING)
 	{
@@ -204,7 +208,11 @@ BOOL WINAPI port_CreateDirectoryA(LPCSTR lpPathName, LPSECURITY_ATTRIBUTES lpSec
 
 	char host[512] = "";
 	bool is_game = false;
-	port_translate_path_ex(lpPathName, true, host, sizeof(host), &is_game);
+	if (!port_translate_path_ex(lpPathName, true, host, sizeof(host), &is_game) || !host[0])
+	{
+		SetLastError(ERROR_ACCESS_DENIED);
+		return FALSE;
+	}
 	port_ensure_parent_dirs(host);
 	return ::CreateDirectoryA(host, lpSecurityAttributes);
 }
@@ -219,7 +227,11 @@ BOOL WINAPI port_DeleteFileA(LPCSTR lpFileName)
 
 	char host[512] = "";
 	bool is_game = false;
-	port_translate_path_ex(lpFileName, true, host, sizeof(host), &is_game);
+	if (!port_translate_path_ex(lpFileName, true, host, sizeof(host), &is_game) || !host[0])
+	{
+		SetLastError(ERROR_ACCESS_DENIED);
+		return FALSE;
+	}
 	return ::DeleteFileA(host);
 }
 
@@ -447,12 +459,14 @@ BOOL WINAPI port_GetDiskFreeSpaceExA(
 	{
 		char host[512] = "";
 		bool is_game = false;
-		port_translate_path_ex(lpDirectoryName, true, host, sizeof(host), &is_game);
-		port_ensure_parent_dirs(host);
-		::CreateDirectoryA(host, NULL);
-		if (::GetDiskFreeSpaceExA(host, lpFreeBytesAvailableToCaller, lpTotalNumberOfBytes, lpTotalNumberOfFreeBytes))
+		if (port_translate_path_ex(lpDirectoryName, true, host, sizeof(host), &is_game) && host[0])
 		{
-			return TRUE;
+			port_ensure_parent_dirs(host);
+			::CreateDirectoryA(host, NULL);
+			if (::GetDiskFreeSpaceExA(host, lpFreeBytesAvailableToCaller, lpTotalNumberOfBytes, lpTotalNumberOfFreeBytes))
+			{
+				return TRUE;
+			}
 		}
 	}
 	return ::GetDiskFreeSpaceExA(".", lpFreeBytesAvailableToCaller, lpTotalNumberOfBytes, lpTotalNumberOfFreeBytes);
@@ -534,7 +548,7 @@ bool file_exists(s_file_reference const *file)
 
 	char host[512] = "";
 	bool is_game = false;
-	resolve_host_path(file, false, host, sizeof(host), &is_game);
+	if (!resolve_host_path(file, false, host, sizeof(host), &is_game) || !host[0]) return false;
 	DWORD attrs = GetFileAttributesA(host);
 	if (attrs != INVALID_FILE_ATTRIBUTES) return true;
 
@@ -545,14 +559,16 @@ bool file_exists(s_file_reference const *file)
 
 bool file_rename(s_file_reference *file, char const *name)
 {
+	if (!file || !name || !name[0]) return false;
+	if (strpbrk(name, "/\\:") != NULL || strcmp(name, ".") == 0 || strcmp(name, "..") == 0) return false;
 	char old_host[512] = "";
 	bool is_game = false;
-	resolve_host_path(file, true, old_host, sizeof(old_host), &is_game);
+	if (!resolve_host_path(file, true, old_host, sizeof(old_host), &is_game) || !old_host[0]) return false;
 
 	s_file_reference new_ref = *file;
 	file_reference_set_name(&new_ref, name);
 	char new_host[512] = "";
-	resolve_host_path(&new_ref, true, new_host, sizeof(new_host), &is_game);
+	if (!resolve_host_path(&new_ref, true, new_host, sizeof(new_host), &is_game) || !new_host[0]) return false;
 	return MoveFileA(old_host, new_host) != 0;
 }
 
@@ -596,7 +612,7 @@ bool file_is_directory(s_file_reference const *file)
 
 	char host[512] = "";
 	bool is_game = false;
-	resolve_host_path(file, false, host, sizeof(host), &is_game);
+	if (!resolve_host_path(file, false, host, sizeof(host), &is_game) || !host[0]) return false;
 	DWORD attrs = GetFileAttributesA(host);
 	if (attrs == INVALID_FILE_ATTRIBUTES)
 	{
@@ -833,8 +849,22 @@ void find_files_start_with_search_spec(s_find_file_data *out_data, unsigned long
 	{
 		host[--hlen] = '\0';
 	}
+	if (spec && spec[0])
+	{
+		if (strpbrk(spec, "/\\:") != NULL || strstr(spec, "..") != NULL)
+		{
+			st->host_find = INVALID_HANDLE_VALUE;
+			st->first_pending = false;
+			return;
+		}
+	}
 	char pattern[512];
-	_snprintf_s(pattern, sizeof(pattern), _TRUNCATE, "%s\\%s", host, spec && spec[0] ? spec : "*.*");
+	if (_snprintf_s(pattern, sizeof(pattern), _TRUNCATE, "%s\\%s", host, spec && spec[0] ? spec : "*.*") < 0)
+	{
+		st->host_find = INVALID_HANDLE_VALUE;
+		st->first_pending = false;
+		return;
+	}
 	st->host_find = FindFirstFileA(pattern, &st->find_data);
 	st->first_pending = (st->host_find != INVALID_HANDLE_VALUE);
 }
@@ -1027,7 +1057,7 @@ bool file_read_only(s_file_reference const *file)
 
 	char host[512] = "";
 	bool is_game = false;
-	resolve_host_path(file, false, host, sizeof(host), &is_game);
+	if (!resolve_host_path(file, false, host, sizeof(host), &is_game) || !host[0]) return false;
 	DWORD attrs = GetFileAttributesA(host);
 	return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_READONLY) != 0;
 }
