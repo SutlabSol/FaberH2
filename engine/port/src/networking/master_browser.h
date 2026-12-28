@@ -124,10 +124,22 @@ bool oh2_client_connect_udp(char const *address_port, char const *player_name, o
 void oh2_overlay_draw_rect(float vw, float vh, float x, float y, float w, float h, float r, float g, float b, float a);
 void oh2_overlay_draw_text(float vw, float vh, float x, float y, float scale, char const *text, float r, float g, float b, float a);
 
-/* In-game Vulkan 3-tab overlay (F2 toggle, 1/2/3/Tab switch, F5 refresh, Enter join) */
+/* In-game Vulkan unified 6-tab server browser & service record overlay */
 void oh2_browser_set_visible(bool visible);
+void oh2_browser_open_mode(int mode); /* 0 = Server Browser (ALL), 1 = Matchmaking, 2 = Service Record */
 bool oh2_browser_is_visible(void);
 bool oh2_browser_on_key(int vk_code);
 void oh2_browser_render_overlay(float viewport_w, float viewport_h);
+
+/* Halo 2 Live World Population Map overlay */
+struct oh2_pop_dot
+{
+	float lat;
+	float lon;
+	int count;
+};
+bool oh2_parse_population_json(std::string const &json, int *out_total, std::vector<oh2_pop_dot> *out_dots);
+void oh2_ui_set_mp_menu_active(bool active);
+void oh2_mp_and_map_render_overlays(float viewport_w, float viewport_h);
 
 #endif // __OPENH2_MASTER_BROWSER_H__

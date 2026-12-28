@@ -1,7 +1,19 @@
 /* ---------- headers */
 
 #include "cseries/cseries.h"
+#ifdef OPENH2_NATIVE
+/* port: check authored definitions in the existing tag pass. */
+#include "ai/ai_dialogue.h"
+#include "ai/ai_mission_dialogue.h"
+#include "ai/squads.h"
+#include "animations/animation_definitions.h"
+#include "interface/first_person_weapons.h"
+#endif
 #include "cache/cache_files.h"
+#ifdef OPENH2_NATIVE
+/* port: validate BSP references in the scenario tag pass. */
+#include "cache/cache_file_tag_blocks.h"
+#endif
 #include "camera/observer.h"
 #include "creatures/creature_definitions.h"
 #include "cseries/cseries_errors.h"
@@ -137,12 +149,94 @@ char const *scenario_get_structure_bsp_path(short structure_bsp_index)
 	return result;
 }
 
+#ifdef OPENH2_NATIVE
+/* port: check the definitions before scenario_tags_fixup changes them. */
+static bool scenario_definitions_valid(void)
+{
+	tag_iterator iterator;
+	long tag_index;
+
+	tag_iterator_new(&iterator, NONE);
+	while ((tag_index = tag_iterator_next(&iterator)) != NONE)
+	{
+		long index = DATUM_INDEX_TO_ABSOLUTE_INDEX(tag_index);
+		if (index != iterator.iterator.absolute_index - 1)
+			return false;
+		cache_file_tag_instance const *instance = &global_tag_instances[index];
+		if (instance->group_tag == AI_DIALOGUE_DEFINITION_TAG)
+		{
+			ai_dialogue_definitions const *definition = (ai_dialogue_definitions const *)instance->base_address;
+			if (!definition || instance->size < (long)sizeof(*definition) || (unsigned long)definition % alignof(ai_dialogue_definitions) ||
+				!ai_dialogue_definitions_valid(definition))
+			{
+				error(_error_log, "scenario_definitions_valid: ai_dialogue failed tag=%ld (0x%08X)", index, (unsigned)tag_index);
+				return false;
+			}
+			continue;
+		}
+		if (instance->group_tag == SCENARIO_GROUP_TAG)
+		{
+			scenario const *definition = (scenario const *)instance->base_address;
+			if (!definition || instance->size < (long)sizeof(*definition) || (unsigned long)definition % alignof(scenario) ||
+				/* port: the BSP switch indexes this table before calling the loader. */
+				definition->structure_bsp_references.count > SHORT_MAX ||
+				!cache_file_tag_block_valid<scenario_structure_bsp_reference>(definition->structure_bsp_references) ||
+				!squad_definitions_valid(definition) || !mission_dialogue_scenes_valid(definition))
+			{
+				error(_error_log, "scenario_definitions_valid: scenario failed tag=%ld (0x%08X)", index, (unsigned)tag_index);
+				return false;
+			}
+			continue;
+		}
+		if (instance->group_tag == MODEL_ANIMATION_GRAPH_TAG)
+		{
+			if (!animation_graph_nodes_valid((c_model_animation_graph const *)instance->base_address, instance->size))
+			{
+				error(_error_log, "scenario_definitions_valid: jmad failed tag=%ld (0x%08X)", index, (unsigned)tag_index);
+				return false;
+			}
+			continue;
+		}
+		if (instance->group_tag == WEAPON_DEFINITION_TAG || instance->group_tag == GAME_GLOBALS_DEFINITION_TAG)
+		{
+			if (!first_person_weapon_nodes_valid(instance))
+			{
+				error(_error_log, "scenario_definitions_valid: fp_weapon/matg failed tag=%ld (0x%08X)", index, (unsigned)tag_index);
+				return false;
+			}
+			continue;
+		}
+		if (instance->group_tag != VEHICLE_DEFINITION_TAG)
+			continue;
+
+		vehicle_definition const *definition = (vehicle_definition const *)instance->base_address;
+		if (!definition || (unsigned long)definition % alignof(vehicle_definition) ||
+			instance->size < (long)sizeof(*definition) ||
+			!havok_vehicle_physics_definition_valid(&definition->vehicle.physics, definition, instance->size))
+		{
+			error(_error_log, "scenario_definitions_valid: vehicle failed tag=%ld (0x%08X)", index, (unsigned)tag_index);
+			return false;
+		}
+	}
+	return true;
+}
+#endif
+
 bool scenario_load(char const *name)
 {
 	bool success = false;
 
 	if (scenario_tags_load(name))
 	{
+#ifdef OPENH2_NATIVE
+		/* port: reject the load before any tag has been fixed up. */
+		if (!scenario_definitions_valid())
+		{
+			error(_error_log, "invalid tag definition in scenario '%s'", name);
+			scenario_unload();
+			return false;
+		}
+#endif
 		scenario_tags_fixup();
 		success = true;
 	}

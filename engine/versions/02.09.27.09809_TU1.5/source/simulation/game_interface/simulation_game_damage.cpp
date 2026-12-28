@@ -26,6 +26,9 @@
 #include "simulation/simulation_priority.h"
 #include "tag_files/tag_group_tags.h"
 #include "units/bipeds.h"
+#ifdef OPENH2_NATIVE
+#include "port/cache_safety_helpers.h"
+#endif
 
 /* ---------- constants */
 
@@ -162,6 +165,12 @@ bool c_simulation_damage_aftermath_event_definition::event_payload_decode(
 	match_assert(THIS_FILE, 298, payload_size==sizeof(struct s_simulation_damage_aftermath_event_data));
 	match_assert(THIS_FILE, 299, payload);
 	match_assert(THIS_FILE, 300, packet);
+#ifdef OPENH2_NATIVE
+	if (!payload || !packet || payload_size != sizeof(struct s_simulation_damage_aftermath_event_data))
+	{
+		return false;
+	}
+#endif
 
 	damage_aftermath_data->damage_definition_index = simulation_read_definition_index("damage-definition-index", packet);
 	damage_aftermath_data->damage_owner_player_absolute_index = (short)(packet->read_integer("damage-owner-player-index", 5) - 1);
@@ -193,6 +202,18 @@ bool c_simulation_damage_aftermath_event_definition::event_payload_decode(
 	damage_aftermath_data->ping_type = packet->read_integer("ping-type", 3);
 	damage_aftermath_data->damage_reporting_info = (byte)packet->read_integer("damage-reporting-info", 8);
 
+#ifdef OPENH2_NATIVE
+	if (packet->error_occurred() ||
+		!oh2_safe_finite_f(damage_aftermath_data->scale) ||
+		!oh2_safe_finite_f(damage_aftermath_data->shake_scale) ||
+		!oh2_safe_finite_f(damage_aftermath_data->body_damage) ||
+		!oh2_safe_finite_f(damage_aftermath_data->shield_damage) ||
+		(damage_aftermath_data->direction_valid &&
+		 !oh2_safe_finite_vec3(damage_aftermath_data->direction.i, damage_aftermath_data->direction.j, damage_aftermath_data->direction.k, 1e6f)))
+	{
+		return false;
+	}
+#endif
 	return true;
 }
 
@@ -221,7 +242,13 @@ bool c_simulation_damage_aftermath_event_definition::apply_game_event(
 
 		if (simulation_damage_aftermath_event_data->damage_owner_player_absolute_index != NONE)
 		{
+#ifdef OPENH2_NATIVE
+			player_datum *damage_owner_player = oh2_safe_index_in_count(simulation_damage_aftermath_event_data->damage_owner_player_absolute_index, k_maximum_players)
+				? (player_datum *)datum_try_and_get_absolute(player_data, simulation_damage_aftermath_event_data->damage_owner_player_absolute_index)
+				: NULL;
+#else
 			player_datum *damage_owner_player = (player_datum *)datum_try_and_get_absolute(player_data, simulation_damage_aftermath_event_data->damage_owner_player_absolute_index);
+#endif
 
 			if (damage_owner_player)
 			{
@@ -379,11 +406,23 @@ bool c_simulation_damage_section_response_event_definition::event_payload_decode
 	match_assert(THIS_FILE, 630, payload_size==sizeof(struct s_simulation_damage_section_response_data));
 	match_assert(THIS_FILE, 631, payload);
 	match_assert(THIS_FILE, 632, packet);
+#ifdef OPENH2_NATIVE
+	if (!payload || !packet || payload_size != sizeof(struct s_simulation_damage_section_response_data))
+	{
+		return false;
+	}
+#endif
 
 	simulation_damage_section_response_data->damage_section_index = packet->read_integer("damage-section-index", 4);
 	simulation_damage_section_response_data->response_index = packet->read_integer("response-index", 4);
 	simulation_damage_section_response_data->response_type = packet->read_integer("damage-section-response-type", 1);
 
+#ifdef OPENH2_NATIVE
+	if (packet->error_occurred())
+	{
+		return false;
+	}
+#endif
 	return true;
 }
 
@@ -430,6 +469,20 @@ bool c_simulation_damage_section_response_event_definition::apply_game_event(
 			{
 				s_model_damage_section *damage_section = NULL;
 				s_model_definition *damaged_model_definition = (s_model_definition *)tag_get(MODEL_DEFINITION_TAG, damaged_object_definition->object.model.index);
+#ifdef OPENH2_NATIVE
+				/* port: check damage_info.count and damage_sections.count BEFORE TAG_BLOCK_GET_ELEMENT */
+				if (!damaged_model_definition || damaged_model_definition->damage_info.count <= 0)
+				{
+					NETWORK_EVENT(_network_event_level_warning, ("simulation:event: oject 0x%08X model definition has no damage sections", damaged_object_index));
+				}
+				else if (!oh2_safe_index_in_count(simulation_damage_section_response_data->damage_section_index, TAG_BLOCK_GET_ELEMENT(&damaged_model_definition->damage_info, 0, s_model_damage_info)->damage_sections.count))
+				{
+					NETWORK_EVENT(_network_event_level_warning, ("simulation:event: oject 0x%08X has out-of-range model damage_section_index %i", damaged_object_index, simulation_damage_section_response_data->damage_section_index));
+				}
+				else
+				{
+					s_model_damage_info *damage_info = TAG_BLOCK_GET_ELEMENT(&damaged_model_definition->damage_info, 0, s_model_damage_info);
+#else
 				s_model_damage_info *damage_info = TAG_BLOCK_GET_ELEMENT(&damaged_model_definition->damage_info, 0, s_model_damage_info);
 
 				if (damaged_model_definition->damage_info.count <= 0)
@@ -438,6 +491,7 @@ bool c_simulation_damage_section_response_event_definition::apply_game_event(
 				}
 				else
 				{
+#endif
 					damage_section = TAG_BLOCK_GET_ELEMENT(&damage_info->damage_sections, simulation_damage_section_response_data->damage_section_index, s_model_damage_section);
 					if (simulation_damage_section_response_data->response_index < 0 || simulation_damage_section_response_data->response_index >= damage_section->instantaneous_health_responses.count)
 					{
@@ -575,6 +629,12 @@ bool c_simulation_breakable_surface_damage_event_definition::event_payload_decod
 	match_assert(THIS_FILE, 898, payload_size==sizeof(struct s_simulation_breakable_surface_damage_event_data));
 	match_assert(THIS_FILE, 899, payload);
 	match_assert(THIS_FILE, 900, packet);
+#ifdef OPENH2_NATIVE
+	if (!payload || !packet || payload_size != sizeof(struct s_simulation_breakable_surface_damage_event_data))
+	{
+		return false;
+	}
+#endif
 
 	simulation_breakable_surface_damage_event_data->instanced_geometry_instance_index = packet->read_integer("instanced-geometry-instance-index", 10) - 1;
 	simulation_breakable_surface_damage_event_data->breakable_surface_index = packet->read_integer("breakable-surface-index", 8) - 1;
@@ -592,6 +652,14 @@ bool c_simulation_breakable_surface_damage_event_definition::event_payload_decod
 	simulation_read_quantized_position(packet, &simulation_breakable_surface_damage_event_data->epicenter, 13);
 	simulation_breakable_surface_damage_event_data->damage_definition_index = simulation_read_definition_index("damage-definition-index", packet);
 
+#ifdef OPENH2_NATIVE
+	if (packet->error_occurred() ||
+		!oh2_safe_finite_vec3(simulation_breakable_surface_damage_event_data->direction.i, simulation_breakable_surface_damage_event_data->direction.j, simulation_breakable_surface_damage_event_data->direction.k, 1e6f) ||
+		!oh2_safe_finite_vec3(simulation_breakable_surface_damage_event_data->epicenter.x, simulation_breakable_surface_damage_event_data->epicenter.y, simulation_breakable_surface_damage_event_data->epicenter.z, 1e6f))
+	{
+		return false;
+	}
+#endif
 	return true;
 }
 

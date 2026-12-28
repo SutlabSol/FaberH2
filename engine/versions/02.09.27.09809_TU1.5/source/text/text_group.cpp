@@ -8,6 +8,10 @@
 #include "scenario/scenario.h"
 #include "tag_files/string_ids.h"
 #include "text/text_group.h"
+#ifdef OPENH2_NATIVE
+/* port: remap Xbox TU1.5 string_ids to MCC v13 string_ids for pause/UI menus. */
+#include "port/mcc_content.h"
+#endif
 
 /* ---------- constants */
 
@@ -300,7 +304,31 @@ utf8 const *c_language_pack::get_string_utf8(string_id string, long start_index,
 
 	if (!found)
 	{
-		utf8_text = string_id_string_missing(string);
+#ifdef OPENH2_NATIVE
+		if (mcc_content_is_active())
+		{
+			string_id remapped = (string_id)mcc_content_remap_xbox_to_mcc_string_id((uint32_t)string);
+			if (remapped != string)
+			{
+				for (long si = start_index; si < start_index + count; si++)
+				{
+					if (IN_RANGE(si, 0, m_num_of_strings - 1))
+					{
+						if (m_string_references[si].id == remapped)
+						{
+							utf8_text = &m_string_data[m_string_references[si].offset];
+							found = true;
+							break;
+						}
+					}
+				}
+			}
+		}
+#endif
+		if (!found)
+		{
+			utf8_text = string_id_string_missing(string);
+		}
 	}
 
 	return utf8_text;

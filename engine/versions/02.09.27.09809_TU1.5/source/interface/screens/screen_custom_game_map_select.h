@@ -41,6 +41,13 @@ public:
 
 	void try_setting_list_to_last_used_profile();
 	void custom_game_map_selected(s_event_record *const &event, long const &datum_index);
+#ifdef OPENH2_NATIVE
+	void populate_source_list();
+	void populate_map_list();
+	void show_source_stage();
+	bool is_source_stage() const { return m_source_stage; }
+	bool use_native_source_stage() const;
+#endif
 
 	void set_editing_playlist(bool editing_playlist)
 	{
@@ -50,6 +57,9 @@ public:
 private:
 	c_list_item_widget m_list_items[k_custom_game_map_list_item_count];
 	bool m_editing_playlist;
+#ifdef OPENH2_NATIVE
+	bool m_source_stage;
+#endif
 	c_slot2<c_custom_game_map_list, s_event_record *, long> m_item_selected_slot;
 };
 
@@ -64,6 +74,9 @@ public:
 	}
 
 	virtual void update();
+#ifdef OPENH2_NATIVE
+	virtual bool handle_event(s_event_record *event);
+#endif
 
 	virtual void post_initialize()
 	{

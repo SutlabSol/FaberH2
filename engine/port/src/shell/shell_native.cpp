@@ -11,6 +11,7 @@
 #include "saved_games/player_profile.h"
 #include "port/mcc_content.h"
 #include "port/port_runtime.h"
+#include "../physics/havok_native_bridge.h"
 #include "../networking/network_compat.h"
 #include "port/xiso_reader.h"
 #include "../platform/iso_setup_ui.h"
@@ -333,6 +334,7 @@ void port_on_frame_presented(void)
 
 	if (g_port_cfg.max_frames > 0 && g_port_cfg.frames_presented == g_port_cfg.max_frames)
 	{
+		oh2_havok_trace_flush_and_close();
 		port_log("reached --max-frames %ld, requesting clean exit", g_port_cfg.max_frames);
 		g_port_cfg.exit_requested = true;
 		main_exit_game();
@@ -829,6 +831,9 @@ static void print_usage(void)
 	printf("  --profile-net               Advertise legacy sep27 Profile type 3 fallback\n");
 	printf("  --no-utility-cache          Disable persistent X/Y/Z utility-drive map cache\n");
 	printf("  --dump-trace <path>         Write schema-v1 simulation trace JSON on exit\n");
+	printf("  --physics-trace <path>      Write schema-v1 physics trace + anomaly summary JSON\n");
+	printf("  --seed <u32>                Fix RNG seed for deterministic physics/spawn tests\n");
+	printf("  --classic-superbounce       Enable opt-in classic H2 crouch-load seam bounce\n");
 	printf("  --fps <0|30|60|120|144|240> Frame rate cap (30=stock default, 0=uncapped)\n");
 	printf("  --interp / --no-interp      Enable/disable continuous sub-tick frame interpolation\n");
 	printf("  --tu15-balance / --no-tu15-balance Enable/disable TU1.5 v1.1 MP tag/netpoint balance\n");
@@ -1217,6 +1222,20 @@ int port_main(int argc, char **argv)
 		{
 			_snprintf_s(g_port_cfg.dump_trace_path, sizeof(g_port_cfg.dump_trace_path), _TRUNCATE, "%s", argv[++i]);
 		}
+		else if (strcmp(argv[i], "--physics-trace") == 0 && i + 1 < argc)
+		{
+			_snprintf_s(g_port_cfg.physics_trace_path, sizeof(g_port_cfg.physics_trace_path), _TRUNCATE, "%s", argv[++i]);
+			oh2_havok_trace_configure(g_port_cfg.physics_trace_path);
+		}
+		else if (strcmp(argv[i], "--seed") == 0 && i + 1 < argc)
+		{
+			g_port_cfg.has_fixed_seed = true;
+			g_port_cfg.fixed_seed = (uint32_t)strtoul(argv[++i], NULL, 10);
+		}
+		else if (strcmp(argv[i], "--classic-superbounce") == 0)
+		{
+			g_port_cfg.classic_superbounce = true;
+		}
 		else if (strcmp(argv[i], "--dedicated") == 0)
 		{
 			g_port_cfg.dedicated = true;
@@ -1318,14 +1337,35 @@ int port_main(int argc, char **argv)
 		g_port_cfg.tu15_mp_balance = false;
 	}
 
-	/* Fallback to FaberOnline Hub environment variable when neither CLI nor config.toml sets a URL. */
-	if (!g_port_cfg.ares_url[0])
+	/* Default FaberLive/OpenCE master & BlamLive URLs in Faber mode when unset (never in --xbox-authentic). */
+	if (!g_port_cfg.xbox_authentic)
 	{
-		char env_blam[sizeof(g_port_cfg.ares_url)] = {};
-		DWORD env_n = GetEnvironmentVariableA("HALO_FABER_BLAM_LIVE_URL", env_blam, (DWORD)sizeof(env_blam));
-		if (env_n > 0 && env_n < sizeof(env_blam))
+		if (!g_port_cfg.master_url[0])
 		{
-			_snprintf_s(g_port_cfg.ares_url, sizeof(g_port_cfg.ares_url), _TRUNCATE, "%s", env_blam);
+			char env_master[sizeof(g_port_cfg.master_url)] = {};
+			DWORD mn = GetEnvironmentVariableA("HALO_MASTER_URL", env_master, (DWORD)sizeof(env_master));
+			if (mn > 0 && mn < sizeof(env_master))
+				_snprintf_s(g_port_cfg.master_url, sizeof(g_port_cfg.master_url), _TRUNCATE, "%s", env_master);
+			else
+				_snprintf_s(g_port_cfg.master_url, sizeof(g_port_cfg.master_url), _TRUNCATE, "https://master.opencommunityedition.com");
+		}
+		if (!g_port_cfg.master_key[0])
+		{
+			char env_mkey[sizeof(g_port_cfg.master_key)] = {};
+			DWORD kn = GetEnvironmentVariableA("HALO_MASTER_KEY", env_mkey, (DWORD)sizeof(env_mkey));
+			if (kn > 0 && kn < sizeof(env_mkey))
+				_snprintf_s(g_port_cfg.master_key, sizeof(g_port_cfg.master_key), _TRUNCATE, "%s", env_mkey);
+			else
+				_snprintf_s(g_port_cfg.master_key, sizeof(g_port_cfg.master_key), _TRUNCATE, "ed25519:89f4eda71229f11f3538679f49ef7fb0c2b407b380093f7f4fe02105b92225aa");
+		}
+		if (!g_port_cfg.ares_url[0])
+		{
+			char env_blam[sizeof(g_port_cfg.ares_url)] = {};
+			DWORD env_n = GetEnvironmentVariableA("HALO_FABER_BLAM_LIVE_URL", env_blam, (DWORD)sizeof(env_blam));
+			if (env_n > 0 && env_n < sizeof(env_blam))
+				_snprintf_s(g_port_cfg.ares_url, sizeof(g_port_cfg.ares_url), _TRUNCATE, "%s", env_blam);
+			else
+				_snprintf_s(g_port_cfg.ares_url, sizeof(g_port_cfg.ares_url), _TRUNCATE, "https://live.halostats.cc");
 		}
 	}
 	if (!g_port_cfg.join_session_id[0])
@@ -1696,6 +1736,7 @@ int port_main(int argc, char **argv)
 	}
 
 	oh2_ares_client_shutdown();
+	oh2_havok_trace_flush_and_close();
 	oh2_custom_map_manager_shutdown();
 	oh2_telemetry_shutdown();
 
@@ -1707,4 +1748,10 @@ int port_main(int argc, char **argv)
 
 	port_log("Shutdown complete.");
 	return init_ok ? 0 : 1;
+}
+
+void port_crash_release_window(void)
+{
+	ClipCursor(NULL);
+	ShowCursor(TRUE);
 }

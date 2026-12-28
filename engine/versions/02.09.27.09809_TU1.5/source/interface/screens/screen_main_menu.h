@@ -65,6 +65,9 @@ public:
 		m_controller_that_desires_to_play_live(k_no_controller)
 	{
 	}
+#ifdef OPENH2_NATIVE
+	virtual ~c_screen_main_menu();
+#endif
 
 	virtual void update();
 	virtual bool handle_event(s_event_record *event);

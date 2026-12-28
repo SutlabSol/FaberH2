@@ -20,6 +20,9 @@
 #include "simulation/simulation_type_collection.h"
 #include "simulation/simulation_view_telemetry.h"
 #include "simulation/simulation_world.h"
+#ifdef OPENH2_NATIVE
+#include "port/cache_safety_helpers.h"
+#endif
 
 /* ---------- constants */
 
@@ -164,7 +167,14 @@ s_simulation_entity const *c_simulation_entity_database::entity_try_and_get(long
 {
 	long absolute_index = ENTITY_INDEX_TO_ABSOLUTE_INDEX(entity_index);
 	s_simulation_entity const *entity = NULL;
+#ifdef OPENH2_NATIVE
+	/* port: bounds-check absolute_index before indexing m_entity_data */
+	if (entity_index != NONE &&
+		oh2_safe_index_in_count(absolute_index, k_simulation_entity_database_maximum_entities) &&
+		m_entity_data[absolute_index].entity_index == entity_index)
+#else
 	if (entity_index != NONE && m_entity_data[absolute_index].entity_index == entity_index)
+#endif
 	{
 		entity = entity_get(entity_index);
 	}
@@ -175,7 +185,14 @@ s_simulation_entity *c_simulation_entity_database::entity_try_and_get(long entit
 {
 	long absolute_index = ENTITY_INDEX_TO_ABSOLUTE_INDEX(entity_index);
 	s_simulation_entity *entity = NULL;
+#ifdef OPENH2_NATIVE
+	/* port: bounds-check absolute_index before indexing m_entity_data */
+	if (entity_index != NONE &&
+		oh2_safe_index_in_count(absolute_index, k_simulation_entity_database_maximum_entities) &&
+		m_entity_data[absolute_index].entity_index == entity_index)
+#else
 	if (entity_index != NONE && m_entity_data[absolute_index].entity_index == entity_index)
+#endif
 	{
 		entity = entity_get(entity_index);
 	}
@@ -576,6 +593,15 @@ long c_simulation_entity_database::read_creation_from_packet(long entity_index, 
 
 	match_assert(THIS_FILE, 838, absolute_index>=0 && absolute_index<k_simulation_entity_database_maximum_entities);
 	match_assert(THIS_FILE, 839, packet);
+#ifdef OPENH2_NATIVE
+	/* port: fail-closed validation on entity creation packet read */
+	if (!oh2_safe_index_in_count(absolute_index, k_simulation_entity_database_maximum_entities) ||
+		!packet || !out_entity_type || !out_entity_initial_update_mask || !block_count || !blocks ||
+		!m_type_collection || !oh2_safe_block_append(*block_count, 2, maximum_block_count))
+	{
+		return _network_read_result_corrupt;
+	}
+#endif
 
 	long entity_type = packet->read_integer("entity-type", k_simulation_entity_type_bits);
 #ifdef OPENH2_NATIVE
@@ -589,6 +615,12 @@ long c_simulation_entity_database::read_creation_from_packet(long entity_index, 
 	{
 		long creation_data_size = entity_definition->creation_data_size();
 		long state_data_size = entity_definition->state_data_size();
+#ifdef OPENH2_NATIVE
+		if (!oh2_safe_payload_size_short(creation_data_size) || !oh2_safe_payload_size_short(state_data_size))
+		{
+			return _network_read_result_corrupt;
+		}
+#endif
 		void *creation_data = NULL;
 		void *state_data = NULL;
 
@@ -627,6 +659,9 @@ long c_simulation_entity_database::read_creation_from_packet(long entity_index, 
 			}
 
 			if (entity_definition->entity_creation_decode(creation_data_size, creation_data, packet) &&
+#ifdef OPENH2_NATIVE
+				!packet->error_occurred() &&
+#endif
 				entity_definition->build_baseline_state_data(creation_data_size, creation_data, state_data_size, state_data))
 			{
 				unsigned long initial_update_mask = entity_definition->initial_update_mask();
@@ -635,7 +670,11 @@ long c_simulation_entity_database::read_creation_from_packet(long entity_index, 
 
 				if (initial_update_mask != 0 && packet->read_bool("initial-update-exists"))
 				{
-					if (entity_definition->entity_update_decode(true, &update_mask, state_data_size, state_data, packet))
+					if (entity_definition->entity_update_decode(true, &update_mask, state_data_size, state_data, packet)
+#ifdef OPENH2_NATIVE
+						&& !packet->error_occurred()
+#endif
+						)
 					{
 						if ((update_mask & ~initial_update_mask) == 0)
 						{
@@ -731,6 +770,31 @@ void c_simulation_entity_database::process_creation(long entity_index, long enti
 	match_assert(THIS_FILE, 1021, blocks[0].block_type==_network_memory_block_simulation_entity_creation);
 	match_assert(THIS_FILE, 1022, blocks[1].block_type==_network_memory_block_simulation_entity_state);
 
+#ifdef OPENH2_NATIVE
+	/* port: fail-closed validation replacing release-stripped match_asserts in process_creation */
+	if (entity_index == NONE ||
+		!oh2_safe_index_in_count(absolute_index, k_simulation_entity_database_maximum_entities) ||
+		!m_entity_manager || !m_entity_manager->is_entity_allocated(entity_index) ||
+		!m_type_collection || entity_type < 0 || entity_type >= m_type_collection->get_entity_definition_count() ||
+		!blocks || block_count != 2 ||
+		blocks[0].block_type != _network_memory_block_simulation_entity_creation ||
+		blocks[1].block_type != _network_memory_block_simulation_entity_state)
+	{
+		if (blocks)
+		{
+			for (long bi = 0; bi < block_count; bi++)
+			{
+				if (blocks[bi].block_data != NULL)
+				{
+					network_heap_free_block(THIS_FILE, 1022, blocks[bi].block_type, blocks[bi].block_data);
+					blocks[bi].block_data = NULL;
+				}
+			}
+		}
+		return;
+	}
+#endif
+
 	long creation_data_size = blocks[0].block_size;
 	void *creation_data = blocks[0].block_data;
 	long state_data_size = blocks[1].block_size;
@@ -745,6 +809,18 @@ void c_simulation_entity_database::process_creation(long entity_index, long enti
 	match_assert(THIS_FILE, 1036, state_data_size==entity_definition->state_data_size());
 	match_assert(THIS_FILE, 1037, (creation_data==NULL)==(creation_data_size==0));
 	match_assert(THIS_FILE, 1038, (state_data==NULL)==(state_data_size==0));
+#ifdef OPENH2_NATIVE
+	if (!entity_definition ||
+		creation_data_size != entity_definition->creation_data_size() ||
+		state_data_size != entity_definition->state_data_size() ||
+		(creation_data == NULL) != (creation_data_size == 0) ||
+		(state_data == NULL) != (state_data_size == 0))
+	{
+		if (creation_data) network_heap_free_block(THIS_FILE, 1037, _network_memory_block_simulation_entity_creation, creation_data);
+		if (state_data) network_heap_free_block(THIS_FILE, 1038, _network_memory_block_simulation_entity_state, state_data);
+		return;
+	}
+#endif
 
 	entity_create_internal(entity_index, entity_type, creation_data_size, creation_data, state_data_size, state_data);
 	s_simulation_entity *entity = entity_get(entity_index);
@@ -834,11 +910,27 @@ long c_simulation_entity_database::read_update_from_packet(long entity_index, un
 	s_simulation_entity *entity = entity_try_and_get(entity_index);
 	if (entity != NULL)
 	{
+#ifdef OPENH2_NATIVE
+		/* port: fail-closed validation on entity update packet read */
+		if (!packet || !out_update_mask || !block_count || !blocks ||
+			!m_type_collection || !oh2_safe_block_append(*block_count, 1, maximum_block_count))
+		{
+			return _network_read_result_corrupt;
+		}
+#endif
 		c_simulation_entity_definition *entity_definition = m_type_collection->get_entity_definition(entity->entity_type);
 		bool state_data_valid = false;
 
 		match_assert(THIS_FILE, 1192, entity_definition!=NULL);
 		match_assert(THIS_FILE, 1193, entity->state_data_size==entity_definition->state_data_size());
+#ifdef OPENH2_NATIVE
+		if (!entity_definition ||
+			entity->state_data_size != entity_definition->state_data_size() ||
+			!oh2_safe_payload_size_short(entity->state_data_size))
+		{
+			return _network_read_result_corrupt;
+		}
+#endif
 
 		void *state_data = network_heap_allocate_block(THIS_FILE, 1195, _network_memory_block_simulation_entity_state, entity->state_data_size);
 		if (state_data != NULL)
@@ -873,7 +965,11 @@ long c_simulation_entity_database::read_update_from_packet(long entity_index, un
 		if (state_data_valid)
 		{
 			unsigned long update_mask = 0;
-			if (entity_definition->entity_update_decode(false, &update_mask, entity->state_data_size, state_data, packet))
+			if (entity_definition->entity_update_decode(false, &update_mask, entity->state_data_size, state_data, packet)
+#ifdef OPENH2_NATIVE
+				&& !packet->error_occurred()
+#endif
+				)
 			{
 				match_assert(THIS_FILE, 1243, out_update_mask);
 				*out_update_mask = update_mask;
@@ -916,7 +1012,16 @@ long c_simulation_entity_database::read_update_from_packet(long entity_index, un
 
 void c_simulation_entity_database::process_update(long entity_index, unsigned long update_mask, long block_count, s_replication_allocation_block *blocks)
 {
+#ifdef OPENH2_NATIVE
+	/* port: use entity_try_and_get and validate block metadata before csmemcpy */
+	s_simulation_entity *entity = entity_try_and_get(entity_index);
+	if (!entity || !m_type_collection)
+	{
+		return;
+	}
+#else
 	s_simulation_entity *entity = entity_get(entity_index);
+#endif
 	c_simulation_entity_definition *entity_definition = m_type_collection->get_entity_definition(entity->entity_type);
 
 	match_assert(THIS_FILE, 1295, entity_definition!=NULL);
@@ -925,6 +1030,15 @@ void c_simulation_entity_database::process_update(long entity_index, unsigned lo
 	match_assert(THIS_FILE, 1300, blocks[0].block_type==_network_memory_block_simulation_entity_state);
 	match_assert(THIS_FILE, 1301, blocks[0].block_size==entity->state_data_size);
 	match_assert(THIS_FILE, 1302, blocks[0].block_data!=NULL);
+#ifdef OPENH2_NATIVE
+	if (!entity_definition || update_mask == 0 || !blocks || block_count != 1 ||
+		blocks[0].block_type != _network_memory_block_simulation_entity_state ||
+		blocks[0].block_size != entity->state_data_size ||
+		blocks[0].block_data == NULL || entity->state_data == NULL)
+	{
+		return;
+	}
+#endif
 
 	csmemcpy(entity->state_data, blocks[0].block_data, entity->state_data_size);
 

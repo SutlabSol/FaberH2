@@ -34,6 +34,11 @@ SCREEN_GAMERTAG_SELECT.CPP
 #include "saved_games/player_profile.h"
 #include "tag_files/string_ids.h"
 #include "text/unicode.h"
+#ifdef OPENH2_NATIVE
+#include "interface/screens/screen_xbox_live_main_menu.h"
+#include "port/port_runtime.h"
+extern void oh2_faberlive_set_connected(bool connected);
+#endif
 
 /* ---------- constants */
 
@@ -77,6 +82,31 @@ c_gamertag_list::c_gamertag_list(short controller_mask) :
 
 void c_gamertag_list::initialize()
 {
+#ifdef OPENH2_NATIVE
+	if (!port_get_config()->xbox_authentic)
+	{
+		remove_all_items();
+
+		long fl_idx0 = datum_new(m_list_data);
+		s_gamertag_item *fl_e0 = DATUM_GET(m_list_data, fl_idx0, s_gamertag_item);
+		csmemset(&fl_e0->user, 0, sizeof(fl_e0->user));
+		fl_e0->type = _gamertag_item_type_live;
+		ustrnzcpy(displayed_gamertag_names[0], L"Connect to FaberLive", NUMBEROF(displayed_gamertag_names[0]));
+		insert_item(&m_list_items[0]);
+
+		long fl_idx1 = datum_new(m_list_data);
+		s_gamertag_item *fl_e1 = DATUM_GET(m_list_data, fl_idx1, s_gamertag_item);
+		csmemset(&fl_e1->user, 0, sizeof(fl_e1->user));
+		fl_e1->type = _gamertag_item_type_non_live;
+		ustrnzcpy(displayed_gamertag_names[1], L"Play Offline", NUMBEROF(displayed_gamertag_names[1]));
+		insert_item(&m_list_items[1]);
+
+		m_last_memory_units_change_time = input_get_memory_units_last_change_time();
+		c_list_widget::initialize();
+		restore_focused_list_item_by_absolute_index(0);
+		return;
+	}
+#endif
 	long index;
 	c_screen_widget *parent_screen = get_parent_screen();
 	c_static_wchar_string<256> no_xbox_live_string;
@@ -229,6 +259,33 @@ void c_gamertag_list::gamertag_selected(s_event_record * const &event, long cons
 	if (datum_index != NONE)
 	{
 		s_gamertag_item *datum = DATUM_GET(m_list_data, datum_index, s_gamertag_item);
+#ifdef OPENH2_NATIVE
+		if (!port_get_config()->xbox_authentic)
+		{
+			bool want_live = (datum->type == _gamertag_item_type_live);
+			oh2_faberlive_set_connected(want_live);
+			if (!user_interface_controller_is_player_profile_valid(event->controller))
+			{
+				c_controller_sign_in_setup *sign_in_setup = user_interface_controller_get_sign_in_setup(event->controller);
+				if (sign_in_setup->get_player_profile() != NONE)
+				{
+					sign_in_setup->sign_in(NULL);
+				}
+			}
+			get_parent_screen()->transition_out();
+			if (want_live)
+			{
+				c_screen_widget_setup_parameters mp_params;
+				mp_params.initialize(
+					FLAG(event->controller),
+					_user_interface_channel_gameshell_screen,
+					_console_window,
+					c_screen_xbox_live_main_menu::load);
+				mp_params.load();
+			}
+			return;
+		}
+#endif
 		if (datum->type == _gamertag_item_type_create_new)
 		{
 			display_error_dialog_ok_cancel(
@@ -326,6 +383,17 @@ c_screen_gamertag_select::c_screen_gamertag_select(e_user_interface_channel chan
 {
 }
 
+#ifdef OPENH2_NATIVE
+void c_screen_gamertag_select::post_initialize()
+{
+	c_screen_widget::post_initialize();
+	if (!port_get_config()->xbox_authentic)
+	{
+		m_header_text.set_string(L"SIGN IN TO FABER LIVE");
+	}
+}
+#endif
+
 bool c_screen_gamertag_select::handle_event(s_event_record *event)
 {
 	bool handled = false;
@@ -357,7 +425,18 @@ void c_screen_gamertag_select::update()
 	c_text_widget *disclaimer_text = try_and_get_nth_text_widget(_gamertag_select_disclaimer_text);
 	if (disclaimer_text != NULL)
 	{
+#ifdef OPENH2_NATIVE
+		if (!port_get_config()->xbox_authentic)
+		{
+			disclaimer_text->set_visible(false);
+		}
+		else
+		{
+			disclaimer_text->set_visible(region == _region_north_america);
+		}
+#else
 		disclaimer_text->set_visible(region == _region_north_america);
+#endif
 	}
 	c_user_interface_widget::update();
 }

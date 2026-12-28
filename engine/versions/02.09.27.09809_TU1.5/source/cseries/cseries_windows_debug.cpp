@@ -134,6 +134,19 @@ long exceptions_update(void)
 					error(_error_log, "  (%s)", exception_location);
 				}
 
+#ifdef OPENH2_NATIVE
+				/* port: decode MSVC C++ exception (0xE06D7363) RTTI type and what() string into debug.txt */
+				{
+					extern bool port_crash_symbols_describe_exception(unsigned long code, unsigned long num_params, unsigned long const *params, char *out_buf, size_t out_size);
+					char cxx_desc[512];
+					if (port_crash_symbols_describe_exception(_exception_code, g_exception_information.NumberParameters, g_exception_information.ExceptionInformation, cxx_desc, sizeof(cxx_desc)))
+					{
+						error(_error_log, "  %s", cxx_desc);
+					}
+					errors_flush();
+				}
+#endif
+
 				if (_exception_code == EXCEPTION_ACCESS_VIOLATION && g_exception_information.NumberParameters >= 2)
 				{
 					error(_error_log, "  tried to %s address %08lx",

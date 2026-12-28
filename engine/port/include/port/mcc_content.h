@@ -62,6 +62,19 @@ static inline bool mcc_strip_maps_subdir(char const *input, char *out, size_t ou
 void mcc_content_shutdown(void);
 bool mcc_content_is_active(void);
 
+/* port: unified map source selector (Standard Xbox, MCC v13, Custom/Vista mods) */
+enum e_oh2_map_source_mode
+{
+	k_oh2_map_source_standard = 0,
+	k_oh2_map_source_mcc = 1,
+	k_oh2_map_source_custom = 2,
+	k_oh2_map_source_count = 3
+};
+int oh2_map_source_get(void);
+void oh2_map_source_set(int mode);
+int oh2_map_source_cycle(int dir);
+char const *oh2_map_source_label(int mode);
+
 char const *mcc_content_get_root_dir(void);
 char const *mcc_content_get_maps_dir(void);
 char const *mcc_content_get_fonts_dir(void);
@@ -430,5 +443,204 @@ static inline uint32_t mcc_mark_skip_collision_model(
 
 	return protected_bsps;
 }
+
+/* Collects exact 4-byte-aligned short string_id values ((len << 24) | sid) with 1 <= len <= 7
+ * from an MCC map's string_id table, sorted ascending for O(log N) lookup.
+ * Prevents the pointer rebaser from falsely treating short string_ids as tag pointers while
+ * avoiding 32 KB dead zones around 0x0100xxxx..0x0700xxxx on large campaign maps.
+ */
+static inline size_t mcc_collect_aligned_short_string_ids(
+	uint32_t sid_count,
+	uint32_t const *sid_indices,
+	char const *sid_data,
+	uint32_t sid_data_size,
+	uint32_t *out_ids,
+	size_t out_cap)
+{
+	if (!sid_indices || !sid_data || sid_data_size == 0u || !out_ids || out_cap == 0u)
+	{
+		return 0u;
+	}
+	uint32_t limit = (sid_count > 0x10000u) ? 0x10000u : sid_count;
+	size_t count = 0u;
+	for (uint32_t sid = 0u; sid < limit; sid += 4u)
+	{
+		uint32_t soff = sid_indices[sid];
+		if (soff >= sid_data_size) continue;
+		size_t max_len = (size_t)(sid_data_size - soff);
+		size_t slen = strnlen(sid_data + soff, max_len);
+		if (slen >= 1u && slen <= 7u)
+		{
+			if (count >= out_cap) break;
+			out_ids[count++] = (uint32_t)((slen << 24) | (sid & 0xFFFFu));
+		}
+	}
+	/* Sort ascending (count is typically < 256). */
+	for (size_t i = 1u; i < count; ++i)
+	{
+		uint32_t key = out_ids[i];
+		size_t j = i;
+		while (j > 0u && out_ids[j - 1u] > key)
+		{
+			out_ids[j] = out_ids[j - 1u];
+			--j;
+		}
+		out_ids[j] = key;
+	}
+	/* Deduplicate just in case. */
+	if (count > 1u)
+	{
+		size_t write = 1u;
+		for (size_t i = 1u; i < count; ++i)
+		{
+			if (out_ids[i] != out_ids[write - 1u])
+			{
+				out_ids[write++] = out_ids[i];
+			}
+		}
+		count = write;
+	}
+	return count;
+}
+
+static inline bool mcc_is_aligned_short_string_id(
+	uint32_t val,
+	uint32_t const *sorted_ids,
+	size_t count)
+{
+	if (!sorted_ids || count == 0u) return false;
+	if ((val & 0xFF000000u) == 0u || (val & 0x00FF0000u) != 0u || (val & 3u) != 0u) return false;
+	size_t lo = 0u;
+	size_t hi = count;
+	while (lo < hi)
+	{
+		size_t mid = lo + ((hi - lo) >> 1);
+		uint32_t v = sorted_ids[mid];
+		if (v == val) return true;
+		if (v < val) lo = mid + 1u;
+		else hi = mid;
+	}
+	return false;
+}
+
+/* MCC v13 header/shared/WDP helpers aligned with upstream 1.3248.0.0/source/cache/
+ * (cache_file_header.h, cache_files.cpp, wdp.cpp).
+ */
+enum
+{
+	k_mcc_flag_compressed_bit = 0,
+	k_mcc_flag_shared_tags_bit = 2,
+	k_mcc_flag_suppresses_callbacks_bit = 4
+};
+
+static inline bool mcc_header_is_compressed(uint16_t flags, uint32_t chunk_count)
+{
+	return ((flags & (1u << k_mcc_flag_compressed_bit)) != 0u) && (chunk_count > 0u);
+}
+
+static inline uint32_t mcc_resolve_map_vbase(uint32_t header_tags_virtual_base, uint32_t fallback_vbase)
+{
+	return (header_tags_virtual_base != 0u) ? header_tags_virtual_base : fallback_vbase;
+}
+
+static inline bool mcc_should_use_shared_map(
+	uint16_t flags,
+	uint8_t uses_shared_map_flags,
+	int16_t scenario_type,
+	uint32_t min_map_addr,
+	uint32_t effective_vbase)
+{
+	/* Only solo (0) and multiplayer (1) maps depend on shared.map / single_player_shared.map. */
+	if (scenario_type != 0 && scenario_type != 1) return false;
+	if ((flags & (1u << k_mcc_flag_shared_tags_bit)) != 0u) return true;
+	if (uses_shared_map_flags != 0u) return true;
+	return min_map_addr >= effective_vbase;
+}
+
+static inline bool mcc_select_bitmap_texture_lod(
+	uint32_t const tex_offset[3],
+	uint32_t const tex_comp_size[3],
+	uint32_t *out_offset,
+	uint32_t *out_comp_size)
+{
+	if (out_offset) *out_offset = 0u;
+	if (out_comp_size) *out_comp_size = 0u;
+	if (!tex_offset || !tex_comp_size) return false;
+	/* Iterate _texture_size_standard (0), _medium (1), _low (2).
+	 * Offset 0 is a VALID start-of-file offset in textures.dat!
+	 */
+	for (int k = 0; k < 3; k++)
+	{
+		if (tex_comp_size[k] > 0u && tex_offset[k] != 0xFFFFFFFFu)
+		{
+			if (out_offset) *out_offset = tex_offset[k];
+			if (out_comp_size) *out_comp_size = tex_comp_size[k];
+			return true;
+		}
+	}
+	return false;
+}
+
+static inline bool mcc_wdp_validate_block_table(
+	uint8_t const *raw,
+	size_t raw_size,
+	uint32_t *out_block_count,
+	size_t *out_data_start)
+{
+	if (out_block_count) *out_block_count = 0u;
+	if (out_data_start) *out_data_start = 0u;
+	if (!raw || raw_size < 8u) return false;
+	uint32_t block_count = 0u;
+	memcpy(&block_count, raw, 4u);
+	if (block_count == 0u || block_count > 4096u) return false;
+	size_t data_start = 4u + (size_t)block_count * 4u;
+	if (data_start > raw_size) return false;
+	size_t avail = raw_size - data_start;
+	size_t total = 0u;
+	for (uint32_t i = 0u; i < block_count; i++)
+	{
+		int32_t sz = 0;
+		memcpy(&sz, raw + 4u + (size_t)i * 4u, 4u);
+		if (sz == 0) continue;
+		int64_t mag = (sz > 0) ? (int64_t)sz : -(int64_t)sz;
+		if ((uint64_t)mag > (uint64_t)(avail - total)) return false;
+		total += (size_t)mag;
+	}
+	if (out_block_count) *out_block_count = block_count;
+	if (out_data_start) *out_data_start = data_start;
+	return true;
+}
+
+/* port: bidirectional MCC <-> Xbox TU1.5 string_id remapping */
+uint32_t mcc_content_remap_xbox_to_mcc_string_id(uint32_t xbox_sid);
+uint32_t mcc_content_remap_mcc_to_xbox_string_id(uint32_t mcc_sid);
+
+/* port: true for MCC 2x HD HUD bitmaps under ui\hud\bitmaps\new_hud\ whose virtual draw size must be halved. */
+static inline bool mcc_content_is_new_hud_bitmap_tag(char const *tag_name)
+{
+	if (!tag_name || !tag_name[0]) return false;
+	static char const k_prefix[] = "ui\\hud\\bitmaps\\new_hud\\";
+	for (size_t i = 0; k_prefix[i] != '\0'; i++)
+	{
+		char a = tag_name[i];
+		if (a == '/') a = '\\';
+		if (a >= 'A' && a <= 'Z') a = (char)(a - 'A' + 'a');
+		if (a != k_prefix[i]) return false;
+	}
+	return true;
+}
+
+/* port: installed MCC multiplayer & DLC map enumeration for SELECT MAP - MCC */
+enum { k_mcc_synthetic_map_id_base = 10000 };
+struct s_mcc_mp_map_info
+{
+	int32_t synthetic_map_id;
+	int32_t sort_order;
+	char const *file_stem;
+	char const *display_name;
+	char const *description;
+};
+int mcc_content_get_mp_maps(s_mcc_mp_map_info const **out_entries, int max_entries);
+s_mcc_mp_map_info const *mcc_content_find_mp_map_by_id(int32_t map_id);
 
 #endif // __OPENH2_MCC_CONTENT_H__

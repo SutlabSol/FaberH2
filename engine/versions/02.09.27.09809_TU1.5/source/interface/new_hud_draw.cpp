@@ -34,6 +34,10 @@ NEW_HUD_DRAW.CPP
 #include "tag_files/tag_groups.h"
 #include "text/draw_string.h"
 #include "text/font_group.h"
+#ifdef OPENH2_NATIVE
+/* port: remap MCC v13 HUD string_ids (hud_input1..4, hud_wp_*, hud_elite) to Xbox TU1.5. */
+#include "port/mcc_content.h"
+#endif
 
 #include <math.h>
 #include <stdarg.h>
@@ -409,6 +413,12 @@ bool new_hud_use_elite_hud(long user_index)
 real new_hud_get_function_value(long user_index, string_id name)
 {
 	real out_value = 1.0f;
+#ifdef OPENH2_NATIVE
+	if (mcc_content_is_active())
+	{
+		name = (string_id)mcc_content_remap_mcc_to_xbox_string_id((uint32_t)name);
+	}
+#endif
 
 	switch (name)
 	{

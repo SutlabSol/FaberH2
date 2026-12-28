@@ -11,6 +11,9 @@
 #include "saved_games/game_state.h"
 #include "tag_files/files.h"
 #include "tag_files/tag_files.h"
+#ifdef OPENH2_NATIVE
+#include "port/port_runtime.h"
+#endif
 
 #include <stdlib.h>
 #include <string.h>
@@ -55,6 +58,15 @@ void random_math_initialize(void)
 
 	random_globals->random_seed = DEFAULT_RANDOM_SEED;
 	random_globals->local_random_seed = generate_random_seed();
+#ifdef OPENH2_NATIVE
+	/* port: honor --seed <u32> deterministically across global and local RNG (MP spawns). */
+	if (port_get_config() && port_get_config()->has_fixed_seed)
+	{
+		unsigned long fixed = (unsigned long)port_get_config()->fixed_seed;
+		random_globals->random_seed = fixed;
+		random_globals->local_random_seed = fixed ^ 0x9E3779B9u;
+	}
+#endif
 #ifdef DEBUG
 	random_seed_allow_use_count = 0;
 #endif
@@ -71,6 +83,13 @@ void random_math_dispose(void)
 
 unsigned long generate_random_seed(void)
 {
+#ifdef OPENH2_NATIVE
+	/* port: keep RNG seed reproducible when --seed <u32> is active. */
+	if (port_get_config() && port_get_config()->has_fixed_seed)
+	{
+		return (unsigned long)(port_get_config()->fixed_seed ^ 0x9E3779B9u);
+	}
+#endif
 	unsigned long initial_seed_value = system_milliseconds() ^ system_seconds() ^ rand();
 
 	return initial_seed_value;

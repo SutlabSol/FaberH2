@@ -16,6 +16,10 @@
 #include "simulation/simulation_view.h"
 #include "simulation/simulation_view_telemetry.h"
 #include "simulation/simulation_world.h"
+#ifdef OPENH2_NATIVE
+#include "memory/bitstream.h"
+#include "port/cache_safety_helpers.h"
+#endif
 
 /* ---------- constants */
 
@@ -70,6 +74,13 @@ long c_simulation_event_handler::read_incoming_event(long event_type, long const
 	if (event_type >= 0 && event_type < m_type_collection->get_event_definition_count())
 	{
 		c_simulation_event_definition *event_definition = m_type_collection->get_event_definition(event_type);
+#ifdef OPENH2_NATIVE
+		/* port: fail-closed validation on incoming network event definition, payload size, block count, and bitstream error */
+		if (!event_definition || !block_count || !blocks || !packet || !oh2_safe_payload_size_short(event_definition->payload_size()))
+		{
+			return _network_read_result_corrupt;
+		}
+#endif
 		long payload_size = event_definition->payload_size();
 		if (payload_size > 0)
 		{
@@ -77,16 +88,34 @@ long c_simulation_event_handler::read_incoming_event(long event_type, long const
 			if (payload != NULL)
 			{
 				bandwidth_profiler_record_push(_bandwidth_usage_type_simulation_event, packet);
-				if (event_definition->event_payload_decode(payload_size, payload, packet))
+				if (event_definition->event_payload_decode(payload_size, payload, packet)
+#ifdef OPENH2_NATIVE
+					&& !packet->error_occurred()
+#endif
+					)
 				{
 					match_assert(THIS_FILE, 121, block_count);
 					match_assert(THIS_FILE, 122, *block_count<maximum_block_count);
-
+#ifdef OPENH2_NATIVE
+					if (!oh2_safe_block_append(*block_count, 1, maximum_block_count))
+					{
+						result = _network_read_result_corrupt;
+					}
+					else
+					{
+						s_replication_allocation_block *payload_block = &blocks[(*block_count)++];
+						payload_block->block_size = (short)payload_size;
+						payload_block->block_type = _network_memory_block_simulation_event;
+						payload_block->block_data = payload;
+						payload = NULL;
+					}
+#else
 					s_replication_allocation_block *payload_block = &blocks[(*block_count)++];
 					payload_block->block_size = (short)payload_size;
 					payload_block->block_type = _network_memory_block_simulation_event;
 					payload_block->block_data = payload;
 					payload = NULL;
+#endif
 				}
 				else
 				{
@@ -122,10 +151,63 @@ void c_simulation_event_handler::process_incoming_event(long event_type, long co
 	match_assert(THIS_FILE, 181, event_type>=0 && event_type<m_type_collection->get_event_definition_count());
 	match_assert(THIS_FILE, 182, entity_reference_indices);
 
+#ifdef OPENH2_NATIVE
+	/* port: fail-closed check replacing release-stripped match_asserts before apply_game_event */
+	if (!m_type_collection || event_type < 0 || event_type >= m_type_collection->get_event_definition_count())
+	{
+		if (blocks)
+		{
+			for (long bi = 0; bi < block_count; bi++)
+			{
+				if (blocks[bi].block_data != NULL)
+				{
+					network_heap_free_block(THIS_FILE, 182, blocks[bi].block_type, blocks[bi].block_data);
+					blocks[bi].block_data = NULL;
+				}
+			}
+		}
+		return;
+	}
+#endif
+
 	c_simulation_event_definition *event_definition = m_type_collection->get_event_definition(event_type);
 	match_assert(THIS_FILE, 185, event_definition);
+#ifdef OPENH2_NATIVE
+	if (!event_definition)
+	{
+		if (blocks)
+		{
+			for (long bi = 0; bi < block_count; bi++)
+			{
+				if (blocks[bi].block_data != NULL)
+				{
+					network_heap_free_block(THIS_FILE, 185, blocks[bi].block_type, blocks[bi].block_data);
+					blocks[bi].block_data = NULL;
+				}
+			}
+		}
+		return;
+	}
+#endif
 
 	long reference_count = event_definition->number_of_entity_references();
+#ifdef OPENH2_NATIVE
+	if (reference_count > 0 && !entity_reference_indices)
+	{
+		if (blocks)
+		{
+			for (long bi = 0; bi < block_count; bi++)
+			{
+				if (blocks[bi].block_data != NULL)
+				{
+					network_heap_free_block(THIS_FILE, 189, blocks[bi].block_type, blocks[bi].block_data);
+					blocks[bi].block_data = NULL;
+				}
+			}
+		}
+		return;
+	}
+#endif
 	long const *references = reference_count > 0 ? entity_reference_indices : NULL;
 	long payload_size;
 	void *payload;
@@ -136,6 +218,26 @@ void c_simulation_event_handler::process_incoming_event(long event_type, long co
 		match_assert(THIS_FILE, 195, payload_block->block_size==event_definition->payload_size());
 		match_assert(THIS_FILE, 196, payload_block->block_type==_network_memory_block_simulation_event);
 		match_assert(THIS_FILE, 197, payload_block->block_data!=NULL);
+#ifdef OPENH2_NATIVE
+		if (!payload_block || block_count != 1 ||
+			payload_block->block_size != event_definition->payload_size() ||
+			payload_block->block_type != _network_memory_block_simulation_event ||
+			payload_block->block_data == NULL)
+		{
+			if (blocks)
+			{
+				for (long bi = 0; bi < block_count; bi++)
+				{
+					if (blocks[bi].block_data != NULL)
+					{
+						network_heap_free_block(THIS_FILE, 197, blocks[bi].block_type, blocks[bi].block_data);
+						blocks[bi].block_data = NULL;
+					}
+				}
+			}
+			return;
+		}
+#endif
 
 		payload_size = payload_block->block_size;
 		payload = payload_block->block_data;

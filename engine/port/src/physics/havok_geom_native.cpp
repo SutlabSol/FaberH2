@@ -373,3 +373,84 @@ bool oh2_vehicle_has_active_control(
 	}
 	return override_deactivation;
 }
+
+static inline oh2_hk_vec3 cross3(oh2_hk_vec3 const &a, oh2_hk_vec3 const &b)
+{
+	return { a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x };
+}
+
+void oh2_prop_solve_impact_3d(
+	oh2_hk_vec3 const &vel,
+	oh2_hk_vec3 const &omega,
+	oh2_hk_vec3 const &r_arm,
+	oh2_hk_vec3 const &normal,
+	float inv_mass,
+	float inv_inertia_x,
+	float inv_inertia_y,
+	float inv_inertia_z,
+	float restitution,
+	float friction_mu,
+	oh2_prop_impact_result *out)
+{
+	if (!out) return;
+	out->new_vel = vel;
+	out->new_omega = omega;
+	out->normal_impulse = 0.0f;
+
+	if (inv_mass <= 0.0f) return;
+	oh2_hk_vec3 n = norm3(normal);
+	oh2_hk_vec3 v_rot = cross3(omega, r_arm);
+	oh2_hk_vec3 v_pt = add3(vel, v_rot);
+	float vn = dot3(v_pt, n);
+	if (vn >= 0.0f) return;
+
+	oh2_hk_vec3 rn = cross3(r_arm, n);
+	oh2_hk_vec3 invI_rn = { rn.x * inv_inertia_x, rn.y * inv_inertia_y, rn.z * inv_inertia_z };
+	oh2_hk_vec3 ang_vec = cross3(invI_rn, r_arm);
+	float ang_term = dot3(n, ang_vec);
+	if (ang_term < 0.0f) ang_term = 0.0f;
+	float denom = inv_mass + ang_term;
+	if (denom < 1e-6f) denom = 1e-6f;
+
+	float e = (restitution < 0.0f) ? 0.0f : ((restitution > 0.8f) ? 0.8f : restitution);
+	if (fabsf(vn) < 0.45f) e = 0.0f; /* prevent micro-bounce jitter on resting props */
+	float jn = -(1.0f + e) * vn / denom;
+	out->normal_impulse = jn;
+	out->new_vel = add3(out->new_vel, scale3(n, jn * inv_mass));
+	out->new_omega = add3(out->new_omega, scale3(invI_rn, jn));
+
+	/* Tangential Coulomb friction impulse (drives realistic tumbling/rolling on props) */
+	oh2_hk_vec3 vt = sub3(v_pt, scale3(n, vn));
+	float vt_len = sqrtf(dot3(vt, vt));
+	if (vt_len > 0.03f && friction_mu > 0.0f)
+	{
+		oh2_hk_vec3 tdir = scale3(vt, 1.0f / vt_len);
+		oh2_hk_vec3 rt = cross3(r_arm, tdir);
+		oh2_hk_vec3 invI_rt = { rt.x * inv_inertia_x, rt.y * inv_inertia_y, rt.z * inv_inertia_z };
+		float ang_t = dot3(tdir, cross3(invI_rt, r_arm));
+		float denom_t = inv_mass + ((ang_t > 0.0f) ? ang_t : 0.0f);
+		if (denom_t < 1e-6f) denom_t = 1e-6f;
+		float jt = vt_len / denom_t;
+		float jt_max = friction_mu * jn;
+		if (jt > jt_max) jt = jt_max;
+		out->new_vel = sub3(out->new_vel, scale3(tdir, jt * inv_mass));
+		out->new_omega = sub3(out->new_omega, scale3(invI_rt, jt));
+	}
+}
+
+bool oh2_superbounce_evaluate(
+	bool enabled,
+	bool crouch_loaded,
+	float landing_vz,
+	bool seam_detected,
+	float *out_launch_vz)
+{
+	if (out_launch_vz) *out_launch_vz = 0.0f;
+	if (!enabled || !crouch_loaded || !seam_detected || landing_vz > -2.8f)
+		return false;
+	float launch = fabsf(landing_vz) * 3.4f;
+	if (launch < 9.0f) launch = 9.0f;
+	if (launch > 22.0f) launch = 22.0f;
+	if (out_launch_vz) *out_launch_vz = launch;
+	return true;
+}

@@ -1882,6 +1882,9 @@ static void light_delete_internal(long light_index, bool maintain_unattached_lis
 
 static void light_submit_lens_flares(long light_index, short flags)
 {
+	/* port: apply interpolated object delta / light position so lens flares track 60/144 FPS models */
+	extern bool port_interp_get_object_delta(long object_index, float out_delta[3]);
+	extern bool port_interp_get_light_position(long light_index, float out_position[3]);
 	light_datum const *light = light_get(light_index);
 	struct light_definition const *light_definition = light_definition_get(light->definition_index);
 
@@ -1896,6 +1899,8 @@ static void light_submit_lens_flares(long light_index, short flags)
 				object_marker markers[MAXIMUM_LENS_FLARES_PER_LIGHT + 1];
 				long marker_count = 0;
 				long marker_index;
+				float obj_delta[3] = { 0.0f, 0.0f, 0.0f };
+				bool has_obj_delta = port_interp_get_object_delta(light->attached_object_index, obj_delta);
 
 				if (object->object.object_identifier.get_type() == _object_type_weapon && object->object.parent_object_index != NONE)
 				{
@@ -1920,13 +1925,20 @@ static void light_submit_lens_flares(long light_index, short flags)
 
 				for (marker_index = 0; marker_index < marker_count; marker_index++)
 				{
+					real_point3d flare_pos = markers[marker_index].matrix.position;
+					if (has_obj_delta)
+					{
+						flare_pos.x += obj_delta[0];
+						flare_pos.y += obj_delta[1];
+						flare_pos.z += obj_delta[2];
+					}
 					rasterizer_lens_flare_submit(
 						light_definition->lens_flare.index,
 						render_object_is_first_person(light->attached_object_index),
 						_rasterizer_occlusion_attachment_type_light,
 						DATUM_INDEX_TO_ABSOLUTE_INDEX(light_index),
 						marker_index,
-						&markers[marker_index].matrix.position,
+						&flare_pos,
 						&markers[marker_index].matrix.forward,
 						&light->state.diffuse_color,
 						1.0f - light->state.fade,
@@ -1936,13 +1948,21 @@ static void light_submit_lens_flares(long light_index, short flags)
 			}
 			else
 			{
+				real_point3d flare_pos = light->state.position;
+				float interp_lp[3] = { 0.0f, 0.0f, 0.0f };
+				if (port_interp_get_light_position(light_index, interp_lp))
+				{
+					flare_pos.x = interp_lp[0];
+					flare_pos.y = interp_lp[1];
+					flare_pos.z = interp_lp[2];
+				}
 				rasterizer_lens_flare_submit(
 					light_definition->lens_flare.index,
 					render_object_is_first_person(light->attached_object_index),
 					_rasterizer_occlusion_attachment_type_light,
 					DATUM_INDEX_TO_ABSOLUTE_INDEX(light_index),
 					0,
-					&light->state.position,
+					&flare_pos,
 					&light->state.forward,
 					&light->state.diffuse_color,
 					1.0f - light->state.fade,
@@ -1953,10 +1973,18 @@ static void light_submit_lens_flares(long light_index, short flags)
 
 		if (TEST_BIT(light->flags, _light_active_bit) && light_definition->light_volume.index != NONE)
 		{
+			real_point3d vol_pos = light->state.position;
+			float interp_lp[3] = { 0.0f, 0.0f, 0.0f };
+			if (port_interp_get_light_position(light_index, interp_lp))
+			{
+				vol_pos.x = interp_lp[0];
+				vol_pos.y = interp_lp[1];
+				vol_pos.z = interp_lp[2];
+			}
 			render_submit_light_volume(
 				light->attached_object_index,
 				light_definition->light_volume.index,
-				&light->state.position,
+				&vol_pos,
 				&light->state.forward,
 				&light->state.up,
 				1.0f,

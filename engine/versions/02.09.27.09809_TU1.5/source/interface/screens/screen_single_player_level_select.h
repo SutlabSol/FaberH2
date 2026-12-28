@@ -42,6 +42,13 @@ public:
 	virtual void format_item(c_list_item_widget *item, e_list_item_skin skin);
 
 	void single_player_level_selected(s_event_record *const &event, long const &datum_index);
+#ifdef OPENH2_NATIVE
+	void populate_source_list();
+	void populate_level_list();
+	void show_source_stage();
+	bool is_source_stage() const { return m_source_stage; }
+	bool use_native_source_stage() const;
+#endif
 
 	bool get_coop()
 	{
@@ -53,6 +60,9 @@ private:
 	c_slot2<c_single_player_level_list, s_event_record *, long> m_item_selected_slot;
 	bool m_coop;
 	bool m_has_persistent_storage;
+#ifdef OPENH2_NATIVE
+	bool m_source_stage;
+#endif
 	e_map_id m_last_map_id;
 };
 
@@ -66,6 +76,9 @@ public:
 	}
 
 	virtual void update();
+#ifdef OPENH2_NATIVE
+	virtual bool handle_event(s_event_record *event);
+#endif
 
 	virtual c_screen_widget *(*get_load_function())(c_screen_widget_setup_parameters *)
 	{

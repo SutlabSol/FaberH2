@@ -711,6 +711,19 @@ void main_crash(char const *str)
 
 void main_halt_and_catch_fire(void)
 {
+#ifdef OPENH2_NATIVE
+	/* port: avoid freezing fullscreen Windows desktop in Xbox devkit infinite halt loop */
+	static bool x_native_halt_once = false;
+	if (!x_native_halt_once)
+	{
+		extern void port_crash_release_window(void);
+		x_native_halt_once = true;
+		main_status_dump();
+		errors_flush();
+		port_crash_release_window();
+	}
+	return;
+#else
 	static bool x_recursion_lock = false;
 
 	if (!x_recursion_lock)
@@ -825,6 +838,7 @@ void main_halt_and_catch_fire(void)
 			abort();
 		}
 	}
+#endif
 }
 
 void main_status(char const *status_type, char const *status_format, ...)

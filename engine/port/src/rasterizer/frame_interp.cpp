@@ -59,16 +59,231 @@ bool oh2_frame_interp_is_cut(
 	return false;
 }
 
-void oh2_frame_interp_blend_mat4x3(
-	oh2_interp_mat4x3 const &a,
-	oh2_interp_mat4x3 const &b,
+bool oh2_frame_interp_node_is_cut(
+	float const prev_pos[3],
+	float const curr_pos[3],
+	float max_dist_sq)
+{
+	if (!prev_pos || !curr_pos || !fi_finite(max_dist_sq) || max_dist_sq < 0.0f) return true;
+	float dx = curr_pos[0] - prev_pos[0];
+	float dy = curr_pos[1] - prev_pos[1];
+	float dz = curr_pos[2] - prev_pos[2];
+	float d2 = dx * dx + dy * dy + dz * dz;
+	return !fi_finite(d2) || d2 > max_dist_sq;
+}
+
+static inline void fi_normalize_quat(oh2_interp_quat *q)
+{
+	float l2 = q->x * q->x + q->y * q->y + q->z * q->z + q->w * q->w;
+	if (!fi_finite(l2) || l2 <= 1e-12f)
+	{
+		q->x = 0.0f; q->y = 0.0f; q->z = 0.0f; q->w = 1.0f;
+		return;
+	}
+	float inv = 1.0f / sqrtf(l2);
+	q->x *= inv; q->y *= inv; q->z *= inv; q->w *= inv;
+}
+
+/* Converts a row-basis orthonormal 3x3 rotation matrix (rows r0, r1, r2) to a unit quaternion. */
+void oh2_frame_interp_mat3_to_quat(
+	float const r0[3],
+	float const r1[3],
+	float const r2[3],
+	oh2_interp_quat *out_q)
+{
+	if (!out_q) return;
+	if (!r0 || !r1 || !r2)
+	{
+		out_q->x = 0.0f; out_q->y = 0.0f; out_q->z = 0.0f; out_q->w = 1.0f;
+		return;
+	}
+	/* Standard matrix-to-quaternion matching column-vector rotation M[row][col] = r_col[row]
+	 * (Halo 2 real_matrix4x3 stores basis vectors forward=col0, left=col1, up=col2).
+	 */
+	float const m00 = r0[0], m10 = r0[1], m20 = r0[2];
+	float const m01 = r1[0], m11 = r1[1], m21 = r1[2];
+	float const m02 = r2[0], m12 = r2[1], m22 = r2[2];
+	float const trace = m00 + m11 + m22;
+	if (trace > 0.0f)
+	{
+		float s = sqrtf(trace + 1.0f) * 2.0f;
+		out_q->w = 0.25f * s;
+		out_q->x = (m21 - m12) / s;
+		out_q->y = (m02 - m20) / s;
+		out_q->z = (m10 - m01) / s;
+	}
+	else if (m00 > m11 && m00 > m22)
+	{
+		float s = sqrtf(1.0f + m00 - m11 - m22) * 2.0f;
+		out_q->w = (m21 - m12) / s;
+		out_q->x = 0.25f * s;
+		out_q->y = (m01 + m10) / s;
+		out_q->z = (m02 + m20) / s;
+	}
+	else if (m11 > m22)
+	{
+		float s = sqrtf(1.0f + m11 - m00 - m22) * 2.0f;
+		out_q->w = (m02 - m20) / s;
+		out_q->x = (m01 + m10) / s;
+		out_q->y = 0.25f * s;
+		out_q->z = (m12 + m21) / s;
+	}
+	else
+	{
+		float s = sqrtf(1.0f + m22 - m00 - m11) * 2.0f;
+		out_q->w = (m10 - m01) / s;
+		out_q->x = (m02 + m20) / s;
+		out_q->y = (m12 + m21) / s;
+		out_q->z = 0.25f * s;
+	}
+	fi_normalize_quat(out_q);
+}
+
+void oh2_frame_interp_quat_to_mat3(
+	oh2_interp_quat const &q_in,
+	float out_r0[3],
+	float out_r1[3],
+	float out_r2[3])
+{
+	oh2_interp_quat q = q_in;
+	fi_normalize_quat(&q);
+	float const xx = q.x * q.x, yy = q.y * q.y, zz = q.z * q.z;
+	float const xy = q.x * q.y, xz = q.x * q.z, yz = q.y * q.z;
+	float const wx = q.w * q.x, wy = q.w * q.y, wz = q.w * q.z;
+	if (out_r0)
+	{
+		out_r0[0] = 1.0f - 2.0f * (yy + zz);
+		out_r0[1] = 2.0f * (xy + wz);
+		out_r0[2] = 2.0f * (xz - wy);
+	}
+	if (out_r1)
+	{
+		out_r1[0] = 2.0f * (xy - wz);
+		out_r1[1] = 1.0f - 2.0f * (xx + zz);
+		out_r1[2] = 2.0f * (yz + wx);
+	}
+	if (out_r2)
+	{
+		out_r2[0] = 2.0f * (xz + wy);
+		out_r2[1] = 2.0f * (yz - wx);
+		out_r2[2] = 1.0f - 2.0f * (xx + yy);
+	}
+}
+
+void oh2_frame_interp_quat_nlerp(
+	oh2_interp_quat const &a_in,
+	oh2_interp_quat const &b_in,
 	float t,
-	oh2_interp_mat4x3 *out)
+	oh2_interp_quat *out_q)
+{
+	if (!out_q) return;
+	if (!fi_finite(t)) t = 1.0f;
+	if (t <= 0.0f) { *out_q = a_in; fi_normalize_quat(out_q); return; }
+	if (t >= 1.0f) { *out_q = b_in; fi_normalize_quat(out_q); return; }
+
+	oh2_interp_quat a = a_in, b = b_in;
+	fi_normalize_quat(&a);
+	fi_normalize_quat(&b);
+	float dot = a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
+	if (dot < 0.0f)
+	{
+		b.x = -b.x; b.y = -b.y; b.z = -b.z; b.w = -b.w;
+		dot = -dot;
+	}
+	if (dot > 1.0f) dot = 1.0f;
+
+	float wa, wb;
+	if (dot > 0.9995f)
+	{
+		wa = 1.0f - t;
+		wb = t;
+	}
+	else
+	{
+		float theta = acosf(dot);
+		float sin_t = sinf(theta);
+		if (sin_t > 1e-5f)
+		{
+			wa = sinf((1.0f - t) * theta) / sin_t;
+			wb = sinf(t * theta) / sin_t;
+		}
+		else
+		{
+			wa = 1.0f - t;
+			wb = t;
+		}
+	}
+	out_q->x = wa * a.x + wb * b.x;
+	out_q->y = wa * a.y + wb * b.y;
+	out_q->z = wa * a.z + wb * b.z;
+	out_q->w = wa * a.w + wb * b.w;
+	fi_normalize_quat(out_q);
+}
+
+static bool fi_normalize_basis(
+	float const in_r0[3], float const in_r1[3], float const in_r2[3],
+	float out_r0[3], float out_r1[3], float out_r2[3],
+	float *out_scale)
+{
+	float l0 = sqrtf(in_r0[0] * in_r0[0] + in_r0[1] * in_r0[1] + in_r0[2] * in_r0[2]);
+	if (!fi_finite(l0) || l0 <= 1e-4f)
+	{
+		if (out_scale) *out_scale = 0.0f;
+		return false;
+	}
+	float inv0 = 1.0f / l0;
+	out_r0[0] = in_r0[0] * inv0; out_r0[1] = in_r0[1] * inv0; out_r0[2] = in_r0[2] * inv0;
+
+	float d01 = out_r0[0] * in_r1[0] + out_r0[1] * in_r1[1] + out_r0[2] * in_r1[2];
+	out_r1[0] = in_r1[0] - d01 * out_r0[0];
+	out_r1[1] = in_r1[1] - d01 * out_r0[1];
+	out_r1[2] = in_r1[2] - d01 * out_r0[2];
+	float l1 = sqrtf(out_r1[0] * out_r1[0] + out_r1[1] * out_r1[1] + out_r1[2] * out_r1[2]);
+	if (!fi_finite(l1) || l1 <= 1e-4f)
+	{
+		if (out_scale) *out_scale = l0;
+		return false;
+	}
+	float inv1 = 1.0f / l1;
+	out_r1[0] *= inv1; out_r1[1] *= inv1; out_r1[2] *= inv1;
+
+	/* Enforce right-handed orthonormal frame matching input handedness check. */
+	out_r2[0] = out_r0[1] * out_r1[2] - out_r0[2] * out_r1[1];
+	out_r2[1] = out_r0[2] * out_r1[0] - out_r0[0] * out_r1[2];
+	out_r2[2] = out_r0[0] * out_r1[1] - out_r0[1] * out_r1[0];
+	if (out_r2[0] * in_r2[0] + out_r2[1] * in_r2[1] + out_r2[2] * in_r2[2] < 0.0f)
+	{
+		/* Mirror basis: fall back gracefully so mat3_to_quat stays proper SO(3). */
+		if (out_scale) *out_scale = l0;
+		return false;
+	}
+	if (out_scale) *out_scale = l0;
+	return true;
+}
+
+void oh2_frame_interp_blend_mat4x3_ex(
+	oh2_interp_mat4x3 const &a,
+	float scale_a,
+	oh2_interp_mat4x3 const &b,
+	float scale_b,
+	float t,
+	oh2_interp_mat4x3 *out,
+	float *out_scale)
 {
 	if (!out) return;
 	if (!fi_finite(t)) t = 1.0f;
-	if (t <= 0.0f) { *out = a; return; }
-	if (t >= 1.0f) { *out = b; return; }
+	if (t <= 0.0f)
+	{
+		*out = a;
+		if (out_scale) *out_scale = fi_finite(scale_a) ? scale_a : 1.0f;
+		return;
+	}
+	if (t >= 1.0f)
+	{
+		*out = b;
+		if (out_scale) *out_scale = fi_finite(scale_b) ? scale_b : 1.0f;
+		return;
+	}
 	float s = 1.0f - t;
 
 	for (int i = 0; i < 3; i++)
@@ -76,51 +291,179 @@ void oh2_frame_interp_blend_mat4x3(
 		out->pos[i] = a.pos[i] * s + b.pos[i] * t;
 	}
 
-	float r0[3] = { a.fwd[0] * s + b.fwd[0] * t,   a.fwd[1] * s + b.fwd[1] * t,   a.fwd[2] * s + b.fwd[2] * t };
-	float r1[3] = { a.left[0] * s + b.left[0] * t, a.left[1] * s + b.left[1] * t, a.left[2] * s + b.left[2] * t };
-	float r2[3] = { a.up[0] * s + b.up[0] * t,     a.up[1] * s + b.up[1] * t,     a.up[2] * s + b.up[2] * t };
+	float sa_v = fi_finite(scale_a) ? scale_a : 1.0f;
+	float sb_v = fi_finite(scale_b) ? scale_b : 1.0f;
+	if (out_scale) *out_scale = sa_v * s + sb_v * t;
 
-	float la = sqrtf(a.fwd[0] * a.fwd[0] + a.fwd[1] * a.fwd[1] + a.fwd[2] * a.fwd[2]);
-	float lb = sqrtf(b.fwd[0] * b.fwd[0] + b.fwd[1] * b.fwd[1] + b.fwd[2] * b.fwd[2]);
+	float a0[3], a1[3], a2[3], b0[3], b1[3], b2[3];
+	float la = 1.0f, lb = 1.0f;
+	bool ok_a = fi_normalize_basis(a.fwd, a.left, a.up, a0, a1, a2, &la);
+	bool ok_b = fi_normalize_basis(b.fwd, b.left, b.up, b0, b1, b2, &lb);
+	if (!ok_a || !ok_b)
+	{
+		/* Degenerate or mirrored basis fallback: snap to b for stability. */
+		out->fwd[0] = b.fwd[0];   out->fwd[1] = b.fwd[1];   out->fwd[2] = b.fwd[2];
+		out->left[0] = b.left[0]; out->left[1] = b.left[1]; out->left[2] = b.left[2];
+		out->up[0] = b.up[0];     out->up[1] = b.up[1];     out->up[2] = b.up[2];
+		return;
+	}
+
 	float avg_scale = la * s + lb * t;
 	if (!(fi_finite(avg_scale) && avg_scale > 1e-4f)) avg_scale = 1.0f;
 
-	float l0 = sqrtf(r0[0] * r0[0] + r0[1] * r0[1] + r0[2] * r0[2]);
-	if (l0 > 1e-5f)
-	{
-		float inv0 = 1.0f / l0;
-		r0[0] *= inv0; r0[1] *= inv0; r0[2] *= inv0;
-		float d01 = r0[0] * r1[0] + r0[1] * r1[1] + r0[2] * r1[2];
-		r1[0] -= d01 * r0[0]; r1[1] -= d01 * r0[1]; r1[2] -= d01 * r0[2];
-		float l1 = sqrtf(r1[0] * r1[0] + r1[1] * r1[1] + r1[2] * r1[2]);
-		if (l1 > 1e-5f)
-		{
-			float inv1 = 1.0f / l1;
-			r1[0] *= inv1; r1[1] *= inv1; r1[2] *= inv1;
-			float c2[3] = {
-				r0[1] * r1[2] - r0[2] * r1[1],
-				r0[2] * r1[0] - r0[0] * r1[2],
-				r0[0] * r1[1] - r0[1] * r1[0]
-			};
-			if (c2[0] * r2[0] + c2[1] * r2[1] + c2[2] * r2[2] < 0.0f)
-			{
-				c2[0] = -c2[0]; c2[1] = -c2[1]; c2[2] = -c2[2];
-			}
-			for (int i = 0; i < 3; i++)
-			{
-				r0[i] *= avg_scale;
-				r1[i] *= avg_scale;
-				r2[i] = c2[i] * avg_scale;
-			}
-		}
-	}
+	oh2_interp_quat qa, qb, qr;
+	oh2_frame_interp_mat3_to_quat(a0, a1, a2, &qa);
+	oh2_frame_interp_mat3_to_quat(b0, b1, b2, &qb);
+	oh2_frame_interp_quat_nlerp(qa, qb, t, &qr);
 
+	float r0[3], r1[3], r2[3];
+	oh2_frame_interp_quat_to_mat3(qr, r0, r1, r2);
 	for (int i = 0; i < 3; i++)
 	{
-		out->fwd[i] = r0[i];
-		out->left[i] = r1[i];
-		out->up[i] = r2[i];
+		out->fwd[i]  = r0[i] * avg_scale;
+		out->left[i] = r1[i] * avg_scale;
+		out->up[i]   = r2[i] * avg_scale;
 	}
+}
+
+void oh2_frame_interp_blend_mat4x3(
+	oh2_interp_mat4x3 const &a,
+	oh2_interp_mat4x3 const &b,
+	float t,
+	oh2_interp_mat4x3 *out)
+{
+	oh2_frame_interp_blend_mat4x3_ex(a, 1.0f, b, 1.0f, t, out, NULL);
+}
+
+void oh2_frame_interp_blend_skin_mat(
+	oh2_interp_skin_mat const &a,
+	oh2_interp_skin_mat const &b,
+	float t,
+	oh2_interp_skin_mat *out)
+{
+	if (!out) return;
+	if (!fi_finite(t)) t = 1.0f;
+	if (t <= 0.0f) { *out = a; return; }
+	if (t >= 1.0f) { *out = b; return; }
+	float s = 1.0f - t;
+
+	/* Lerp translation directly. */
+	out->m[0][3] = a.m[0][3] * s + b.m[0][3] * t;
+	out->m[1][3] = a.m[1][3] * s + b.m[1][3] * t;
+	out->m[2][3] = a.m[2][3] * s + b.m[2][3] * t;
+
+	/* s_model_skinning_matrix stores rotation columns in row-major 3x3:
+	 * col0 = { m[0][0], m[1][0], m[2][0] }, etc.
+	 */
+	float ac0[3] = { a.m[0][0], a.m[1][0], a.m[2][0] };
+	float ac1[3] = { a.m[0][1], a.m[1][1], a.m[2][1] };
+	float ac2[3] = { a.m[0][2], a.m[1][2], a.m[2][2] };
+	float bc0[3] = { b.m[0][0], b.m[1][0], b.m[2][0] };
+	float bc1[3] = { b.m[0][1], b.m[1][1], b.m[2][1] };
+	float bc2[3] = { b.m[0][2], b.m[1][2], b.m[2][2] };
+
+	float na0[3], na1[3], na2[3], nb0[3], nb1[3], nb2[3];
+	float la = 0.0f, lb = 0.0f;
+	bool ok_a = fi_normalize_basis(ac0, ac1, ac2, na0, na1, na2, &la);
+	bool ok_b = fi_normalize_basis(bc0, bc1, bc2, nb0, nb1, nb2, &lb);
+	if (la <= 1e-4f && lb <= 1e-4f)
+	{
+		for (int r = 0; r < 3; r++)
+			for (int c = 0; c < 3; c++)
+				out->m[r][c] = 0.0f;
+		return;
+	}
+	if (!ok_a || !ok_b)
+	{
+		/* Fallback when a bone has non-uniform/mirrored/collapsed matrix: lerp linearly if one is zero-scale, else snap to b. */
+		if (la <= 1e-4f || lb <= 1e-4f)
+		{
+			for (int r = 0; r < 3; r++)
+				for (int c = 0; c < 3; c++)
+					out->m[r][c] = a.m[r][c] * s + b.m[r][c] * t;
+		}
+		else
+		{
+			for (int r = 0; r < 3; r++)
+				for (int c = 0; c < 3; c++)
+					out->m[r][c] = b.m[r][c];
+		}
+		return;
+	}
+
+	float avg_scale = la * s + lb * t;
+	if (!(fi_finite(avg_scale) && avg_scale >= 0.0f)) avg_scale = 0.0f;
+
+	oh2_interp_quat qa, qb, qr;
+	oh2_frame_interp_mat3_to_quat(na0, na1, na2, &qa);
+	oh2_frame_interp_mat3_to_quat(nb0, nb1, nb2, &qb);
+	oh2_frame_interp_quat_nlerp(qa, qb, t, &qr);
+
+	float rc0[3], rc1[3], rc2[3];
+	oh2_frame_interp_quat_to_mat3(qr, rc0, rc1, rc2);
+	for (int r = 0; r < 3; r++)
+	{
+		out->m[r][0] = rc0[r] * avg_scale;
+		out->m[r][1] = rc1[r] * avg_scale;
+		out->m[r][2] = rc2[r] * avg_scale;
+	}
+}
+
+void oh2_frame_interp_blend_direction(
+	oh2_interp_vec3 const &a,
+	oh2_interp_vec3 const &b,
+	float t,
+	oh2_interp_vec3 *out)
+{
+	if (!out) return;
+	float bx = b.x, by = b.y, bz = b.z;
+	float bl = sqrtf(bx * bx + by * by + bz * bz);
+	if (fi_finite(bl) && bl > 1e-5f) { bx /= bl; by /= bl; bz /= bl; }
+	else { bx = 1.0f; by = 0.0f; bz = 0.0f; }
+
+	if (!fi_finite(t) || t >= 1.0f) { out->x = bx; out->y = by; out->z = bz; return; }
+	float ax = a.x, ay = a.y, az = a.z;
+	float al = sqrtf(ax * ax + ay * ay + az * az);
+	if (!(fi_finite(al) && al > 1e-5f)) { out->x = bx; out->y = by; out->z = bz; return; }
+	ax /= al; ay /= al; az /= al;
+	if (t <= 0.0f) { out->x = ax; out->y = ay; out->z = az; return; }
+
+	float dot = ax * bx + ay * by + az * bz;
+	if (dot > 1.0f) dot = 1.0f;
+	if (dot < -1.0f) dot = -1.0f;
+	if (dot > 0.9995f)
+	{
+		float rx = ax * (1.0f - t) + bx * t;
+		float ry = ay * (1.0f - t) + by * t;
+		float rz = az * (1.0f - t) + bz * t;
+		float rl = sqrtf(rx * rx + ry * ry + rz * rz);
+		if (fi_finite(rl) && rl > 1e-5f) { out->x = rx / rl; out->y = ry / rl; out->z = rz / rl; return; }
+		out->x = bx; out->y = by; out->z = bz; return;
+	}
+	if (dot < -0.9995f)
+	{
+		/* Opposite vectors: pick a deterministic perpendicular axis for smooth 180-deg swing. */
+		float px = -ay, py = ax, pz = 0.0f;
+		float pl = sqrtf(px * px + py * py);
+		if (pl < 1e-4f) { px = 0.0f; py = -az; pz = ay; pl = sqrtf(py * py + pz * pz); }
+		px /= pl; py /= pl; pz /= pl;
+		float ang = t * 3.14159265f;
+		float c = cosf(ang), s = sinf(ang);
+		out->x = ax * c + px * s;
+		out->y = ay * c + py * s;
+		out->z = az * c + pz * s;
+		return;
+	}
+	float theta = acosf(dot);
+	float sin_t = sinf(theta);
+	float wa = sinf((1.0f - t) * theta) / sin_t;
+	float wb = sinf(t * theta) / sin_t;
+	float rx = wa * ax + wb * bx;
+	float ry = wa * ay + wb * by;
+	float rz = wa * az + wb * bz;
+	float rl = sqrtf(rx * rx + ry * ry + rz * rz);
+	if (fi_finite(rl) && rl > 1e-5f) { out->x = rx / rl; out->y = ry / rl; out->z = rz / rl; }
+	else { out->x = bx; out->y = by; out->z = bz; }
 }
 
 int oh2_frame_interp_viewport_slot(
@@ -312,6 +655,86 @@ oh2_interp_vec3 oh2_frame_interp_apply_pivot_delta(
 		live_cam_pos.y - back * (curr_pivot.y - prev_pivot.y),
 		live_cam_pos.z - back * (curr_pivot.z - prev_pivot.z)
 	};
+}
+
+bool oh2_frame_interp_blend_third_person_camera(
+	oh2_interp_vec3 const &prev_pos,
+	oh2_interp_vec3 const &prev_pivot,
+	float const prev_fwd[3],
+	float const prev_left[3],
+	float const prev_up[3],
+	oh2_interp_vec3 const &curr_pos,
+	oh2_interp_vec3 const &curr_pivot,
+	float const curr_fwd[3],
+	float const curr_left[3],
+	float const curr_up[3],
+	float alpha,
+	oh2_interp_vec3 *out_pos,
+	float out_fwd[3],
+	float out_left[3],
+	float out_up[3])
+{
+	if (!out_pos || !out_fwd || !out_left || !out_up ||
+		!prev_fwd || !prev_left || !prev_up || !curr_fwd || !curr_left || !curr_up)
+	{
+		return false;
+	}
+	if (!fi_finite(alpha)) alpha = 1.0f;
+	if (alpha < 0.0f) alpha = 0.0f;
+	if (alpha > 1.0f) alpha = 1.0f;
+	float const s = 1.0f - alpha;
+
+	/* Interpolate focus pivot linearly. */
+	oh2_interp_vec3 piv = {
+		prev_pivot.x * s + curr_pivot.x * alpha,
+		prev_pivot.y * s + curr_pivot.y * alpha,
+		prev_pivot.z * s + curr_pivot.z * alpha
+	};
+	if (!fi_finite(piv.x) || !fi_finite(piv.y) || !fi_finite(piv.z)) return false;
+
+	/* Polar/spherical interpolation of camera orbit offset around focus pivot. */
+	float ox0 = prev_pos.x - prev_pivot.x, oy0 = prev_pos.y - prev_pivot.y, oz0 = prev_pos.z - prev_pivot.z;
+	float ox1 = curr_pos.x - curr_pivot.x, oy1 = curr_pos.y - curr_pivot.y, oz1 = curr_pos.z - curr_pivot.z;
+	float r0 = sqrtf(ox0 * ox0 + oy0 * oy0 + oz0 * oz0);
+	float r1 = sqrtf(ox1 * ox1 + oy1 * oy1 + oz1 * oz1);
+	if (fi_finite(r0) && fi_finite(r1) && r0 > 0.05f && r1 > 0.05f)
+	{
+		oh2_interp_vec3 d0 = { ox0 / r0, oy0 / r0, oz0 / r0 };
+		oh2_interp_vec3 d1 = { ox1 / r1, oy1 / r1, oz1 / r1 };
+		oh2_interp_vec3 db;
+		oh2_frame_interp_blend_direction(d0, d1, alpha, &db);
+		float rb = r0 * s + r1 * alpha;
+		out_pos->x = piv.x + db.x * rb;
+		out_pos->y = piv.y + db.y * rb;
+		out_pos->z = piv.z + db.z * rb;
+	}
+	else
+	{
+		out_pos->x = prev_pos.x * s + curr_pos.x * alpha;
+		out_pos->y = prev_pos.y * s + curr_pos.y * alpha;
+		out_pos->z = prev_pos.z * s + curr_pos.z * alpha;
+	}
+
+	/* Shortest-path quaternion orientation blend. */
+	float a0[3], a1[3], a2[3], b0[3], b1[3], b2[3];
+	float la = 1.0f, lb = 1.0f;
+	if (fi_normalize_basis(prev_fwd, prev_left, prev_up, a0, a1, a2, &la) &&
+		fi_normalize_basis(curr_fwd, curr_left, curr_up, b0, b1, b2, &lb))
+	{
+		oh2_interp_quat qa, qb, qout;
+		oh2_frame_interp_mat3_to_quat(a0, a1, a2, &qa);
+		oh2_frame_interp_mat3_to_quat(b0, b1, b2, &qb);
+		oh2_frame_interp_quat_nlerp(qa, qb, alpha, &qout);
+		oh2_frame_interp_quat_to_mat3(qout, out_fwd, out_left, out_up);
+		return fi_finite(out_pos->x) && fi_finite(out_pos->y) && fi_finite(out_pos->z);
+	}
+	for (int i = 0; i < 3; i++)
+	{
+		out_fwd[i] = curr_fwd[i];
+		out_left[i] = curr_left[i];
+		out_up[i] = curr_up[i];
+	}
+	return fi_finite(out_pos->x) && fi_finite(out_pos->y) && fi_finite(out_pos->z);
 }
 
 bool oh2_build_camera_relative_view_proj(

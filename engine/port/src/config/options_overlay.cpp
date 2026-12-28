@@ -30,10 +30,113 @@ enum
 	k_row_invert_y,
 	k_row_volume,
 	k_row_mute,
+	k_row_theater_rec,
 	k_row_console,
 	k_row_save,
 	k_row_count
 };
+
+static bool oh2_theater_resolve_cfg_path(char *out, size_t cap)
+{
+	if (!out || cap == 0) return false;
+	out[0] = '\0';
+	char env_root[512] = "";
+	DWORD rn = GetEnvironmentVariableA("HALO_THEATER_SHARED_ROOT", env_root, (DWORD)sizeof(env_root));
+	if (rn > 0 && rn < sizeof(env_root))
+	{
+		_snprintf_s(out, cap, _TRUNCATE, "%s\\theater_config.toml", env_root);
+		return true;
+	}
+	char local_app[512] = "";
+	DWORD ln = GetEnvironmentVariableA("LOCALAPPDATA", local_app, (DWORD)sizeof(local_app));
+	if (ln > 0 && ln < sizeof(local_app))
+	{
+		_snprintf_s(out, cap, _TRUNCATE, "%s\\FaberOnline\\Theater\\theater_config.toml", local_app);
+		return true;
+	}
+	return false;
+}
+
+} // namespace
+
+bool oh2_theater_get_auto_record(void)
+{
+	char path[600];
+	if (!oh2_theater_resolve_cfg_path(path, sizeof(path))) return true;
+	FILE *fp = fopen(path, "rb");
+	if (!fp) return true;
+	char line[512];
+	bool val = true;
+	while (fgets(line, (int)sizeof(line), fp))
+	{
+		char *hash = strchr(line, '#');
+		if (hash) *hash = '\0';
+		char *p = line;
+		while (*p == ' ' || *p == '\t') p++;
+		if (strncmp(p, "auto_record", 11) == 0 && (p[11] == ' ' || p[11] == '\t' || p[11] == '='))
+		{
+			char *eq = strchr(p, '=');
+			if (eq)
+			{
+				eq++;
+				while (*eq == ' ' || *eq == '\t' || *eq == '"' || *eq == '\'') eq++;
+				val = !(eq[0] == '0' || eq[0] == 'f' || eq[0] == 'F' || eq[0] == 'n' || eq[0] == 'N');
+			}
+		}
+	}
+	fclose(fp);
+	return val;
+}
+
+bool oh2_theater_set_auto_record(bool enabled)
+{
+	char path[600];
+	if (!oh2_theater_resolve_cfg_path(path, sizeof(path))) return false;
+	char dir[600];
+	_snprintf_s(dir, sizeof(dir), _TRUNCATE, "%s", path);
+	char *sl = strrchr(dir, '\\');
+	if (sl) { *sl = '\0'; CreateDirectoryA(dir, NULL); }
+	char lines[64][512];
+	int count = 0;
+	bool updated = false;
+	bool has_hdr = false;
+	FILE *fp = fopen(path, "rb");
+	if (fp)
+	{
+		while (count < 64 && fgets(lines[count], (int)sizeof(lines[0]), fp))
+		{
+			char *p = lines[count];
+			while (*p == ' ' || *p == '\t') p++;
+			if (strstr(lines[count], "[theater]")) has_hdr = true;
+			if (strncmp(p, "auto_record", 11) == 0 && (p[11] == ' ' || p[11] == '\t' || p[11] == '='))
+			{
+				_snprintf_s(lines[count], sizeof(lines[0]), _TRUNCATE, "auto_record = %s\n", enabled ? "true" : "false");
+				updated = true;
+			}
+			count++;
+		}
+		fclose(fp);
+	}
+	fp = fopen(path, "wb");
+	if (!fp) return false;
+	if (count == 0)
+	{
+		fprintf(fp, "# FaberTheater configuration\n[theater]\nauto_record = %s\n", enabled ? "true" : "false");
+	}
+	else
+	{
+		for (int i = 0; i < count; i++) fputs(lines[i], fp);
+		if (!updated)
+		{
+			if (!has_hdr) fprintf(fp, "\n[theater]\n");
+			fprintf(fp, "auto_record = %s\n", enabled ? "true" : "false");
+		}
+	}
+	fclose(fp);
+	return true;
+}
+
+namespace {
 
 static int const k_fps_steps[] = { 30, 60, 120, 144, 240, 0 };
 static int const k_fps_step_count = (int)(sizeof(k_fps_steps) / sizeof(k_fps_steps[0]));
@@ -146,9 +249,10 @@ bool oh2_options_on_key(int vk_code)
 		case k_row_sens:      cfg->mouse_sensitivity = std::max(0.2f, std::min(4.0f, cfg->mouse_sensitivity + 0.1f * dir)); break;
 		case k_row_raw_mouse: cfg->raw_mouse_aim = !cfg->raw_mouse_aim; break;
 		case k_row_invert_y:  cfg->invert_y = !cfg->invert_y; break;
-		case k_row_volume:    cfg->master_volume = std::max(0.0f, std::min(1.0f, cfg->master_volume + 0.05f * dir)); break;
-		case k_row_mute:      cfg->audio_mute = !cfg->audio_mute; break;
-		case k_row_console:   cfg->debug_console = !cfg->debug_console; break;
+		case k_row_volume:      cfg->master_volume = std::max(0.0f, std::min(1.0f, cfg->master_volume + 0.05f * dir)); break;
+		case k_row_mute:        cfg->audio_mute = !cfg->audio_mute; break;
+		case k_row_theater_rec: oh2_theater_set_auto_record(!oh2_theater_get_auto_record()); break;
+		case k_row_console:     cfg->debug_console = !cfg->debug_console; break;
 		default: break;
 		}
 		return true;
@@ -163,9 +267,10 @@ bool oh2_options_on_key(int vk_code)
 		case k_row_interp:    cfg->frame_interpolation = !cfg->frame_interpolation; cfg->fps_mode = (cfg->fps_cap == 60 || (cfg->fps_cap != 30 && cfg->frame_interpolation)) ? 60 : 30; break;
 		case k_row_raw_mouse: cfg->raw_mouse_aim = !cfg->raw_mouse_aim; break;
 		case k_row_invert_y:  cfg->invert_y = !cfg->invert_y; break;
-		case k_row_mute:      cfg->audio_mute = !cfg->audio_mute; break;
-		case k_row_console:   cfg->debug_console = !cfg->debug_console; break;
-		case k_row_save:      save_now(cfg); break;
+		case k_row_mute:        cfg->audio_mute = !cfg->audio_mute; break;
+		case k_row_theater_rec: oh2_theater_set_auto_record(!oh2_theater_get_auto_record()); break;
+		case k_row_console:     cfg->debug_console = !cfg->debug_console; break;
+		case k_row_save:        save_now(cfg); break;
 		default: break;
 		}
 		return true;
@@ -180,7 +285,7 @@ void oh2_options_render_overlay(float viewport_w, float viewport_h)
 	if (!cfg) return;
 
 	float pw = std::min(560.0f, viewport_w - 80.0f);
-	float ph = 446.0f;
+	float ph = 474.0f;
 	float px = (viewport_w - pw) * 0.5f;
 	float py = (viewport_h - ph) * 0.5f;
 
@@ -218,6 +323,7 @@ void oh2_options_render_overlay(float viewport_w, float viewport_h)
 		"INVERT Y AXIS",
 		"MASTER VOLUME",
 		"MUTE AUDIO",
+		"THEATER AUTO-RECORD",
 		"DEBUG CONSOLE",
 		"SAVE TO config.toml"
 	};
@@ -231,6 +337,7 @@ void oh2_options_render_overlay(float viewport_w, float viewport_h)
 		cfg->invert_y ? "ON" : "OFF",
 		vol_buf,
 		cfg->audio_mute ? "ON" : "OFF",
+		oh2_theater_get_auto_record() ? "ON" : "OFF",
 		cfg->debug_console ? "ON" : "OFF",
 		(g_opt.status[0] && GetTickCount() < g_opt.status_until_ms) ? g_opt.status : "[ENTER]"
 	};

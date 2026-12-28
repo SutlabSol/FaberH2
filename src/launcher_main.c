@@ -33,7 +33,7 @@
 #define APP_SLUG       "faberh2"
 #define APP_TITLE      "HALO 2"
 #define APP_SUBTITLE   "FaberH2 - Native Halo 2 PC Port (Vulkan)"
-#define APP_VERSION    "0.8.0"
+#define APP_VERSION    "0.15.0"
 #define APP_GAME_ID    2
 #define APP_XBOX_EXE   "default.xbe"
 #define APP_XBOX_SUB   "halo2_xbox"
@@ -92,7 +92,8 @@ static int check_suite_launch_gate(DWORD *out_pid)
 	if (out_pid) *out_pid = 0;
 	if (!env_get("HALO_EXTERNAL_LAUNCHPAD", lp, sizeof(lp)) || strcmp(lp, "1") != 0)
 		return 0;
-	if (!env_get("HALO_FABERLIVE_OVERLAY_PID", pid_s, sizeof(pid_s)))
+	if (!env_get("HALO_SUITE_LAUNCH_PID", pid_s, sizeof(pid_s)) &&
+		!env_get("HALO_FABERLIVE_OVERLAY_PID", pid_s, sizeof(pid_s)))
 		return 0;
 	pid = (DWORD)strtoul(pid_s, NULL, 10);
 	if (pid == 0)
@@ -789,17 +790,20 @@ static void json_escape_str(const char *src, char *dst, size_t cap)
 
 static int launch_real_faberh2(const char *exe_dir)
 {
-	char user_dir[720], logs_dir[720], log_path[760], mcc_norm[720], cmd[2048];
+	char user_dir[720], logs_dir[720], log_path[760], engine_log_path[760], mcc_norm[720], cmd[2048];
 	size_t off;
 	int use_fullscreen;
 	STARTUPINFOA si;
 	PROCESS_INFORMATION pi;
+	SECURITY_ATTRIBUTES sa;
+	HANDLE h_log = INVALID_HANDLE_VALUE;
 	DWORD exit_code = 0;
 	FILE *lf;
 
 	snprintf(user_dir, sizeof(user_dir), "%s\\saves\\%s", exe_dir, g_st.xbox_authentic ? "xbox" : "faberh2");
 	snprintf(logs_dir, sizeof(logs_dir), "%s\\logs", exe_dir);
 	snprintf(log_path, sizeof(log_path), "%s\\launcher_last.log", logs_dir);
+	snprintf(engine_log_path, sizeof(engine_log_path), "%s\\engine_last.log", logs_dir);
 	ensure_dir_tree(user_dir);
 	ensure_dir_tree(logs_dir);
 
@@ -824,32 +828,68 @@ static int launch_real_faberh2(const char *exe_dir)
 	if (g_st.xbox_authentic)
 	{
 		if (!append_raw(cmd, sizeof(cmd), &off, " --xbox-authentic --fps 30 --no-interp --no-tu15-balance")) return 1;
+		SetEnvironmentVariableA("HALO_FABERONLINE_HOST_OVERLAY", NULL);
+		SetEnvironmentVariableA("HALO_FABERLIVE_OVERLAY", NULL);
+		SetEnvironmentVariableA("HALO_FABERLIVE_OVERLAY_PID", NULL);
+		SetEnvironmentVariableA("HALO_FABER_IDENTITY_FILE", NULL);
+		SetEnvironmentVariableA("HALO_FABER_GAMERTAG", NULL);
+		SetEnvironmentVariableA("HALO_FABER_PROFILE_NAME", NULL);
+		SetEnvironmentVariableA("HALO_FABER_PROFILE_FILE", NULL);
+		SetEnvironmentVariableA("HALO_FABER_COSMETICS_FILE", NULL);
+		SetEnvironmentVariableA("HALO_FABER_COSMETICS_DIR", NULL);
+		SetEnvironmentVariableA("HALO_FABER_MCC_DIR", NULL);
+		SetEnvironmentVariableA("HALO_FABER_WORKSHOP_DIR", NULL);
+		SetEnvironmentVariableA("HALO_FABER_HUBS_FILE", NULL);
+		SetEnvironmentVariableA("HALO_FABER_RELAY_ADDR", NULL);
+		SetEnvironmentVariableA("HALO_FABER_API_URL", NULL);
+		SetEnvironmentVariableA("HALO_FABER_BLAM_LIVE_URL", NULL);
+		SetEnvironmentVariableA("HALO_FABER_PLAYER_ID", NULL);
+		SetEnvironmentVariableA("HALO_FABER_XUID", NULL);
+		SetEnvironmentVariableA("HALO_MASTER_URL", NULL);
+		SetEnvironmentVariableA("HALO_MASTER_KEY", NULL);
+		SetEnvironmentVariableA("HALO_NAMEPLATE_ENABLED", "false");
 	}
 	else
 	{
+		char master_url[256], master_key[128];
+		DWORD mn, kn;
 		if (!append_raw(cmd, sizeof(cmd), &off, " --fps 60 --interp --tu15-balance")) return 1;
-	}
-	if (g_st.gamertag[0] &&
-		!append_quoted_win32_arg(cmd, sizeof(cmd), &off, "--player-name", g_st.gamertag))
-		return 1;
-	if (mcc_norm[0] &&
-		!append_quoted_win32_arg(cmd, sizeof(cmd), &off, "--mcc-dir", mcc_norm))
-		return 1;
-	if (g_st.blam_live_url[0] &&
-		(strncmp(g_st.blam_live_url, "https://", 8) == 0 || strncmp(g_st.blam_live_url, "http://", 7) == 0) &&
-		!strpbrk(g_st.blam_live_url, "\"\r\n"))
-	{
-		if (!append_quoted_win32_arg(cmd, sizeof(cmd), &off, "--blam-live-url", g_st.blam_live_url)) return 1;
-	}
-	if (g_st.join_session[0])
-	{
-		if (!append_quoted_win32_arg(cmd, sizeof(cmd), &off, "--join-session", g_st.join_session)) return 1;
+		if (g_st.gamertag[0] &&
+			!append_quoted_win32_arg(cmd, sizeof(cmd), &off, "--player-name", g_st.gamertag))
+			return 1;
+		if (mcc_norm[0] &&
+			!append_quoted_win32_arg(cmd, sizeof(cmd), &off, "--mcc-dir", mcc_norm))
+			return 1;
+		mn = GetEnvironmentVariableA("HALO_MASTER_URL", master_url, (DWORD)sizeof(master_url));
+		if (mn == 0 || mn >= sizeof(master_url))
+			snprintf(master_url, sizeof(master_url), "https://master.opencommunityedition.com");
+		kn = GetEnvironmentVariableA("HALO_MASTER_KEY", master_key, (DWORD)sizeof(master_key));
+		if (kn == 0 || kn >= sizeof(master_key))
+			snprintf(master_key, sizeof(master_key), "ed25519:89f4eda71229f11f3538679f49ef7fb0c2b407b380093f7f4fe02105b92225aa");
+		if (!strpbrk(master_url, "\"\r\n") &&
+			!append_quoted_win32_arg(cmd, sizeof(cmd), &off, "--master", master_url))
+			return 1;
+		if (!strpbrk(master_key, "\"\r\n") &&
+			!append_quoted_win32_arg(cmd, sizeof(cmd), &off, "--master-key", master_key))
+			return 1;
+		{
+			const char *blam_u = (g_st.blam_live_url[0] &&
+				(strncmp(g_st.blam_live_url, "https://", 8) == 0 || strncmp(g_st.blam_live_url, "http://", 7) == 0) &&
+				!strpbrk(g_st.blam_live_url, "\"\r\n"))
+				? g_st.blam_live_url
+				: "https://live.halostats.cc";
+			if (!append_quoted_win32_arg(cmd, sizeof(cmd), &off, "--blam-live-url", blam_u)) return 1;
+		}
+		if (g_st.join_session[0])
+		{
+			if (!append_quoted_win32_arg(cmd, sizeof(cmd), &off, "--join-session", g_st.join_session)) return 1;
+		}
 	}
 
 	lf = fopen(log_path, "wb");
 	if (lf)
 	{
-		fprintf(lf, "version=%s\nmode=%s\nfullscreen=%d\ncontent_source=%s\nresolved_game_dir=%s\nmcc_dir_in=%s\nmcc_dir_norm=%s\ncmd=%s\n",
+		fprintf(lf, "version=%s\nmode=%s\nfullscreen=%d\ncontent_source=%s\nresolved_game_dir=%s\nmcc_dir_in=%s\nmcc_dir_norm=%s\nengine_log=%s\ncmd=%s\n",
 			APP_VERSION,
 			g_st.xbox_authentic ? "xbox" : "faberh2",
 			use_fullscreen,
@@ -857,20 +897,35 @@ static int launch_real_faberh2(const char *exe_dir)
 			g_st.resolved_game_dir,
 			g_st.mcc_dir,
 			mcc_norm,
+			engine_log_path,
 			cmd);
 		fflush(lf);
 		fclose(lf);
 	}
 
+	memset(&sa, 0, sizeof(sa));
+	sa.nLength = sizeof(sa);
+	sa.bInheritHandle = TRUE;
+	h_log = CreateFileA(engine_log_path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+
 	memset(&si, 0, sizeof(si));
 	memset(&pi, 0, sizeof(pi));
 	si.cb = sizeof(si);
-	if (!CreateProcessA(g_st.engine_exe_path, cmd, NULL, NULL, FALSE, 0, NULL, exe_dir, &si, &pi))
+	if (h_log != INVALID_HANDLE_VALUE)
 	{
+		si.dwFlags = STARTF_USESTDHANDLES;
+		si.hStdOutput = h_log;
+		si.hStdError = h_log;
+		si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+	}
+	if (!CreateProcessA(g_st.engine_exe_path, cmd, NULL, NULL, h_log != INVALID_HANDLE_VALUE ? TRUE : FALSE, 0, NULL, exe_dir, &si, &pi))
+	{
+		if (h_log != INVALID_HANDLE_VALUE) CloseHandle(h_log);
 		lf = fopen(log_path, "ab");
 		if (lf) { fprintf(lf, "create_process_error=%lu\n", (unsigned long)GetLastError()); fclose(lf); }
 		return 1;
 	}
+	if (h_log != INVALID_HANDLE_VALUE) CloseHandle(h_log);
 	WaitForSingleObject(pi.hProcess, INFINITE);
 	GetExitCodeProcess(pi.hProcess, &exit_code);
 	CloseHandle(pi.hThread);

@@ -34,6 +34,9 @@
 #include "tag_files/tag_files.h"
 #include "tag_files/tag_group_tags.h"
 #include "tag_files/tag_groups.h"
+#ifdef OPENH2_NATIVE
+#include "port/cache_safety_helpers.h"
+#endif
 
 /* ---------- constants */
 
@@ -318,6 +321,23 @@ void decals_initialize_for_new_structure_bsp(void)
 		while (decal_index != NONE)
 		{
 			location location;
+#ifdef OPENH2_NATIVE
+			if (!decal_globals || loop_count++ > MAXIMUM_DECALS_PER_MAP)
+			{
+				break;
+			}
+			decal_datum *decal = (decal_datum *)datum_try_and_get(global_decal_data, decal_index);
+			if (!decal)
+			{
+				break;
+			}
+			long next_decal_index = decal->next_decal_index;
+			if (!oh2_safe_index_in_count(decal->layer, k_decal_layer_count))
+			{
+				decal_index = next_decal_index;
+				continue;
+			}
+#else
 			decal_datum *decal = decal_get(decal_index);
 			long next_decal_index = decal->next_decal_index;
 
@@ -327,6 +347,7 @@ void decals_initialize_for_new_structure_bsp(void)
 				error(_error_silent, "### ERROR decals: infinite loop -- tell Bernie!!");
 				break;
 			}
+#endif
 #endif
 
 			match_assert(THIS_FILE, 1025, decal->base_cluster_index==NONE);
@@ -339,12 +360,22 @@ void decals_initialize_for_new_structure_bsp(void)
 			{
 				if (decal->next_decal_index != NONE)
 				{
+#ifdef OPENH2_NATIVE
+					decal_datum *next_d = (decal_datum *)datum_try_and_get(global_decal_data, decal->next_decal_index);
+					if (next_d) next_d->prev_decal_index = decal->prev_decal_index;
+#else
 					decal_get(decal->next_decal_index)->prev_decal_index = decal->prev_decal_index;
+#endif
 				}
 
 				if (decal->prev_decal_index != NONE)
 				{
+#ifdef OPENH2_NATIVE
+					decal_datum *prev_d = (decal_datum *)datum_try_and_get(global_decal_data, decal->prev_decal_index);
+					if (prev_d) prev_d->next_decal_index = decal->next_decal_index;
+#else
 					decal_get(decal->prev_decal_index)->next_decal_index = decal->next_decal_index;
+#endif
 				}
 				else
 				{
@@ -365,31 +396,73 @@ void decals_initialize_for_new_structure_bsp(void)
 
 static void decal_check(long decal_index, bool layer_check)
 {
+#ifdef OPENH2_NATIVE
+	decal_datum const *decal = global_decal_data ? (decal_datum const *)datum_try_and_get(global_decal_data, decal_index) : NULL;
+	if (!decal) return;
+#else
 	decal_datum const *decal = decal_get(decal_index);
+#endif
 
 	if (decal->prev_decal_index != NONE)
 	{
+#ifdef OPENH2_NATIVE
+		decal_datum const *prev_d = (decal_datum const *)datum_try_and_get(global_decal_data, decal->prev_decal_index);
+		if (prev_d)
+		{
+			short cluster_index = prev_d->base_cluster_index;
+			short layer = prev_d->layer;
+			match_assert(THIS_FILE, 266, cluster_index==decal->base_cluster_index);
+			match_assert(THIS_FILE, 267, !layer_check || layer==decal->layer);
+		}
+#else
 		short cluster_index = decal_get(decal->prev_decal_index)->base_cluster_index;
 		short layer = decal_get(decal->prev_decal_index)->layer;
 
 		match_assert(THIS_FILE, 266, cluster_index==decal->base_cluster_index);
 		match_assert(THIS_FILE, 267, !layer_check || layer==decal->layer);
+#endif
 	}
 
 	if (decal->next_decal_index != NONE)
 	{
+#ifdef OPENH2_NATIVE
+		decal_datum const *next_d = (decal_datum const *)datum_try_and_get(global_decal_data, decal->next_decal_index);
+		if (next_d)
+		{
+			short cluster_index = next_d->base_cluster_index;
+			short layer = next_d->layer;
+			match_assert(THIS_FILE, 275, cluster_index==decal->base_cluster_index);
+			match_assert(THIS_FILE, 276, !layer_check || layer==decal->layer);
+		}
+#else
 		short cluster_index = decal_get(decal->next_decal_index)->base_cluster_index;
 		short layer = decal_get(decal->next_decal_index)->layer;
 
 		match_assert(THIS_FILE, 275, cluster_index==decal->base_cluster_index);
 		match_assert(THIS_FILE, 276, !layer_check || layer==decal->layer);
+#endif
 	}
 }
 
 static void decal_reinsert(long decal_index, short cluster_index, short layer)
 {
+#ifdef OPENH2_NATIVE
+	/* port: fail-closed slot and datum validation before mutating decal cluster list */
+	if (!global_decal_data || !decal_globals ||
+		!oh2_safe_decal_slot(cluster_index, MAXIMUM_CLUSTERS_PER_STRUCTURE, layer, k_decal_layer_count))
+	{
+		return;
+	}
+	long first_decal_index = decal_get_first_decal_index(cluster_index, layer);
+	decal_datum *decal = (decal_datum *)datum_try_and_get(global_decal_data, decal_index);
+	if (!decal)
+	{
+		return;
+	}
+#else
 	long first_decal_index = decal_get_first_decal_index(cluster_index, layer);
 	decal_datum *decal = decal_get(decal_index);
+#endif
 
 	decal->prev_decal_index = NONE;
 	decal->next_decal_index = first_decal_index;
@@ -399,7 +472,12 @@ static void decal_reinsert(long decal_index, short cluster_index, short layer)
 
 	if (first_decal_index != NONE)
 	{
+#ifdef OPENH2_NATIVE
+		decal_datum *first_d = (decal_datum *)datum_try_and_get(global_decal_data, first_decal_index);
+		if (first_d) first_d->prev_decal_index = decal_index;
+#else
 		decal_get(first_decal_index)->prev_decal_index = decal_index;
+#endif
 	}
 
 	decal_set_first_decal_index(cluster_index, layer, decal_index);
@@ -409,6 +487,13 @@ static void decal_set_first_decal_index(short cluster_index, short layer, long d
 {
 	match_assert(THIS_FILE, 288, cluster_index>=0 && cluster_index<MAXIMUM_CLUSTERS_PER_STRUCTURE);
 	match_assert(THIS_FILE, 289, layer>=0 && layer<k_decal_layer_count);
+#ifdef OPENH2_NATIVE
+	/* port: fail-closed cluster/layer bounds guard replacing release-stripped match_assert */
+	if (!decal_globals || !oh2_safe_decal_slot(cluster_index, MAXIMUM_CLUSTERS_PER_STRUCTURE, layer, k_decal_layer_count))
+	{
+		return;
+	}
+#endif
 
 	decal_globals->first_decal_indices[layer][cluster_index] = decal_index;
 }
@@ -437,6 +522,18 @@ void decals_dispose_from_old_structure_bsp(void)
 
 				while (decal_index != NONE)
 				{
+#ifdef OPENH2_NATIVE
+					if (!decal_globals || loop_count++ > MAXIMUM_DECALS_PER_MAP)
+					{
+						break;
+					}
+					decal_datum *decal = (decal_datum *)datum_try_and_get(global_decal_data, decal_index);
+					if (!decal)
+					{
+						break;
+					}
+					long next_decal_index = decal->next_decal_index;
+#else
 					decal_datum *decal = decal_get(decal_index);
 					long next_decal_index = decal->next_decal_index;
 
@@ -446,6 +543,7 @@ void decals_dispose_from_old_structure_bsp(void)
 						error(_error_silent, "### ERROR decals: infinite loop -- tell Bernie!!");
 						break;
 					}
+#endif
 #endif
 
 					match_assert(THIS_FILE, 1115, decal->base_cluster_index==cluster_index);
@@ -457,7 +555,12 @@ void decals_dispose_from_old_structure_bsp(void)
 
 						if (decal_globals->first_disconnected_decal_index != NONE)
 						{
+#ifdef OPENH2_NATIVE
+							decal_datum *disc = (decal_datum *)datum_try_and_get(global_decal_data, decal_globals->first_disconnected_decal_index);
+							if (disc) disc->prev_decal_index = decal_index;
+#else
 							decal_get(decal_globals->first_disconnected_decal_index)->prev_decal_index = decal_index;
+#endif
 						}
 
 						decal_globals->first_disconnected_decal_index = first_decal_index;
@@ -578,13 +681,21 @@ void decals_update(void)
 
 static void decal_update(long decal_index)
 {
+#ifdef OPENH2_NATIVE
+	decal_datum *decal = global_decal_data ? (decal_datum *)datum_try_and_get(global_decal_data, decal_index) : NULL;
+	if (!decal) return;
+#else
 	decal_datum *decal = decal_get(decal_index);
+#endif
 
 	if (decal->master_decal_index == decal_index)
 	{
 		decal_datum const *master_datum = decal;
 		long next_slave_index = decal->next_slave_decal_index;
 		long intensity = PIXEL32_ALPHA(master_datum->color);
+#ifdef OPENH2_NATIVE
+		long slave_guard = 0;
+#endif
 
 		rasterizer_decal_check_index(decal_index);
 
@@ -595,7 +706,13 @@ static void decal_update(long decal_index)
 
 		while (next_slave_index != NONE)
 		{
+#ifdef OPENH2_NATIVE
+			if (++slave_guard > MAXIMUM_DECALS_PER_MAP) break;
+			decal = (decal_datum *)datum_try_and_get(global_decal_data, next_slave_index);
+			if (!decal) break;
+#else
 			decal = decal_get(next_slave_index);
+#endif
 			next_slave_index = decal->next_slave_decal_index;
 			DECAL_COLOR_SET_ALPHA(decal->color, intensity);
 		}
@@ -605,12 +722,24 @@ static void decal_update(long decal_index)
 static bool decal_update_master(long decal_index)
 {
 	static bool locked_count_warning_issued = false;
+#ifdef OPENH2_NATIVE
+	if (!global_decal_data || !decal_globals) return false;
+	decal_datum *decal = (decal_datum *)datum_try_and_get(global_decal_data, decal_index);
+	if (!decal) return false;
+#else
 	decal_datum *decal = decal_get(decal_index);
+#endif
 	real elapsted_time = (real)(game_time_get() - decal->creation_time) * game_tick_length();
 	bool deleted = false;
 	decal_definition const *definition;
 
 	match_assert(THIS_FILE, 465, decal->definition_index!=NONE);
+#ifdef OPENH2_NATIVE
+	if (decal->definition_index == NONE || !tag_try_and_get_unsafe(DECAL_DEFINITION_TAG, decal->definition_index))
+	{
+		return false;
+	}
+#endif
 	definition = decal_definition_get(decal->definition_index);
 	DECAL_COLOR_SET_ALPHA(decal->color, UNSIGNED_CHAR_MAX);
 
@@ -631,6 +760,9 @@ static bool decal_update_master(long decal_index)
 			if (TEST_BIT(decal->flags, _decal_locked_bit))
 			{
 				long slave_decal_index;
+#ifdef OPENH2_NATIVE
+				long slave_guard = 0;
+#endif
 
 				SET_BIT(decal->flags, _decal_locked_bit, false);
 				decal_globals->locked_count--;
@@ -638,7 +770,13 @@ static bool decal_update_master(long decal_index)
 				slave_decal_index = decal->next_slave_decal_index;
 				while (slave_decal_index != NONE)
 				{
+#ifdef OPENH2_NATIVE
+					if (++slave_guard > MAXIMUM_DECALS_PER_MAP) break;
+					decal_datum *slave_decal = (decal_datum *)datum_try_and_get(global_decal_data, slave_decal_index);
+					if (!slave_decal) break;
+#else
 					decal_datum *slave_decal = decal_get(slave_decal_index);
+#endif
 
 					if (TEST_BIT(slave_decal->flags, _decal_locked_bit))
 					{
@@ -669,6 +807,10 @@ static bool decal_update_master(long decal_index)
 void decals_delete_permanent_from_cluster(short cluster_index)
 {
 	match_assert(THIS_FILE, 1270, cluster_index>=0 && cluster_index<MAXIMUM_CLUSTERS_PER_STRUCTURE);
+#ifdef OPENH2_NATIVE
+	if (!global_decal_data || !decal_globals) return;
+	if (cluster_index != NONE && !oh2_safe_index_in_count(cluster_index, MAXIMUM_CLUSTERS_PER_STRUCTURE)) return;
+#endif
 
 	if (global_decal_data->valid)
 	{
@@ -679,6 +821,9 @@ void decals_delete_permanent_from_cluster(short cluster_index)
 		for (layer = 0; layer < k_decal_layer_count; layer++)
 		{
 			long decal_index;
+#ifdef OPENH2_NATIVE
+			long list_guard = 0;
+#endif
 
 			if (cluster_index == NONE)
 			{
@@ -698,7 +843,13 @@ void decals_delete_permanent_from_cluster(short cluster_index)
 
 			while (decal_index != NONE)
 			{
+#ifdef OPENH2_NATIVE
+				if (++list_guard > MAXIMUM_DECALS_PER_MAP) break;
+				decal_datum *decal = (decal_datum *)datum_try_and_get(global_decal_data, decal_index);
+				if (!decal) break;
+#else
 				decal_datum *decal = decal_get(decal_index);
+#endif
 				long next_decal_index = decal->next_decal_index;
 
 				match_assert(THIS_FILE, 1303, decal->base_cluster_index==cluster_index);
@@ -706,6 +857,9 @@ void decals_delete_permanent_from_cluster(short cluster_index)
 				if (TEST_BIT(decal->flags, _decal_permanent_bit) && decal->master_decal_index == decal_index)
 				{
 					long slave_decal_index;
+#ifdef OPENH2_NATIVE
+					long slave_guard = 0;
+#endif
 
 					SET_BIT(decal->flags, _decal_permanent_bit, false);
 					decal_globals->permanent_count--;
@@ -714,7 +868,13 @@ void decals_delete_permanent_from_cluster(short cluster_index)
 					slave_decal_index = decal->next_slave_decal_index;
 					while (slave_decal_index != NONE)
 					{
+#ifdef OPENH2_NATIVE
+						if (++slave_guard > MAXIMUM_DECALS_PER_MAP) break;
+						decal_datum *slave_decal = (decal_datum *)datum_try_and_get(global_decal_data, slave_decal_index);
+						if (!slave_decal) break;
+#else
 						decal_datum *slave_decal = decal_get(slave_decal_index);
+#endif
 
 						if (TEST_BIT(slave_decal->flags, _decal_permanent_bit))
 						{
@@ -738,7 +898,14 @@ void decals_delete_permanent_from_cluster(short cluster_index)
 
 void decal_delete(long decal_index)
 {
+#ifdef OPENH2_NATIVE
+	if (!global_decal_data) return;
+	decal_datum *decal = (decal_datum *)datum_try_and_get(global_decal_data, decal_index);
+	if (!decal) return;
+	long slave_guard = 0;
+#else
 	decal_datum *decal = decal_get(decal_index);
+#endif
 	long slave_decal_index = decal->next_slave_decal_index;
 
 	match_assert(THIS_FILE, 1352, decal->master_decal_index==decal_index);
@@ -746,8 +913,15 @@ void decal_delete(long decal_index)
 
 	while (slave_decal_index != NONE)
 	{
+#ifdef OPENH2_NATIVE
+		if (++slave_guard > MAXIMUM_DECALS_PER_MAP) break;
+		decal_index = slave_decal_index;
+		decal = (decal_datum *)datum_try_and_get(global_decal_data, slave_decal_index);
+		if (!decal) break;
+#else
 		decal_index = slave_decal_index;
 		decal = decal_get(slave_decal_index);
+#endif
 		slave_decal_index = decal->next_slave_decal_index;
 		decal_delete_internal(decal_index);
 	}
@@ -757,7 +931,13 @@ void decal_delete_internal(long decal_index)
 {
 	static bool locked_warning_issued = false;
 	static bool permanent_warning_issued = false;
+#ifdef OPENH2_NATIVE
+	if (!global_decal_data || !decal_globals) return;
+	decal_datum *decal = (decal_datum *)datum_try_and_get(global_decal_data, decal_index);
+	if (!decal) return;
+#else
 	decal_datum *decal = decal_get(decal_index);
+#endif
 
 	match_assert(THIS_FILE, 1373, decal);
 
@@ -777,12 +957,22 @@ void decal_delete_internal(long decal_index)
 
 	if (decal->next_decal_index != NONE)
 	{
+#ifdef OPENH2_NATIVE
+		decal_datum *next_d = (decal_datum *)datum_try_and_get(global_decal_data, decal->next_decal_index);
+		if (next_d) next_d->prev_decal_index = decal->prev_decal_index;
+#else
 		decal_get(decal->next_decal_index)->prev_decal_index = decal->prev_decal_index;
+#endif
 	}
 
 	if (decal->prev_decal_index != NONE)
 	{
+#ifdef OPENH2_NATIVE
+		decal_datum *prev_d = (decal_datum *)datum_try_and_get(global_decal_data, decal->prev_decal_index);
+		if (prev_d) prev_d->next_decal_index = decal->next_decal_index;
+#else
 		decal_get(decal->prev_decal_index)->next_decal_index = decal->next_decal_index;
+#endif
 	}
 	else if (decal->base_cluster_index == NONE)
 	{
@@ -792,7 +982,14 @@ void decal_delete_internal(long decal_index)
 	else
 	{
 		match_assert(THIS_FILE, 1418, decal_get_first_decal_index(decal->base_cluster_index, decal->layer)==decal_index);
+#ifdef OPENH2_NATIVE
+		if (oh2_safe_decal_slot(decal->base_cluster_index, MAXIMUM_CLUSTERS_PER_STRUCTURE, decal->layer, k_decal_layer_count))
+		{
+			decal_set_first_decal_index(decal->base_cluster_index, decal->layer, decal->next_decal_index);
+		}
+#else
 		decal_set_first_decal_index(decal->base_cluster_index, decal->layer, decal->next_decal_index);
+#endif
 	}
 
 	datum_delete(global_decal_data, decal_index);
@@ -802,6 +999,12 @@ long decal_get_first_decal_index(short cluster_index, short layer)
 {
 	match_assert(THIS_FILE, 1432, cluster_index>=0 && cluster_index<MAXIMUM_CLUSTERS_PER_STRUCTURE);
 	match_assert(THIS_FILE, 1433, layer>=0 && layer<k_decal_layer_count);
+#ifdef OPENH2_NATIVE
+	if (!decal_globals || !oh2_safe_decal_slot(cluster_index, MAXIMUM_CLUSTERS_PER_STRUCTURE, layer, k_decal_layer_count))
+	{
+		return NONE;
+	}
+#endif
 
 	return decal_globals->first_decal_indices[layer][cluster_index];
 }
@@ -810,6 +1013,18 @@ void decal_new(long definition_index, real_point3d const *origin, real_vector3d 
 {
 	if (decals_enabled)
 	{
+#ifdef OPENH2_NATIVE
+		/* port: fail-closed input, finite-float, and decal tag validation */
+		if (!origin || !velocity || !decal_globals || !global_decal_data ||
+			!oh2_safe_finite_vec3(origin->x, origin->y, origin->z, 1e6f) ||
+			!oh2_safe_finite_vec3(velocity->i, velocity->j, velocity->k, 1e6f) ||
+			!oh2_safe_finite_f(radius_modifier) ||
+			definition_index == NONE ||
+			!tag_try_and_get_unsafe(DECAL_DEFINITION_TAG, definition_index))
+		{
+			return;
+		}
+#endif
 		decal_definition const *definition = decal_definition_get(definition_index);
 		unsigned long const collision_test_flags = k_decal_collision_test_flags;
 		unsigned long const instanced_geometry_collision_test_flags = k_decal_instance_collision_test_flags;
@@ -876,8 +1091,27 @@ void decal_new(long definition_index, real_point3d const *origin, real_vector3d 
 				}
 				else if (collision->type == _collision_result_instanced_geometry)
 				{
+#ifdef OPENH2_NATIVE
+					structure_bsp const *sbsp = global_structure_bsp_get();
+					if (!sbsp ||
+						!oh2_safe_tag_block_elem(collision->instanced_geometry_instance_index, sbsp->instanced_geometry_instances.count, sbsp->instanced_geometry_instances.address))
+					{
+						collision_log_end_user(THIS_FILE, 2422);
+						if (permanent) set_local_random_seed(local_random_seed);
+						return;
+					}
+					structure_instanced_geometry_instance const *instance = TAG_BLOCK_GET_ELEMENT(&sbsp->instanced_geometry_instances, collision->instanced_geometry_instance_index, structure_instanced_geometry_instance);
+					if (!oh2_safe_tag_block_elem(instance->definition_block_index, sbsp->instanced_geometry_definitions.count, sbsp->instanced_geometry_definitions.address))
+					{
+						collision_log_end_user(THIS_FILE, 2422);
+						if (permanent) set_local_random_seed(local_random_seed);
+						return;
+					}
+					structure_instanced_geometry_definition const *instance_definition = TAG_BLOCK_GET_ELEMENT(&sbsp->instanced_geometry_definitions, instance->definition_block_index, structure_instanced_geometry_definition);
+#else
 					structure_instanced_geometry_instance const *instance = TAG_BLOCK_GET_ELEMENT(&global_structure_bsp_get()->instanced_geometry_instances, collision->instanced_geometry_instance_index, structure_instanced_geometry_instance);
 					structure_instanced_geometry_definition const *instance_definition = TAG_BLOCK_GET_ELEMENT(&global_structure_bsp_get()->instanced_geometry_definitions, instance->definition_block_index, structure_instanced_geometry_definition);
+#endif
 					real_vector3d local_velocity;
 
 					if (collision != &temp_collision)
@@ -931,7 +1165,17 @@ void decal_new(long definition_index, real_point3d const *origin, real_vector3d 
 			for (loop_index = 0; loop_index < found_instance_count; loop_index++)
 			{
 				structure_instanced_geometry_instance const *instance = instances[loop_index];
+#ifdef OPENH2_NATIVE
+				structure_bsp const *sbsp = global_structure_bsp_get();
+				if (!sbsp || !instance ||
+					!oh2_safe_tag_block_elem(instance->definition_block_index, sbsp->instanced_geometry_definitions.count, sbsp->instanced_geometry_definitions.address))
+				{
+					continue;
+				}
+				structure_instanced_geometry_definition const *instance_definition = TAG_BLOCK_GET_ELEMENT(&sbsp->instanced_geometry_definitions, instance->definition_block_index, structure_instanced_geometry_definition);
+#else
 				structure_instanced_geometry_definition const *instance_definition = TAG_BLOCK_GET_ELEMENT(&global_structure_bsp_get()->instanced_geometry_definitions, instance->definition_block_index, structure_instanced_geometry_definition);
+#endif
 				collision_result local_collision;
 				real_vector3d local_velocity;
 				real_point3d local_origin;
@@ -945,7 +1189,12 @@ void decal_new(long definition_index, real_point3d const *origin, real_vector3d 
 
 					if (collision_test_vector(instanced_geometry_collision_test_flags, &local_origin, &local_velocity, NONE, NONE, &local_collision) &&
 						local_collision.type == _collision_result_instanced_geometry &&
+#ifdef OPENH2_NATIVE
+						oh2_safe_tag_block_elem(local_collision.instanced_geometry_instance_index, sbsp->instanced_geometry_instances.count, sbsp->instanced_geometry_instances.address) &&
+						instance == TAG_BLOCK_GET_ELEMENT(&sbsp->instanced_geometry_instances, local_collision.instanced_geometry_instance_index, structure_instanced_geometry_instance))
+#else
 						instance == TAG_BLOCK_GET_ELEMENT(&global_structure_bsp_get()->instanced_geometry_instances, local_collision.instanced_geometry_instance_index, structure_instanced_geometry_instance))
+#endif
 					{
 						matrix4x3_inverse_transform_point(&instance->world_transform, &local_collision.point, &local_collision.point);
 						matrix4x3_inverse_transform_plane(&instance->world_transform, &local_collision.plane, &local_collision.plane);
@@ -1057,6 +1306,13 @@ long find_instances_in_sphere(
 	long maximum_count,
 	structure_instanced_geometry_instance const **instances)
 {
+#ifdef OPENH2_NATIVE
+	structure_bsp const *sbsp = global_structure_bsp_get();
+	if (!sbsp || !center || !instances || maximum_count <= 0 || !oh2_safe_finite_f(radius) || radius < 0.0f)
+	{
+		return 0;
+	}
+#endif
 	short cluster_indices[MAXIMUM_CLUSTERS_PER_STRUCTURE];
 	long cluster_count = structure_clusters_in_sphere((short)center_cluster_index, center, radius, MAXIMUM_CLUSTERS_PER_STRUCTURE, cluster_indices, NULL);
 	c_static_flags<k_maximum_instance_geometry_instances_per_structure_bsp> instance_bit_vector;
@@ -1067,18 +1323,40 @@ long find_instances_in_sphere(
 	if (exclusion_instance_index != NONE)
 	{
 		match_assert(THIS_FILE, 2022, exclusion_instance_index>=0 && exclusion_instance_index<k_maximum_instance_geometry_instances_per_structure_bsp);
+#ifdef OPENH2_NATIVE
+		if (oh2_safe_index_in_count(exclusion_instance_index, k_maximum_instance_geometry_instances_per_structure_bsp))
+		{
+			instance_bit_vector.set(exclusion_instance_index, true);
+		}
+#else
 		instance_bit_vector.set(exclusion_instance_index, true);
+#endif
 	}
 
 	for (long i = 0; i < cluster_count; i++)
 	{
 		long cluster_index = cluster_indices[i];
+#ifdef OPENH2_NATIVE
+		if (!oh2_safe_tag_block_elem(cluster_index, sbsp->clusters.count, sbsp->clusters.address))
+		{
+			continue;
+		}
+		structure_cluster const *cluster = TAG_BLOCK_GET_ELEMENT(&sbsp->clusters, cluster_index, structure_cluster);
+#else
 		structure_cluster const *cluster = TAG_BLOCK_GET_ELEMENT(&global_structure_bsp_get()->clusters, cluster_index, structure_cluster);
+#endif
 		long index;
 
 		for (index = 0; index < cluster->instanced_geometry_indices.count; index++)
 		{
 			long instance_index = *TAG_BLOCK_GET_ELEMENT(&cluster->instanced_geometry_indices, index, short);
+#ifdef OPENH2_NATIVE
+			if (!oh2_safe_index_in_count(instance_index, k_maximum_instance_geometry_instances_per_structure_bsp) ||
+				!oh2_safe_tag_block_elem(instance_index, sbsp->instanced_geometry_instances.count, sbsp->instanced_geometry_instances.address))
+			{
+				continue;
+			}
+#endif
 
 			if (!instance_bit_vector.test(instance_index) && count < maximum_count)
 			{
@@ -1122,9 +1400,23 @@ bool decal_new_from_collision(
 	inherited_geometry.valid = false;
 
 	match_assert(THIS_FILE, 2458, !editor_geometry);
+#ifdef OPENH2_NATIVE
+	if (!bsp || !collision || !velocity || !decal_globals || !global_decal_data ||
+		!oh2_safe_index_in_count(collision->location.cluster_index, MAXIMUM_CLUSTERS_PER_STRUCTURE))
+	{
+		return false;
+	}
+	int chain_depth = 0;
+#endif
 
 	while (definition_index != NONE && collision->location.cluster_index != NONE)
 	{
+#ifdef OPENH2_NATIVE
+		if (++chain_depth > 16 || !tag_try_and_get_unsafe(DECAL_DEFINITION_TAG, definition_index))
+		{
+			break;
+		}
+#endif
 		decal_new_setup setup;
 
 		csmemset(&setup, 0, sizeof(setup));
@@ -1580,7 +1872,28 @@ void decal_new_attach_to_surface(
 	decal_geometry *geometry,
 	decal_new_setup *setup)
 {
+#ifdef OPENH2_NATIVE
+	if (!bsp || !collision || !geometry || !setup ||
+		definition_index == NONE || !tag_try_and_get_unsafe(DECAL_DEFINITION_TAG, definition_index) ||
+		!oh2_safe_tag_block_elem(collision->surface_index, bsp->surfaces.count, bsp->surfaces.address))
+	{
+		if (geometry)
+		{
+			geometry->decal_surface_count = 0;
+			geometry->decal_vertex_count = 0;
+		}
+		return;
+	}
+#endif
 	decal_definition const *definition = decal_definition_get(definition_index);
+#ifdef OPENH2_NATIVE
+	if (!definition || !oh2_safe_index_in_count(definition->type, NUMBER_OF_DECAL_TYPES))
+	{
+		geometry->decal_surface_count = 0;
+		geometry->decal_vertex_count = 0;
+		return;
+	}
+#endif
 	long surface_queue[MAXIMUM_DECAL_SURFACE_QUEUE_SIZE];
 	long deviant_surface_list[MAXIMUM_DECAL_SURFACE_QUEUE_SIZE];
 	short surface_queue_read_index = 0;
@@ -1598,6 +1911,13 @@ void decal_new_attach_to_surface(
 
 		match_assert(THIS_FILE, 3019, surface_queue_read_index<MAXIMUM_DECAL_SURFACE_QUEUE_SIZE);
 		match_assert(THIS_FILE, 3020, surface_queue_write_index<=MAXIMUM_DECAL_SURFACE_QUEUE_SIZE);
+#ifdef OPENH2_NATIVE
+		if (surface_queue_read_index < 0 || surface_queue_read_index >= MAXIMUM_DECAL_SURFACE_QUEUE_SIZE ||
+			surface_queue_write_index < 0 || surface_queue_write_index > MAXIMUM_DECAL_SURFACE_QUEUE_SIZE)
+		{
+			break;
+		}
+#endif
 
 		surface_index = surface_queue[surface_queue_read_index++];
 		decal_clip_to_surface(
@@ -1630,6 +1950,15 @@ void decal_new_attach_to_surface(
 
 				if (surface_index1 != NONE)
 				{
+#ifdef OPENH2_NATIVE
+					if (!oh2_safe_tag_block_elem(surface_index1, bsp->surfaces.count, bsp->surfaces.address) ||
+						deviant_surface_bunch_size >= MAXIMUM_DECAL_SURFACE_QUEUE_SIZE)
+					{
+						deviant_surface_list[deviant_surface_index] = NONE;
+						remaining_deviant_surface_count--;
+						continue;
+					}
+#endif
 					collision_surface const *surface1 = TAG_BLOCK_GET_ELEMENT(&bsp->surfaces, surface_index1, collision_surface);
 					real_plane3d surface_plane1;
 					short other_deviant_surface_index;
@@ -1645,6 +1974,13 @@ void decal_new_attach_to_surface(
 
 						if (surface_index2 != NONE)
 						{
+#ifdef OPENH2_NATIVE
+							if (!oh2_safe_tag_block_elem(surface_index2, bsp->surfaces.count, bsp->surfaces.address) ||
+								deviant_surface_bunch_size >= MAXIMUM_DECAL_SURFACE_QUEUE_SIZE)
+							{
+								continue;
+							}
+#endif
 							collision_surface const *surface2 = TAG_BLOCK_GET_ELEMENT(&bsp->surfaces, surface_index2, collision_surface);
 							real_plane3d surface_plane2;
 							real surface_angle;
@@ -1676,13 +2012,33 @@ void decal_new_attach_to_surface(
 						for (bunch_index = 0; bunch_index < deviant_surface_bunch_size; bunch_index++)
 						{
 							long surface_index = deviant_surface_bunch[bunch_index];
+#ifdef OPENH2_NATIVE
+							if (!oh2_safe_tag_block_elem(surface_index, bsp->surfaces.count, bsp->surfaces.address))
+							{
+								continue;
+							}
+							int edge_guard = 0;
+#endif
 							collision_surface const *surface = TAG_BLOCK_GET_ELEMENT(&bsp->surfaces, surface_index, collision_surface);
 							long edge_index = surface->first_edge_index;
 
 							do
 							{
+#ifdef OPENH2_NATIVE
+								if (++edge_guard > 256 || !oh2_safe_tag_block_elem(edge_index, bsp->edges.count, bsp->edges.address))
+								{
+									break;
+								}
+#endif
 								collision_edge const *structure_edge = TAG_BLOCK_GET_ELEMENT(&bsp->edges, edge_index, collision_edge);
 								bool surface_edge_reversed = structure_edge->surface_indices[1] == surface_index;
+#ifdef OPENH2_NATIVE
+								if (!oh2_safe_tag_block_elem(structure_edge->vertex_indices[!surface_edge_reversed], bsp->vertices.count, bsp->vertices.address) ||
+									!oh2_safe_tag_block_elem(structure_edge->vertex_indices[surface_edge_reversed], bsp->vertices.count, bsp->vertices.address))
+								{
+									break;
+								}
+#endif
 								collision_vertex const *vertex1 = TAG_BLOCK_GET_ELEMENT(&bsp->vertices, structure_edge->vertex_indices[!surface_edge_reversed], collision_vertex);
 								collision_vertex const *vertex2 = TAG_BLOCK_GET_ELEMENT(&bsp->vertices, structure_edge->vertex_indices[surface_edge_reversed], collision_vertex);
 								real distance1 = fabs(plane3d_distance_to_point(&setup->projection.plane, &vertex1->point));
@@ -1712,6 +2068,13 @@ void decal_new_attach_to_surface(
 						}
 
 						match_assert(THIS_FILE, 3162, closest_surface_index!=NONE);
+#ifdef OPENH2_NATIVE
+						if (closest_surface_index == NONE)
+						{
+							remaining_deviant_surface_count -= deviant_surface_bunch_size;
+							continue;
+						}
+#endif
 
 						{
 							real_vector3d wrap_axis;
@@ -1780,14 +2143,33 @@ void decal_new_attach_to_surface(
 
 static real decal_surface_to_plane_distance(collision_bsp const *bsp, long surface_index, real_plane3d const *plane)
 {
+#ifdef OPENH2_NATIVE
+	if (!bsp || !plane || !oh2_safe_tag_block_elem(surface_index, bsp->surfaces.count, bsp->surfaces.address))
+	{
+		return k_real_max;
+	}
+	int edge_guard = 0;
+#endif
 	collision_surface const *surface = TAG_BLOCK_GET_ELEMENT(&bsp->surfaces, surface_index, collision_surface);
 	real minimum_plane_distance = k_real_max;
 	long edge_index = surface->first_edge_index;
 
 	do
 	{
+#ifdef OPENH2_NATIVE
+		if (++edge_guard > 256 || !oh2_safe_tag_block_elem(edge_index, bsp->edges.count, bsp->edges.address))
+		{
+			break;
+		}
+#endif
 		collision_edge const *surface_edge = TAG_BLOCK_GET_ELEMENT(&bsp->edges, edge_index, collision_edge);
 		bool surface_edge_reversed = surface_edge->surface_indices[1] == surface_index;
+#ifdef OPENH2_NATIVE
+		if (!oh2_safe_tag_block_elem(surface_edge->vertex_indices[!surface_edge_reversed], bsp->vertices.count, bsp->vertices.address))
+		{
+			break;
+		}
+#endif
 		collision_vertex const *surface_vertex = TAG_BLOCK_GET_ELEMENT(&bsp->vertices, surface_edge->vertex_indices[!surface_edge_reversed], collision_vertex);
 		real distance = fabs(plane3d_distance_to_point(plane, &surface_vertex->point));
 
@@ -1813,6 +2195,20 @@ void decal_clip_to_surface(
 	short *deviant_surface_count)
 {
 	match_assert(THIS_FILE, 1625, type>=0 && type<NUMBER_OF_DECAL_TYPES);
+#ifdef OPENH2_NATIVE
+	if (!bsp || !projection || !geometry ||
+		!oh2_safe_index_in_count(type, NUMBER_OF_DECAL_TYPES) ||
+		!oh2_safe_tag_block_elem(surface_index, bsp->surfaces.count, bsp->surfaces.address))
+	{
+		return;
+	}
+	if (update_queue && (!surface_queue || !surface_queue_write_index || !deviant_surface_list || !deviant_surface_count ||
+		*surface_queue_write_index < 0 || *surface_queue_write_index > MAXIMUM_DECAL_SURFACE_QUEUE_SIZE ||
+		*deviant_surface_count < 0 || *deviant_surface_count > MAXIMUM_DECAL_SURFACE_QUEUE_SIZE))
+	{
+		return;
+	}
+#endif
 
 	if (surface_index != NONE)
 	{
@@ -1907,7 +2303,12 @@ void decal_clip_to_surface(
 								}
 							}
 
-							if (adjacent_surface_index != NONE)
+							if (adjacent_surface_index != NONE
+#ifdef OPENH2_NATIVE
+								&& oh2_safe_index_in_count(adjacent_surface_index, bsp->surfaces.count)
+								&& working_surface_queue_write_index < MAXIMUM_DECAL_SURFACE_QUEUE_SIZE
+#endif
+								)
 							{
 								match_assert(THIS_FILE, 1774, working_surface_queue_write_index<MAXIMUM_DECAL_SURFACE_QUEUE_SIZE);
 								surface_queue[working_surface_queue_write_index++] = adjacent_surface_index;
@@ -1928,7 +2329,15 @@ void decal_clip_to_surface(
 			while (edge_index != surface->first_edge_index && decal_vertex_count > 0);
 
 			if (decal_vertex_count >= k_vertices_per_triangle_count &&
+#ifdef OPENH2_NATIVE
+				decal_vertex_count <= MAXIMUM_POINTS_PER_DECAL_SURFACE &&
+				geometry->decal_surface_count >= 0 &&
+				geometry->decal_surface_count < MAXIMUM_DECAL_SURFACE_QUEUE_SIZE &&
+				geometry->decal_vertex_count >= 0 &&
+				geometry->decal_vertex_count <= MAXIMUM_VERTICES_PER_DECAL - decal_vertex_count &&
+#else
 				decal_vertex_count <= MAXIMUM_VERTICES_PER_DECAL - geometry->decal_vertex_count &&
+#endif
 				!TEST_FLAG(surface->flags, _collision_surface_two_sided_bit) &&
 				!TEST_FLAG(surface->flags, _collision_surface_invisible_bit) &&
 				!TEST_FLAG(surface->flags, _collision_surface_breakable_bit) &&
@@ -2007,7 +2416,12 @@ void decal_clip_to_surface(
 							}
 						}
 
-						if (adjacent_surface_index != NONE)
+						if (adjacent_surface_index != NONE
+#ifdef OPENH2_NATIVE
+							&& oh2_safe_index_in_count(adjacent_surface_index, bsp->surfaces.count)
+							&& working_surface_queue_write_index < MAXIMUM_DECAL_SURFACE_QUEUE_SIZE
+#endif
+							)
 						{
 							match_assert(THIS_FILE, 1944, working_surface_queue_write_index<MAXIMUM_DECAL_SURFACE_QUEUE_SIZE);
 							surface_queue[working_surface_queue_write_index++] = adjacent_surface_index;
@@ -2061,10 +2475,28 @@ long decal_new_reference_data_create(
 {
 	match_assert(THIS_FILE, 3374, collision);
 	match_assert(THIS_FILE, 3375, inherited_geometry);
+#ifdef OPENH2_NATIVE
+	if (!collision || !decal_geometry || !setup || !inherited_geometry ||
+		!global_decal_data || !decal_globals ||
+		definition_index == NONE || !tag_try_and_get_unsafe(DECAL_DEFINITION_TAG, definition_index) ||
+		decal_geometry->decal_surface_count <= 0 ||
+		decal_geometry->decal_surface_count > MAXIMUM_DECAL_SURFACE_QUEUE_SIZE ||
+		decal_geometry->decal_vertex_count <= 0 ||
+		decal_geometry->decal_vertex_count > MAXIMUM_VERTICES_PER_DECAL)
+	{
+		return NONE;
+	}
+#endif
 
 	if (decal_geometry->decal_surface_count > 0 && decal_geometry->decal_vertex_count > 0 && collision->location.cluster_index != NONE)
 	{
 		decal_definition const *definition = (decal_definition const *)tag_get(DECAL_DEFINITION_TAG, definition_index);
+#ifdef OPENH2_NATIVE
+		if (!definition || !oh2_safe_decal_slot(collision->location.cluster_index, MAXIMUM_CLUSTERS_PER_STRUCTURE, definition->layer, k_decal_layer_count))
+		{
+			return NONE;
+		}
+#endif
 		real_vector3d decal_offset = { 0.0f, 0.0f, 0.0f };
 		short decal_quad_count = 0;
 		short decal_surface_index;
@@ -2088,10 +2520,23 @@ long decal_new_reference_data_create(
 		for (decal_surface_index = 0; decal_surface_index < decal_geometry->decal_surface_count; decal_surface_index++)
 		{
 			match_assert(THIS_FILE, 3414, decal_geometry->decal_surface_vertex_counts[decal_surface_index]>=k_vertices_per_triangle_count);
+#ifdef OPENH2_NATIVE
+			if (decal_geometry->decal_surface_vertex_counts[decal_surface_index] < k_vertices_per_triangle_count)
+			{
+				return NONE;
+			}
+#endif
 			decal_quad_count += (decal_geometry->decal_surface_vertex_counts[decal_surface_index] - 1) / 2;
 		}
 
+#ifdef OPENH2_NATIVE
+		if (!oh2_safe_decal_quad_cache_bytes(decal_quad_count, sizeof(decal_vertex), VERTICES_PER_DECAL_QUAD, &cache_size))
+		{
+			return NONE;
+		}
+#else
 		cache_size = decal_quad_count * sizeof(decal_vertex) * VERTICES_PER_DECAL_QUAD;
+#endif
 		cache_index = rasterizer_decal_vertices_new(cache_size);
 
 		if (cache_index != NONE)
@@ -2201,11 +2646,26 @@ long decal_new_reference_data_create(
 						for (decal_surface_vertex_index = 1; decal_surface_vertex_index + 1 < decal_surface_vertex_count; decal_surface_vertex_index += 2)
 						{
 							match_assert(THIS_FILE, 3562, decal_surface_vertex_index+1<decal_surface_vertex_count);
-
+#ifdef OPENH2_NATIVE
+							if (quad_index >= decal_quad_count ||
+								vertex_index < 0 ||
+								vertex_index + decal_surface_vertex_index + 1 >= decal_geometry->decal_vertex_count)
+							{
+								break;
+							}
+							short idx3 = (decal_surface_vertex_index + 2 >= decal_surface_vertex_count ||
+								vertex_index + decal_surface_vertex_index + 2 >= decal_geometry->decal_vertex_count)
+								? vertex_index : (short)(vertex_index + decal_surface_vertex_index + 2);
+							decal_vertices[0] = decal_vertex_temp_cache[vertex_index];
+							decal_vertices[1] = decal_vertex_temp_cache[vertex_index + decal_surface_vertex_index];
+							decal_vertices[2] = decal_vertex_temp_cache[vertex_index + decal_surface_vertex_index + 1];
+							decal_vertices[3] = decal_vertex_temp_cache[idx3];
+#else
 							decal_vertices[0] = decal_vertex_temp_cache[vertex_index];
 							decal_vertices[1] = decal_vertex_temp_cache[vertex_index + decal_surface_vertex_index];
 							decal_vertices[2] = decal_vertex_temp_cache[vertex_index + decal_surface_vertex_index + 1];
 							decal_vertices[3] = decal_vertex_temp_cache[decal_surface_vertex_index + 2 >= decal_surface_vertex_count ? vertex_index : vertex_index + decal_surface_vertex_index + 2];
+#endif
 
 							if (matrix)
 							{
@@ -2233,7 +2693,14 @@ long decal_new_reference_data_create(
 						definition_index = NONE;
 					}
 
+#ifdef OPENH2_NATIVE
+					if (radius_squared >= 0.0f && oh2_safe_finite_f(radius_squared))
+					{
+						decal_new_create_slaves(collision, radius_squared, decal_index);
+					}
+#else
 					decal_new_create_slaves(collision, radius_squared, decal_index);
+#endif
 				}
 				else
 				{
@@ -2277,6 +2744,13 @@ long decal_new_reference_data_create(
 
 static long decal_insert(long cache_index, short cluster_index, short layer, long next_decal_index, long master_decal_index, bool permanent)
 {
+#ifdef OPENH2_NATIVE
+	if (!decal_globals || !global_decal_data ||
+		!oh2_safe_decal_slot(cluster_index, MAXIMUM_CLUSTERS_PER_STRUCTURE, layer, k_decal_layer_count))
+	{
+		return NONE;
+	}
+#endif
 	long decal_index = datum_new(global_decal_data);
 
 	match_assert(THIS_FILE, 741, cluster_index>=0 && cluster_index<MAXIMUM_CLUSTERS_PER_STRUCTURE);
@@ -2372,10 +2846,19 @@ static bool unlock_decal(void)
 					decal_globals->locked_count--;
 
 					long slave_decal_index = decal->next_slave_decal_index;
+#ifdef OPENH2_NATIVE
+					long slave_guard = 0;
+#endif
 
 					while (slave_decal_index != NONE)
 					{
+#ifdef OPENH2_NATIVE
+						if (++slave_guard > MAXIMUM_DECALS_PER_MAP) break;
+						decal_datum *slave_decal = (decal_datum *)datum_try_and_get(global_decal_data, slave_decal_index);
+						if (!slave_decal) break;
+#else
 						decal_datum *slave_decal = decal_get(slave_decal_index);
+#endif
 
 						if (TEST_FLAG(slave_decal->flags, _decal_locked_bit))
 						{
@@ -2447,6 +2930,17 @@ static void decal_new_create_slaves(collision_result const *collision, real radi
 
 static long decal_insert_slave(short cluster_index, long master_decal_index)
 {
+#ifdef OPENH2_NATIVE
+	if (!decal_globals || !global_decal_data || !oh2_safe_index_in_count(cluster_index, MAXIMUM_CLUSTERS_PER_STRUCTURE))
+	{
+		return NONE;
+	}
+	decal_datum const *master_check = (decal_datum const *)datum_try_and_get(global_decal_data, master_decal_index);
+	if (!master_check || !oh2_safe_decal_slot(cluster_index, MAXIMUM_CLUSTERS_PER_STRUCTURE, master_check->layer, k_decal_layer_count))
+	{
+		return NONE;
+	}
+#endif
 	long decal_index = datum_new(global_decal_data);
 
 	match_assert(THIS_FILE, 845, cluster_index>=0 && cluster_index<MAXIMUM_CLUSTERS_PER_STRUCTURE);

@@ -43,6 +43,14 @@
 #include "networking/online/online_task.h"
 #include "networking/online/online_task_xbox.h"
 #include "networking/online/online_xbox.h"
+#ifdef OPENH2_NATIVE
+#include "port/port_runtime.h"
+extern void oh2_faberlive_sync_profile_once(void);
+extern long oh2_faberlive_get_synced_profile_index(void);
+extern long oh2_faberlive_ensure_valid_profile_index(void);
+extern bool oh2_faberlive_has_account(void);
+extern void oh2_faberlive_set_connected(bool connected);
+#endif
 #include "networking/online/voice_xbox.h"
 #include "networking/transport/transport.h"
 #include "networking/transport/transport_security.h"
@@ -1653,6 +1661,22 @@ void user_interface_controller_hack_look_speed_all_controllers(short look_speed)
 
 void user_interface_controller_sign_in(e_controller_index controller_index, bool offer_gamertag_signin)
 {
+#ifdef OPENH2_NATIVE
+	if (!port_get_config()->xbox_authentic && controller_index == _controller0)
+	{
+		oh2_faberlive_sync_profile_once();
+		long fl_prof = oh2_faberlive_ensure_valid_profile_index();
+		if (oh2_faberlive_has_account() && fl_prof != NONE)
+		{
+			c_controller_sign_in_setup *sign_in_setup = user_interface_controller_get_sign_in_setup(controller_index);
+			sign_in_setup->begin(controller_index);
+			sign_in_setup->set_player_profile(fl_prof);
+			sign_in_setup->sign_in(NULL);
+			oh2_faberlive_set_connected(true);
+			return;
+		}
+	}
+#endif
 	bool beta_version = user_interface_beta_version();
 	bool network_available = transport_available();
 

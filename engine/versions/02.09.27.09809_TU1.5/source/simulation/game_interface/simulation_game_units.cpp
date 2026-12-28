@@ -41,6 +41,9 @@
 #include "units/unit_internal.h"
 #include "units/units.h"
 #include "units/vehicles.h"
+#ifdef OPENH2_NATIVE
+#include "port/cache_safety_helpers.h"
+#endif
 
 /* ---------- constants */
 
@@ -1302,10 +1305,17 @@ bool c_simulation_unit_enter_vehicle_event_definition::event_payload_decode(
 	match_assert(THIS_FILE, 1760, payload_size==sizeof(struct s_simulation_unit_enter_vehicle_event_data));
 	match_assert(THIS_FILE, 1761, payload);
 	match_assert(THIS_FILE, 1762, packet);
+#ifdef OPENH2_NATIVE
+	if (!payload || !packet || payload_size != sizeof(struct s_simulation_unit_enter_vehicle_event_data)) return false;
+#endif
 
 	unit_enter_vehicle_data->parent_seat_index = packet->read_integer("parent-seat-index", 5);
 
+#ifdef OPENH2_NATIVE
+	return !packet->error_occurred();
+#else
 	return true;
+#endif
 }
 
 bool c_simulation_unit_enter_vehicle_event_definition::apply_game_event(
@@ -1488,10 +1498,17 @@ bool c_simulation_unit_exit_vehicle_event_definition::event_payload_decode(
 	match_assert(THIS_FILE, 1993, payload_size==sizeof(struct s_simulation_unit_exit_vehicle_event_data));
 	match_assert(THIS_FILE, 1994, payload);
 	match_assert(THIS_FILE, 1995, packet);
+#ifdef OPENH2_NATIVE
+	if (!payload || !packet || payload_size != sizeof(struct s_simulation_unit_exit_vehicle_event_data)) return false;
+#endif
 
 	unit_exit_vehicle_data->parent_seat_index = packet->read_integer("parent-seat-index", 5);
 
+#ifdef OPENH2_NATIVE
+	return !packet->error_occurred();
+#else
 	return true;
+#endif
 }
 
 bool c_simulation_unit_exit_vehicle_event_definition::apply_game_event(
@@ -1649,10 +1666,17 @@ bool c_simulation_unit_board_vehicle_event_definition::event_payload_decode(
 	match_assert(THIS_FILE, 2197, payload_size==sizeof(struct s_simulation_unit_board_vehicle_event_data));
 	match_assert(THIS_FILE, 2198, payload);
 	match_assert(THIS_FILE, 2199, packet);
+#ifdef OPENH2_NATIVE
+	if (!payload || !packet || payload_size != sizeof(struct s_simulation_unit_board_vehicle_event_data)) return false;
+#endif
 
 	unit_board_vehicle_data->boarding_seat_index = packet->read_integer("boarding-seat-index", 5);
 
+#ifdef OPENH2_NATIVE
+	return !packet->error_occurred();
+#else
 	return true;
+#endif
 }
 
 bool c_simulation_unit_board_vehicle_event_definition::apply_game_event(
@@ -1868,9 +1892,15 @@ bool c_simulation_unit_grenade_initiate_event_definition::event_payload_decode(
 	match_assert(THIS_FILE, 2475, payload_size==sizeof(struct s_simulation_unit_grenade_initiate_event_data));
 	match_assert(THIS_FILE, 2476, payload);
 	match_assert(THIS_FILE, 2477, packet);
+#ifdef OPENH2_NATIVE
+	if (!payload || !packet || payload_size != sizeof(struct s_simulation_unit_grenade_initiate_event_data)) return false;
+#endif
 
 	unit_grenade_initiate_data->grenade_type = (short)packet->read_integer("grenade-type", 1);
 	decode_success = decode_success && unit_grenade_initiate_data->grenade_type >= 0 && unit_grenade_initiate_data->grenade_type < k_unit_grenade_types_count;
+#ifdef OPENH2_NATIVE
+	decode_success = decode_success && !packet->error_occurred();
+#endif
 
 	return decode_success;
 }
@@ -2021,11 +2051,19 @@ bool c_simulation_unit_grenade_release_event_definition::event_payload_decode(
 	match_assert(THIS_FILE, 2672, payload_size==sizeof(struct s_simulation_unit_grenade_release_event_data));
 	match_assert(THIS_FILE, 2673, payload);
 	match_assert(THIS_FILE, 2674, packet);
+#ifdef OPENH2_NATIVE
+	if (!payload || !packet || payload_size != sizeof(struct s_simulation_unit_grenade_release_event_data)) return false;
+#endif
 
 	unit_grenade_release_data->grenade_type = (short)packet->read_integer("grenade-type", 1);
 	simulation_read_quantized_position(packet, &unit_grenade_release_data->aiming_origin, 16);
 	packet->read_unit_vector("aiming-vector", &unit_grenade_release_data->aiming_vector);
 	decode_success = decode_success && unit_grenade_release_data->grenade_type >= 0 && unit_grenade_release_data->grenade_type < k_unit_grenade_types_count;
+#ifdef OPENH2_NATIVE
+	decode_success = decode_success && !packet->error_occurred() &&
+		oh2_safe_finite_vec3(unit_grenade_release_data->aiming_origin.x, unit_grenade_release_data->aiming_origin.y, unit_grenade_release_data->aiming_origin.z, 1e6f) &&
+		oh2_safe_finite_vec3(unit_grenade_release_data->aiming_vector.i, unit_grenade_release_data->aiming_vector.j, unit_grenade_release_data->aiming_vector.k, 1e6f);
+#endif
 
 	return decode_success;
 }
@@ -2191,6 +2229,9 @@ bool c_simulation_unit_melee_damage_event_definition::event_payload_decode(
 	match_assert(THIS_FILE, 2893, payload_size==sizeof(struct s_simulation_unit_melee_damage_event_data));
 	match_assert(THIS_FILE, 2894, payload);
 	match_assert(THIS_FILE, 2895, packet);
+#ifdef OPENH2_NATIVE
+	if (!payload || !packet || payload_size != sizeof(struct s_simulation_unit_melee_damage_event_data)) return false;
+#endif
 
 	unit_melee_damage_data->damage_definition_index = simulation_read_definition_index("damage-definition-index", packet);
 	if (packet->read_bool("breakable-surface-exists"))
@@ -2216,6 +2257,9 @@ bool c_simulation_unit_melee_damage_event_definition::event_payload_decode(
 	unit_melee_damage_data->scale = packet->read_quantized_real("scale", k_melee_damage_scale_minimum, k_melee_damage_scale_maximum, 8, false);
 	unit_melee_damage_data->damage_reporting_info = (byte)packet->read_integer("damage-reporting-info", 8);
 
+#ifdef OPENH2_NATIVE
+	success = success && !packet->error_occurred() && oh2_safe_finite_f(unit_melee_damage_data->scale);
+#endif
 	return success;
 }
 
@@ -2407,9 +2451,15 @@ bool c_simulation_unit_melee_initiate_event_definition::event_payload_decode(
 	match_assert(THIS_FILE, 3155, payload_size==sizeof(struct s_simulation_unit_melee_initiate_event_data));
 	match_assert(THIS_FILE, 3156, payload);
 	match_assert(THIS_FILE, 3157, packet);
+#ifdef OPENH2_NATIVE
+	if (!payload || !packet || payload_size != sizeof(struct s_simulation_unit_melee_initiate_event_data)) return false;
+#endif
 
 	unit_melee_initiate_data->player_melee_type = (short)packet->read_integer("melee-type", 2);
 	success = success && unit_melee_initiate_data->player_melee_type > _unit_melee_player_type_none && unit_melee_initiate_data->player_melee_type < k_unit_melee_player_type_count;
+#ifdef OPENH2_NATIVE
+	success = success && !packet->error_occurred();
+#endif
 
 	return success;
 }
@@ -2558,6 +2608,9 @@ bool c_simulation_vehicle_flip_event_definition::event_payload_decode(
 	match_assert(THIS_FILE, 3351, payload_size==0);
 	match_assert(THIS_FILE, 3352, payload==NULL);
 	match_assert(THIS_FILE, 3353, packet);
+#ifdef OPENH2_NATIVE
+	if (payload_size != 0 || payload != NULL || !packet || packet->error_occurred()) return false;
+#endif
 
 	return true;
 }
@@ -2715,10 +2768,17 @@ bool c_simulation_vehicle_trick_event_definition::event_payload_decode(
 
 	match_assert(THIS_FILE, 3556, payload_size==sizeof(s_simulation_vehicle_trick_event_data));
 	match_assert(THIS_FILE, 3557, packet);
+#ifdef OPENH2_NATIVE
+	if (!payload || !packet || payload_size != sizeof(s_simulation_vehicle_trick_event_data)) return false;
+#endif
 
 	simulation_vehicle_trick_event_data->vehicle_trick_type = (e_vehicle_trick_type)packet->read_integer("vehicle-trick-type", 2);
 
+#ifdef OPENH2_NATIVE
+	return !packet->error_occurred();
+#else
 	return true;
+#endif
 }
 
 bool c_simulation_vehicle_trick_event_definition::apply_game_event(
@@ -2872,6 +2932,9 @@ bool c_simulation_unit_pickup_event_definition::event_payload_decode(
 
 	match_assert(THIS_FILE, 3776, payload_size == c_simulation_unit_pickup_event_definition::payload_size());
 	match_assert(THIS_FILE, 3777, packet);
+#ifdef OPENH2_NATIVE
+	if (!payload || !packet || payload_size != c_simulation_unit_pickup_event_definition::payload_size()) return false;
+#endif
 
 	simulation_unit_pickup_event_data->pickup_type = (short)packet->read_integer("unit-pickup-type", 3);
 	simulation_unit_pickup_event_data->definition_index = simulation_read_definition_index("unit-pickup-definition-index", packet);
@@ -2880,7 +2943,11 @@ bool c_simulation_unit_pickup_event_definition::event_payload_decode(
 		packet->read_raw_data("count", &simulation_unit_pickup_event_data->count, SIZEOF_BITS(simulation_unit_pickup_event_data->count));
 	}
 
+#ifdef OPENH2_NATIVE
+	return !packet->error_occurred();
+#else
 	return true;
+#endif
 }
 
 bool c_simulation_unit_pickup_event_definition::apply_game_event(

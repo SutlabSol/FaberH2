@@ -2,6 +2,7 @@
 
 #if !defined(OPENH2_UNIT_TEST)
 #include "http_client.h"
+#include "../platform/faberlive_profile.h"
 #include "port/port_runtime.h"
 #endif
 
@@ -592,6 +593,7 @@ void oh2_telemetry_flush_async(void)
 #if defined(OPENH2_UNIT_TEST)
 	return;
 #else
+	if (oh2_faberlive_is_offline_mode()) return;
 	std::lock_guard<std::mutex> lk(g_tel.mtx);
 	if (!g_tel.api_url[0] || !telemetry_url_allowed(g_tel.api_url)) return;
 	std::string url = g_tel.api_url;
@@ -617,6 +619,7 @@ void oh2_telemetry_flush_async(void)
 					p = std::move(g_tel.pending_payload);
 					g_tel.flush_pending = false;
 				}
+				if (oh2_faberlive_is_offline_mode()) continue;
 				oh2_http_response resp;
 				bool ok = oh2_http_request(
 					"POST",

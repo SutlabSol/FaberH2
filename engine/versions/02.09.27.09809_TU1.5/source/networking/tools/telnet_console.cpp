@@ -100,6 +100,9 @@ void telnet_console_transport_shutdown(
 void telnet_console_dispose(
 	void)
 {
+#if defined(OPENH2_NATIVE) && !defined(OPENH2_ENABLE_DEV_TOOLS)
+	return;
+#endif
 	if (g_telnet_console.initialized)
 	{
 		if (g_telnet_console.listening_endpoint != NULL)
@@ -202,6 +205,9 @@ void telnet_console_process(
 void telnet_console_print(
 	char *string)
 {
+#if defined(OPENH2_NATIVE) && !defined(OPENH2_ENABLE_DEV_TOOLS)
+	return;
+#endif
 	if (g_telnet_console.initialized && string != NULL && string[0] != '\0' && !g_in_telnet_console_print)
 	{
 		g_in_telnet_console_print = true;

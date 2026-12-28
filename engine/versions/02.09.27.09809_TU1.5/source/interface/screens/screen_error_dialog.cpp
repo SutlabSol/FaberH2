@@ -237,6 +237,9 @@ c_screen_error_dialog::c_screen_error_dialog(
 	m_ok_text(),
 	m_cancel_text(),
 	m_update_callback(NULL)
+#ifdef OPENH2_NATIVE
+	, m_is_quit_prompt(false)
+#endif
 {
 	m_default_button.set_raw_value(_default_error_button_none);
 }
@@ -363,10 +366,12 @@ void c_screen_error_dialog::set_error(e_ui_error error_code, e_error_display_dat
 	if (g_next_error_dialog_is_quit_prompt)
 	{
 		g_next_error_dialog_is_quit_prompt = false;
+		m_is_quit_prompt = true;
 		m_title.set(L"QUIT");
 		m_message.set(L"Are you sure you want to quit Halo 2?");
 		m_ok_text.set(L"Quit");
 		m_cancel_text.set(L"Cancel");
+		m_default_button.set_raw_value(_default_error_button_ok);
 	}
 #endif
 }

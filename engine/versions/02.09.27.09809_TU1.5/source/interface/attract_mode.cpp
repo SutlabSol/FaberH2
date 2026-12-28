@@ -39,6 +39,10 @@ static dword g_attract_mode_countdown_length = k_default_attract_mode_countdown_
 
 bool attract_mode_should_start()
 {
+#ifdef OPENH2_NATIVE
+	/* port: never auto-launch idle ffmpeg Bink attract movies on native builds (prevents grey hang) */
+	return false;
+#endif
 	bool start_attract_mode = false;
 	bool at_main_menu = game_in_progress() && game_is_ui_shell();
 	bool is_main_menu;
@@ -181,5 +185,5 @@ bool attract_mode_get_movie_path(char const *movie_name, c_static_string<256> *o
 		}
 	}
 
-	return true;
+	return success;
 }

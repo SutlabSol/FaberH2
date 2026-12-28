@@ -25,6 +25,9 @@
 #include "interface/interface.h"
 #include "interface/new_hud.h"
 #include "interface/new_hud_draw.h"
+#include "interface/user_interface.h"
+#include "interface/user_interface_channel.h"
+#include "interface/user_interface_controller.h"
 #include "main/main_game.h"
 #include "math/real_math.h"
 #include "models/model_skinning.h"
@@ -38,9 +41,14 @@
 #include "objects/widgets/widgets.h"
 #include "physics/breakable_surfaces.h"
 #include "physics/collisions.h"
+#include "port/cache_safety_helpers.h"
 #include "port/mcc_content.h"
 #include "port/port_runtime.h"
+#include <exception>
+#include "../config/options_overlay.h"
+#include "../networking/master_browser.h"
 #include "../networking/mp_sync.h"
+#include "../platform/faberlive_profile.h"
 #include "rasterizer/rasterizer.h"
 #include "rasterizer/rasterizer_cinematics.h"
 #include "rasterizer/rasterizer_decals.h"
@@ -207,7 +215,7 @@ static bool g_qpc_main_time_inited = false;
 bool port_use_high_precision_frame_time(void)
 {
 	port_config const *cfg = port_get_config();
-	if (!cfg || cfg->headless) return false;
+	if (!cfg) return false;
 	return (cfg->fps_cap != 30) || cfg->frame_interpolation;
 }
 
@@ -226,6 +234,12 @@ void port_qpc_reset(void)
 
 double port_qpc_step_seconds(void)
 {
+	port_config const *cfg = port_get_config();
+	if (cfg && cfg->headless && (cfg->fps_cap > 30 || cfg->frame_interpolation))
+	{
+		int rate = (cfg->fps_cap > 30) ? cfg->fps_cap : 60;
+		return 1.0 / (double)rate;
+	}
 	if (!g_qpc_inited)
 	{
 		QueryPerformanceFrequency(&g_qpc_freq);
@@ -261,6 +275,8 @@ struct s_cam_interp_state
 	real_matrix4x3 curr_w2v;
 	bool prev_has_pivot;
 	bool curr_has_pivot;
+	bool prev_third_person;
+	bool curr_third_person;
 	long prev_unit_index;
 	long curr_unit_index;
 	real_point3d prev_pivot;
@@ -285,6 +301,9 @@ struct s_world_xform_interp_entry
 {
 	long prev_tick;
 	long curr_tick;
+	long object_index;
+	float prev_scale;
+	float curr_scale;
 	oh2_interp_mat4x3 prev_m;
 	oh2_interp_mat4x3 curr_m;
 };
@@ -292,11 +311,86 @@ static std::unordered_map<uint64_t, s_world_xform_interp_entry> g_world_xform_in
 static real_matrix4x3 g_world_xform_blend_scratch;
 static long g_wx_prune_last_tick = -1;
 
-static real_matrix4x3 const *maybe_interpolate_world_xform(uint64_t key, real_matrix4x3 const *src, bool cam_local = false)
+struct s_obj_origin_interp_entry
+{
+	long prev_tick;
+	long curr_tick;
+	oh2_interp_vec3 prev_pos;
+	oh2_interp_vec3 curr_pos;
+};
+static std::unordered_map<uint32_t, s_obj_origin_interp_entry> g_obj_origin_interp_cache;
+static long g_obj_origin_prune_last_tick = -1;
+
+struct s_dyn_light_interp_entry
+{
+	long prev_tick;
+	long curr_tick;
+	long attached_object_index;
+	oh2_interp_vec3 prev_pos;
+	oh2_interp_vec3 curr_pos;
+	oh2_interp_vec3 prev_fwd;
+	oh2_interp_vec3 curr_fwd;
+};
+static std::unordered_map<uint32_t, s_dyn_light_interp_entry> g_dyn_light_interp_cache;
+static long g_dyn_light_prune_last_tick = -1;
+static long g_active_attachment_object_index = NONE;
+
+static void record_object_origin_for_interp(long object_index)
+{
+	port_config const *cfg = port_get_config();
+	if (object_index == NONE || !cfg || !cfg->frame_interpolation || cfg->fps_cap == 30 || !game_in_progress())
+		return;
+	object_datum const *obj = object_try_and_get(object_index);
+	if (!obj || obj->object.flags.test(_object_hidden_bit))
+		return;
+
+	long cur_tick = game_time_get();
+	if (cur_tick != g_obj_origin_prune_last_tick)
+	{
+		g_obj_origin_prune_last_tick = cur_tick;
+		for (auto it = g_obj_origin_interp_cache.begin(); it != g_obj_origin_interp_cache.end(); )
+		{
+			if (abs(cur_tick - it->second.curr_tick) > 16 || cur_tick < it->second.curr_tick)
+				it = g_obj_origin_interp_cache.erase(it);
+			else
+				++it;
+		}
+	}
+
+	real_point3d origin = {};
+	object_get_origin(object_index, &origin);
+	oh2_interp_vec3 p = { origin.x, origin.y, origin.z };
+	uint32_t key = (uint32_t)object_index;
+	auto it = g_obj_origin_interp_cache.find(key);
+	if (it == g_obj_origin_interp_cache.end())
+	{
+		s_obj_origin_interp_entry e = {};
+		e.prev_tick = e.curr_tick = cur_tick;
+		e.prev_pos = e.curr_pos = p;
+		g_obj_origin_interp_cache[key] = e;
+	}
+	else if (it->second.curr_tick != cur_tick)
+	{
+		oh2_interp_vec3 zf = { 1.0f, 0.0f, 0.0f };
+		bool cut = oh2_frame_interp_is_cut(it->second.curr_pos, p, zf, zf, it->second.curr_tick, cur_tick, k_oh2_interp_world_max_dist_sq, -2.0f);
+		it->second.prev_pos = cut ? p : it->second.curr_pos;
+		it->second.curr_pos = p;
+		it->second.prev_tick = it->second.curr_tick;
+		it->second.curr_tick = cur_tick;
+	}
+}
+
+static real_matrix4x3 const *maybe_interpolate_world_xform(uint64_t key, real_matrix4x3 const *src, bool cam_local = false, long object_index = NONE)
 {
 	port_config const *cfg = port_get_config();
 	if (key == 0 || !src || !cfg || !cfg->frame_interpolation || cfg->fps_cap == 30 || !game_in_progress())
 		return src;
+	if (!cam_local && object_index != NONE)
+	{
+		object_datum const *obj = object_try_and_get(object_index);
+		if (obj && obj->object.flags.test(_object_hidden_bit))
+			return src;
+	}
 	long cur_tick = game_time_get();
 	if (cur_tick != g_wx_prune_last_tick)
 	{
@@ -314,6 +408,7 @@ static real_matrix4x3 const *maybe_interpolate_world_xform(uint64_t key, real_ma
 	m.left[0] = src->matrix3x3.left.i;   m.left[1] = src->matrix3x3.left.j;   m.left[2] = src->matrix3x3.left.k;
 	m.up[0] = src->matrix3x3.up.i;       m.up[1] = src->matrix3x3.up.j;       m.up[2] = src->matrix3x3.up.k;
 	m.pos[0] = src->position.x;          m.pos[1] = src->position.y;          m.pos[2] = src->position.z;
+	float m_scale = src->scale;
 
 	oh2_interp_vec3 c_raw = {}, c_interp = {}, c_f = {}, c_l = {}, c_u = {};
 	if (cam_local)
@@ -331,9 +426,12 @@ static real_matrix4x3 const *maybe_interpolate_world_xform(uint64_t key, real_ma
 	}
 
 	s_world_xform_interp_entry &e = g_world_xform_interp_cache[key];
-	if (e.curr_tick == 0 && e.prev_tick == 0)
+	if ((e.curr_tick == 0 && e.prev_tick == 0) || (object_index != NONE && e.object_index != object_index))
 	{
-		e.prev_m = m; e.curr_m = m; e.prev_tick = e.curr_tick = cur_tick;
+		e.prev_m = m; e.curr_m = m;
+		e.prev_scale = e.curr_scale = m_scale;
+		e.prev_tick = e.curr_tick = cur_tick;
+		e.object_index = object_index;
 	}
 	else if (e.curr_tick != cur_tick)
 	{
@@ -341,20 +439,24 @@ static real_matrix4x3 const *maybe_interpolate_world_xform(uint64_t key, real_ma
 		oh2_interp_vec3 p1 = { m.pos[0], m.pos[1], m.pos[2] };
 		oh2_interp_vec3 f0 = { e.curr_m.fwd[0], e.curr_m.fwd[1], e.curr_m.fwd[2] };
 		oh2_interp_vec3 f1 = { m.fwd[0], m.fwd[1], m.fwd[2] };
-		float max_d2 = cam_local ? 1.0f : 4.0f;
+		float max_d2 = cam_local ? k_oh2_interp_cam_local_max_dist_sq : k_oh2_interp_world_max_dist_sq;
 		bool cut = oh2_frame_interp_is_cut(p0, p1, f0, f1, e.curr_tick, cur_tick, max_d2, -2.0f);
 		e.prev_m = cut ? m : e.curr_m;
+		e.prev_scale = cut ? m_scale : e.curr_scale;
 		e.curr_m = m;
+		e.curr_scale = m_scale;
 		e.prev_tick = e.curr_tick;
 		e.curr_tick = cur_tick;
+		e.object_index = object_index;
 	}
 	if (g_interp_alpha >= 0.999f || (e.prev_tick == e.curr_tick && !(cam_local && g_active_cam_interp_valid)))
 		return src;
 
 	oh2_interp_mat4x3 bm = (e.prev_tick != e.curr_tick) ? e.curr_m : m;
+	float bscale = m_scale;
 	if (e.prev_tick != e.curr_tick)
 	{
-		oh2_frame_interp_blend_mat4x3(e.prev_m, e.curr_m, g_interp_alpha, &bm);
+		oh2_frame_interp_blend_mat4x3_ex(e.prev_m, e.prev_scale, e.curr_m, e.curr_scale, g_interp_alpha, &bm, &bscale);
 	}
 	if (cam_local)
 	{
@@ -366,7 +468,7 @@ static real_matrix4x3 const *maybe_interpolate_world_xform(uint64_t key, real_ma
 	g_world_xform_blend_scratch.matrix3x3.left = { bm.left[0], bm.left[1], bm.left[2] };
 	g_world_xform_blend_scratch.matrix3x3.up = { bm.up[0], bm.up[1], bm.up[2] };
 	g_world_xform_blend_scratch.position = { bm.pos[0], bm.pos[1], bm.pos[2] };
-	g_world_xform_blend_scratch.scale = src->scale;
+	g_world_xform_blend_scratch.scale = bscale;
 	return &g_world_xform_blend_scratch;
 }
 
@@ -374,6 +476,7 @@ struct s_skin_interp_entry
 {
 	long prev_tick;
 	long curr_tick;
+	long object_index;
 	std::vector<s_model_skinning_matrix> prev_mats;
 	std::vector<s_model_skinning_matrix> curr_mats;
 };
@@ -400,60 +503,11 @@ static void interp_to_skin_mat(oh2_interp_skin_mat const &in, s_model_skinning_m
 
 static void blend_skinning_matrix(s_model_skinning_matrix const &a, s_model_skinning_matrix const &b, float t, s_model_skinning_matrix *out)
 {
-	float s = 1.0f - t;
-	/* Lerp translation directly */
-	out->x.l = a.x.l * s + b.x.l * t;
-	out->y.l = a.y.l * s + b.y.l * t;
-	out->z.l = a.z.l * s + b.z.l * t;
-
-	/* Linearly blend 3x3 rows then Gram-Schmidt orthonormalize while preserving average uniform scale. */
-	float r0x = a.x.i * s + b.x.i * t, r0y = a.x.j * s + b.x.j * t, r0z = a.x.k * s + b.x.k * t;
-	float r1x = a.y.i * s + b.y.i * t, r1y = a.y.j * s + b.y.j * t, r1z = a.y.k * s + b.y.k * t;
-	float r2x = a.z.i * s + b.z.i * t, r2y = a.z.j * s + b.z.j * t, r2z = a.z.k * s + b.z.k * t;
-
-	float la0 = sqrtf(a.x.i * a.x.i + a.x.j * a.x.j + a.x.k * a.x.k);
-	float lb0 = sqrtf(b.x.i * b.x.i + b.x.j * b.x.j + b.x.k * b.x.k);
-	if (!_finite(la0)) la0 = 0.0f;
-	if (!_finite(lb0)) lb0 = 0.0f;
-	if (la0 <= 1e-4f && lb0 <= 1e-4f)
-	{
-		out->x.i = 0.0f; out->x.j = 0.0f; out->x.k = 0.0f;
-		out->y.i = 0.0f; out->y.j = 0.0f; out->y.k = 0.0f;
-		out->z.i = 0.0f; out->z.j = 0.0f; out->z.k = 0.0f;
-		return;
-	}
-	float avg_scale = la0 * s + lb0 * t;
-	if (!(_finite(avg_scale) && avg_scale >= 0.0f)) avg_scale = 0.0f;
-
-	float l0 = sqrtf(r0x * r0x + r0y * r0y + r0z * r0z);
-	if (l0 > 1e-5f)
-	{
-		float inv0 = 1.0f / l0;
-		r0x *= inv0; r0y *= inv0; r0z *= inv0;
-		float d01 = r0x * r1x + r0y * r1y + r0z * r1z;
-		r1x -= d01 * r0x; r1y -= d01 * r0y; r1z -= d01 * r0z;
-		float l1 = sqrtf(r1x * r1x + r1y * r1y + r1z * r1z);
-		if (l1 > 1e-5f)
-		{
-			float inv1 = 1.0f / l1;
-			r1x *= inv1; r1y *= inv1; r1z *= inv1;
-			float c2x = r0y * r1z - r0z * r1y;
-			float c2y = r0z * r1x - r0x * r1z;
-			float c2z = r0x * r1y - r0y * r1x;
-			if (c2x * r2x + c2y * r2y + c2z * r2z < 0.0f)
-			{
-				c2x = -c2x; c2y = -c2y; c2z = -c2z;
-			}
-			r2x = c2x; r2y = c2y; r2z = c2z;
-			r0x *= avg_scale; r0y *= avg_scale; r0z *= avg_scale;
-			r1x *= avg_scale; r1y *= avg_scale; r1z *= avg_scale;
-			r2x *= avg_scale; r2y *= avg_scale; r2z *= avg_scale;
-		}
-	}
-
-	out->x.i = r0x; out->x.j = r0y; out->x.k = r0z;
-	out->y.i = r1x; out->y.j = r1y; out->y.k = r1z;
-	out->z.i = r2x; out->z.j = r2y; out->z.k = r2z;
+	oh2_interp_skin_mat ma, mb, mr;
+	skin_mat_to_interp(a, &ma);
+	skin_mat_to_interp(b, &mb);
+	oh2_frame_interp_blend_skin_mat(ma, mb, t, &mr);
+	interp_to_skin_mat(mr, out);
 }
 
 static s_model_skinning_matrix const *maybe_interpolate_skinning_mats(
@@ -462,11 +516,18 @@ static s_model_skinning_matrix const *maybe_interpolate_skinning_mats(
 	long count,
 	s_model_skinning_matrix *single_scratch = NULL,
 	std::vector<s_model_skinning_matrix> *vec_scratch = NULL,
-	bool cam_local = false)
+	bool cam_local = false,
+	long object_index = NONE)
 {
 	port_config const *cfg = port_get_config();
 	if (cache_key == 0 || !cfg || !cfg->frame_interpolation || cfg->fps_cap == 30 || !src_mats || count <= 0 || count > 256 || !game_in_progress())
 		return src_mats;
+	if (!cam_local && object_index != NONE)
+	{
+		object_datum const *obj = object_try_and_get(object_index);
+		if (obj && obj->object.flags.test(_object_hidden_bit))
+			return src_mats;
+	}
 
 	long cur_tick = game_time_get();
 	if (cur_tick != g_skin_prune_last_tick)
@@ -505,21 +566,21 @@ static s_model_skinning_matrix const *maybe_interpolate_skinning_mats(
 	}
 
 	s_skin_interp_entry &e = g_skin_interp_cache[cache_key];
-	if (e.curr_mats.size() != (size_t)count)
+	if (e.curr_mats.size() != (size_t)count || (object_index != NONE && e.object_index != object_index))
 	{
 		e.prev_mats.assign(in_mats, in_mats + count);
 		e.curr_mats.assign(in_mats, in_mats + count);
 		e.prev_tick = cur_tick;
 		e.curr_tick = cur_tick;
+		e.object_index = object_index;
 	}
 	else if (e.curr_tick != cur_tick)
 	{
-		float dx = in_mats[0].x.l - e.curr_mats[0].x.l;
-		float dy = in_mats[0].y.l - e.curr_mats[0].y.l;
-		float dz = in_mats[0].z.l - e.curr_mats[0].z.l;
-		float max_d2 = cam_local ? 1.0f : 4.0f;
-		bool cut = (dx * dx + dy * dy + dz * dz > max_d2) || (abs(cur_tick - e.curr_tick) > 2) || (cur_tick < e.curr_tick);
-		if (cut)
+		/* Tick jump/revert snaps all nodes; otherwise per-node cut checks happen during blending
+		 * (aligned with upstream 1.3248.0.0 halo_frame_interpolator.cpp).
+		 */
+		bool tick_cut = (abs(cur_tick - e.curr_tick) > 2) || (cur_tick < e.curr_tick);
+		if (tick_cut)
 		{
 			e.prev_mats.assign(in_mats, in_mats + count);
 		}
@@ -530,34 +591,45 @@ static s_model_skinning_matrix const *maybe_interpolate_skinning_mats(
 		e.curr_mats.assign(in_mats, in_mats + count);
 		e.prev_tick = e.curr_tick;
 		e.curr_tick = cur_tick;
+		e.object_index = object_index;
 	}
 
 	if (g_interp_alpha >= 0.999f || (e.prev_tick == e.curr_tick && !(cam_local && g_active_cam_interp_valid)))
 		return src_mats;
 
-	auto finish_mat = [&](s_model_skinning_matrix const &local_or_world, s_model_skinning_matrix *out)
+	float const max_d2 = cam_local ? k_oh2_interp_cam_local_max_dist_sq : k_oh2_interp_world_max_dist_sq;
+	auto blend_node = [&](long idx, s_model_skinning_matrix *dst)
 	{
-		if (cam_local)
+		s_model_skinning_matrix tmp;
+		if (e.prev_tick != e.curr_tick)
 		{
-			oh2_interp_skin_mat lm, wm;
-			skin_mat_to_interp(local_or_world, &lm);
-			oh2_frame_interp_cam_local_to_world_skin_mat(c_interp, c_f, c_l, c_u, lm, &wm);
-			interp_to_skin_mat(wm, out);
+			float p0[3] = { e.prev_mats[idx].x.l, e.prev_mats[idx].y.l, e.prev_mats[idx].z.l };
+			float p1[3] = { e.curr_mats[idx].x.l, e.curr_mats[idx].y.l, e.curr_mats[idx].z.l };
+			if (oh2_frame_interp_node_is_cut(p0, p1, max_d2))
+				tmp = e.curr_mats[idx];
+			else
+				blend_skinning_matrix(e.prev_mats[idx], e.curr_mats[idx], g_interp_alpha, &tmp);
 		}
 		else
 		{
-			*out = local_or_world;
+			tmp = in_mats[idx];
+		}
+		if (cam_local)
+		{
+			oh2_interp_skin_mat lm, wm;
+			skin_mat_to_interp(tmp, &lm);
+			oh2_frame_interp_cam_local_to_world_skin_mat(c_interp, c_f, c_l, c_u, lm, &wm);
+			interp_to_skin_mat(wm, dst);
+		}
+		else
+		{
+			*dst = tmp;
 		}
 	};
 
 	if (count == 1 && single_scratch != NULL)
 	{
-		s_model_skinning_matrix tmp;
-		if (e.prev_tick != e.curr_tick)
-			blend_skinning_matrix(e.prev_mats[0], e.curr_mats[0], g_interp_alpha, &tmp);
-		else
-			tmp = in_mats[0];
-		finish_mat(tmp, single_scratch);
+		blend_node(0, single_scratch);
 		return single_scratch;
 	}
 
@@ -565,14 +637,96 @@ static s_model_skinning_matrix const *maybe_interpolate_skinning_mats(
 	out_vec.resize((size_t)count);
 	for (long i = 0; i < count; i++)
 	{
-		s_model_skinning_matrix tmp;
-		if (e.prev_tick != e.curr_tick)
-			blend_skinning_matrix(e.prev_mats[i], e.curr_mats[i], g_interp_alpha, &tmp);
-		else
-			tmp = in_mats[i];
-		finish_mat(tmp, &out_vec[i]);
+		blend_node(i, &out_vec[i]);
 	}
 	return out_vec.data();
+}
+
+/* Batch 2 runtime interpolation hooks declared in port/port_runtime.h. */
+void port_interp_invalidate_object(long object_index)
+{
+	if (object_index == NONE) return;
+	g_obj_origin_interp_cache.erase((uint32_t)object_index);
+	for (auto it = g_world_xform_interp_cache.begin(); it != g_world_xform_interp_cache.end(); )
+	{
+		if (it->second.object_index == object_index)
+			it = g_world_xform_interp_cache.erase(it);
+		else
+			++it;
+	}
+	for (auto it = g_skin_interp_cache.begin(); it != g_skin_interp_cache.end(); )
+	{
+		if (it->second.object_index == object_index)
+			it = g_skin_interp_cache.erase(it);
+		else
+			++it;
+	}
+	for (auto it = g_dyn_light_interp_cache.begin(); it != g_dyn_light_interp_cache.end(); )
+	{
+		if (it->second.attached_object_index == object_index)
+			it = g_dyn_light_interp_cache.erase(it);
+		else
+			++it;
+	}
+}
+
+void port_interp_clear_all(void)
+{
+	reset_all_cam_interp();
+	g_skin_interp_cache.clear();
+	g_world_xform_interp_cache.clear();
+	g_obj_origin_interp_cache.clear();
+	g_dyn_light_interp_cache.clear();
+	g_active_attachment_object_index = NONE;
+}
+
+bool port_interp_get_object_origin(long object_index, float out_origin[3])
+{
+	if (!out_origin || object_index == NONE) return false;
+	port_config const *cfg = port_get_config();
+	if (!cfg || !cfg->frame_interpolation || cfg->fps_cap == 30 || !game_in_progress() || g_interp_alpha >= 0.999f)
+		return false;
+	auto it = g_obj_origin_interp_cache.find((uint32_t)object_index);
+	if (it == g_obj_origin_interp_cache.end() || it->second.prev_tick == it->second.curr_tick)
+		return false;
+	float t = g_interp_alpha, s = 1.0f - t;
+	out_origin[0] = it->second.prev_pos.x * s + it->second.curr_pos.x * t;
+	out_origin[1] = it->second.prev_pos.y * s + it->second.curr_pos.y * t;
+	out_origin[2] = it->second.prev_pos.z * s + it->second.curr_pos.z * t;
+	return true;
+}
+
+bool port_interp_get_object_delta(long object_index, float out_delta[3])
+{
+	if (!out_delta || object_index == NONE) return false;
+	out_delta[0] = out_delta[1] = out_delta[2] = 0.0f;
+	port_config const *cfg = port_get_config();
+	if (!cfg || !cfg->frame_interpolation || cfg->fps_cap == 30 || !game_in_progress() || g_interp_alpha >= 0.999f)
+		return false;
+	auto it = g_obj_origin_interp_cache.find((uint32_t)object_index);
+	if (it == g_obj_origin_interp_cache.end() || it->second.prev_tick == it->second.curr_tick)
+		return false;
+	float back = 1.0f - g_interp_alpha;
+	out_delta[0] = -back * (it->second.curr_pos.x - it->second.prev_pos.x);
+	out_delta[1] = -back * (it->second.curr_pos.y - it->second.prev_pos.y);
+	out_delta[2] = -back * (it->second.curr_pos.z - it->second.prev_pos.z);
+	return true;
+}
+
+bool port_interp_get_light_position(long light_index, float out_position[3])
+{
+	if (!out_position || light_index == NONE) return false;
+	port_config const *cfg = port_get_config();
+	if (!cfg || !cfg->frame_interpolation || cfg->fps_cap == 30 || !game_in_progress() || g_interp_alpha >= 0.999f)
+		return false;
+	auto it = g_dyn_light_interp_cache.find((uint32_t)light_index);
+	if (it == g_dyn_light_interp_cache.end() || it->second.prev_tick == it->second.curr_tick)
+		return false;
+	float t = g_interp_alpha, s = 1.0f - t;
+	out_position[0] = it->second.prev_pos.x * s + it->second.curr_pos.x * t;
+	out_position[1] = it->second.prev_pos.y * s + it->second.curr_pos.y * t;
+	out_position[2] = it->second.prev_pos.z * s + it->second.curr_pos.z * t;
+	return true;
 }
 
 /* ---------- Bitmap -> Vulkan texture tracking */
@@ -671,6 +825,7 @@ struct s_cached_shader_mat
 	float water_vc0[4];
 	bool is_sun_volume;
 	float sun_vol_tint[4];
+	bool is_fp_scope_lcd;
 	bool skip_render;
 	bool illum_green_mask;
 	bool is_illum_3_channel;
@@ -732,6 +887,245 @@ static bool g_se_active = false;
 static bool g_se_in_prim = false;
 static bool g_se_is_hud_meter = false;
 static uint32_t g_se_hud_mode = 0;
+static bool g_se_is_emblem_quad = false;
+static bool g_se_is_small_emblem_quad = false;
+static int g_faberlive_emblem_vk_tex = 0;
+static bool g_faberlive_emblem_tried = false;
+
+static int rasterizer_get_faberlive_emblem_vk_tex(void)
+{
+	port_config const *cfg = port_get_config();
+	if (!cfg || cfg->xbox_authentic) return 0;
+	if (g_faberlive_emblem_tried) return g_faberlive_emblem_vk_tex;
+	g_faberlive_emblem_tried = true;
+	uint8_t rgba[64 * 64 * 4];
+	if (oh2_faberlive_load_emblem_rgba(rgba))
+	{
+		g_faberlive_emblem_vk_tex = vk_texture_create_or_update(0, 64, 64, rgba, true, false);
+	}
+	return g_faberlive_emblem_vk_tex;
+}
+
+static int g_faberlive_np_vk_tex = 0;
+static int g_faberlive_np_loaded_id = -1;
+static int g_faberlive_rk_vk_tex = 0;
+static int g_faberlive_rk_key = -1;
+
+static int rasterizer_get_faberlive_nameplate_vk_tex(int np_id)
+{
+	if (g_faberlive_np_loaded_id == np_id) return g_faberlive_np_vk_tex;
+	g_faberlive_np_loaded_id = np_id;
+	std::vector<uint8_t> rgba;
+	int w = 0, h = 0;
+	if (oh2_faberlive_load_nameplate_rgba(np_id, &w, &h, &rgba) && w > 0 && h > 0)
+	{
+		g_faberlive_np_vk_tex = vk_texture_create_or_update(g_faberlive_np_vk_tex, w, h, rgba.data(), true, false);
+	}
+	return g_faberlive_np_vk_tex;
+}
+
+static int rasterizer_get_faberlive_rank_vk_tex(int tour, int rank)
+{
+	int key = ((tour & 0xFF) << 8) | (rank & 0xFF);
+	if (g_faberlive_rk_key == key && g_faberlive_rk_vk_tex >= VK_TEX_USER_FIRST) return g_faberlive_rk_vk_tex;
+	g_faberlive_rk_key = key;
+	uint8_t rgba[64 * 64 * 4];
+	oh2_faberlive_generate_rank_shield_rgba(tour, rank, rgba);
+	g_faberlive_rk_vk_tex = vk_texture_create_or_update(g_faberlive_rk_vk_tex, 64, 64, rgba, true, false);
+	return g_faberlive_rk_vk_tex;
+}
+
+static void submit_textured_rect(float fw, float fh, int tex_handle, float x, float y, float w, float h, float u0, float v0, float u1, float v1)
+{
+	vk_ui_quad_cmd q;
+	memset(&q, 0, sizeof(q));
+	q.tex0_handle = tex_handle;
+	q.viewport_w = fw;
+	q.viewport_h = fh;
+	q.blend_mode = VK_BLEND_ALPHA;
+	q.flags = 1u;
+	q.tint0[0] = q.tint0[1] = q.tint0[2] = q.tint0[3] = 1.0f;
+	q.verts[0] = { x,     y,     u0, v0, u0, v0, 1.0f, 1.0f, 1.0f, 1.0f };
+	q.verts[1] = { x + w, y,     u1, v0, u1, v0, 1.0f, 1.0f, 1.0f, 1.0f };
+	q.verts[2] = { x + w, y + h, u1, v1, u1, v1, 1.0f, 1.0f, 1.0f, 1.0f };
+	q.verts[3] = { x,     y + h, u0, v1, u0, v1, 1.0f, 1.0f, 1.0f, 1.0f };
+	vk_renderer_submit_2d_quad(&q);
+}
+
+static void draw_faberlive_main_menu_card(void)
+{
+	port_config const *cfg = port_get_config();
+	if (!cfg || cfg->xbox_authentic) return;
+	if (!game_is_ui_shell()) return;
+	if (oh2_options_is_visible()) return;
+	if (user_interface_active_on_channel_in_window(_user_interface_channel_gameshell_dialog, _console_window)) return;
+	if (!vk_renderer_is_initialized()) return;
+
+	oh2_faberlive_sync_profile_once();
+	s_oh2_faberlive_profile const *fl = oh2_faberlive_get_cached_profile();
+	if (!fl || !fl->has_gamertag || !fl->nameplate_display) return;
+
+	uint32_t win_w = 0, win_h = 0;
+	vk_renderer_get_window_size(&win_w, &win_h);
+	if (win_w < 320 || win_h < 200) return;
+
+	float fw = (float)win_w;
+	float fh = (float)win_h;
+	float s = fh / 640.0f;
+	if (s < 0.70f) s = 0.70f;
+	if (s > 2.50f) s = 2.50f;
+
+	bool is_compact = oh2_browser_is_visible();
+	if (is_compact) return; /* port: hide corner nameplate behind Server Browser header */
+	float np_w = 315.0f * s;
+	float np_h = 45.0f * s;
+	float np_m = 8.0f * s;
+	float x0 = fw - np_m - np_w;
+	float y0 = np_m;
+	if (!is_compact)
+	{
+		if (fl->nameplate_corner == 1) { x0 = np_m; y0 = np_m; }
+		else if (fl->nameplate_corner == 2) { x0 = np_m; y0 = fh - np_m - np_h; }
+		else if (fl->nameplate_corner == 3) { x0 = fw - np_m - np_w; y0 = fh - np_m - np_h; }
+	}
+	else
+	{
+		y0 = 6.0f * s;
+	}
+
+	int np_id = fl->nameplate >= 0 ? fl->nameplate : 0;
+	int np_tex = rasterizer_get_faberlive_nameplate_vk_tex(np_id);
+	int em_tex = rasterizer_get_faberlive_emblem_vk_tex();
+	int rk_tex = rasterizer_get_faberlive_rank_vk_tex(fl->tour, fl->rank);
+	bool animated = oh2_faberlive_nameplate_is_animated(np_id);
+	unsigned long ms = GetTickCount();
+
+	/* Canonical trim color (#3FD0FF, subtle pulse when animated) */
+	float tr = 0x3F / 255.0f, tg = 0xD0 / 255.0f, tb = 1.0f;
+	if (animated && np_tex >= VK_TEX_USER_FIRST)
+	{
+		float pulse = 0.5f + 0.5f * sinf((float)ms * 0.0055f);
+		float t = 0.35f * pulse;
+		tr = tr + (1.0f - tr) * t;
+		tg = tg + (1.0f - tg) * t;
+		tb = tb + (1.0f - tb) * t;
+	}
+
+	/* (a) Full-bleed np_XX.png or clean 4-band navy fallback */
+	if (np_tex >= VK_TEX_USER_FIRST)
+	{
+		submit_textured_rect(fw, fh, np_tex, x0, y0, np_w, np_h, 0.0f, 0.0f, 1.0f, 1.0f);
+	}
+	else
+	{
+		for (int b = 0; b < 4; b++)
+		{
+			float frac = (float)b / 3.0f;
+			float bx = x0 + (np_w * (float)b) * 0.25f;
+			float bw = (b == 3) ? (np_w - (np_w * 0.75f)) : (np_w * 0.25f);
+			float r = (11.0f + (15.0f - 11.0f) * frac) / 255.0f;
+			float g = (24.0f + (46.0f - 24.0f) * frac) / 255.0f;
+			float bl = (40.0f + (64.0f - 40.0f) * frac) / 255.0f;
+			oh2_overlay_draw_rect(fw, fh, bx, y0, bw, np_h, r, g, bl, 0.91f);
+		}
+	}
+
+	/* (b) Live 60 FPS animated nameplate overlays (matches FaberCE / FaberH3) */
+	if (np_tex >= VK_TEX_USER_FIRST && animated && !is_compact)
+	{
+		float cx0 = x0 + 4.0f * s, cy0 = y0 + 1.0f * s, cx1 = x0 + np_w - 1.0f * s, cy1 = y0 + np_h - 1.0f * s;
+		auto draw_clip = [&](float rx, float ry, float rw, float rh, float rr, float gg, float bb, float aa) {
+			float x_a = rx < cx0 ? cx0 : rx;
+			float y_a = ry < cy0 ? cy0 : ry;
+			float x_b = (rx + rw) > cx1 ? cx1 : (rx + rw);
+			float y_b = (ry + rh) > cy1 ? cy1 : (ry + rh);
+			if (x_b > x_a && y_b > y_a) oh2_overlay_draw_rect(fw, fh, x_a, y_a, x_b - x_a, y_b - y_a, rr, gg, bb, aa);
+		};
+		if (np_id == 10 || np_id == 11 || np_id == 57)
+		{
+			float phase = (float)(ms % 2200UL) / 2200.0f;
+			float beam = x0 - 26.0f * s + phase * (np_w + 80.0f * s);
+			for (int k = 0; k < 5; k++)
+				draw_clip(beam - (float)k * 5.0f * s, y0 + (2.0f + (float)k * 8.0f) * s, 18.0f * s, 8.0f * s, 1.0f, 0.70f, 0.22f, 0.20f);
+		}
+		else if (np_id == 12 || np_id == 58)
+		{
+			float sweep = fmodf((float)ms / 2400.0f, 1.0f);
+			float sx = x0 + sweep * np_w;
+			draw_clip(sx - 13.0f * s, cy0, 26.0f * s, cy1 - cy0, np_id == 58 ? 0.39f : 0.28f, np_id == 58 ? 0.97f : 0.91f, np_id == 58 ? 0.28f : 1.0f, 0.32f);
+			draw_clip(sx - 1.5f * s, cy0, 4.0f * s, cy1 - cy0, 1.0f, 1.0f, 1.0f, 0.45f);
+		}
+		else if (np_id == 13 || np_id >= 16)
+		{
+			float p1 = fmodf((float)ms / 2100.0f, 1.0f);
+			float bx = x0 - 32.0f * s + p1 * (np_w + 72.0f * s);
+			draw_clip(bx, cy0, 24.0f * s, cy1 - cy0, 0.60f, 0.45f, 1.0f, 0.20f);
+			draw_clip(bx + 10.0f * s, cy0, 11.0f * s, cy1 - cy0, 0.42f, 0.96f, 1.0f, 0.25f);
+		}
+		else
+		{
+			float phase = (float)(ms % 2800UL) / 2800.0f;
+			float beam = x0 - 30.0f * s + phase * (np_w + 90.0f * s);
+			for (int k = 0; k < 4; k++)
+				draw_clip(beam - (float)k * 4.0f * s, y0 + (2.0f + (float)k * 10.0f) * s, 18.0f * s, 10.0f * s, 1.0f, 1.0f, 1.0f, 0.18f);
+		}
+	}
+
+	/* (c) Readability dark scrim across left 68%, fading smoothly to 88% */
+	float bar_w = (is_compact ? 3.0f : 4.0f) * s;
+	float sc_a = is_compact ? (0x8A / 255.0f) : (0x5C / 255.0f);
+	float sc_end1 = x0 + np_w * 0.68f;
+	oh2_overlay_draw_rect(fw, fh, x0 + bar_w, y0 + s, sc_end1 - (x0 + bar_w), np_h - 2.0f * s, 6.0f / 255.0f, 13.0f / 255.0f, 24.0f / 255.0f, sc_a);
+	float fade_w = np_w * 0.20f;
+	for (int f = 0; f < 6; f++)
+	{
+		float fa = sc_a * (1.0f - ((float)f + 0.5f) / 6.0f);
+		oh2_overlay_draw_rect(fw, fh, sc_end1 + fade_w * (float)f / 6.0f, y0 + s, fade_w / 6.0f + 0.5f, np_h - 2.0f * s,
+			6.0f / 255.0f, 13.0f / 255.0f, 24.0f / 255.0f, fa);
+	}
+
+	/* (d) Left accent bar + crisp 1px outer trim */
+	oh2_overlay_draw_rect(fw, fh, x0, y0, bar_w, np_h, tr, tg, tb, 1.0f);
+	oh2_overlay_draw_rect(fw, fh, x0, y0, np_w, s, tr, tg, tb, 1.0f);
+	oh2_overlay_draw_rect(fw, fh, x0, y0 + np_h - s, np_w, s, tr, tg, tb, 1.0f);
+	oh2_overlay_draw_rect(fw, fh, x0 + np_w - s, y0, s, np_h, tr, tg, tb, 1.0f);
+
+	/* (e) Square composited FaberLive Emblem */
+	float em_sz = (is_compact ? 20.0f : 32.0f) * s;
+	float em_x = x0 + (is_compact ? 7.0f : 9.0f) * s;
+	float em_y = y0 + (np_h - em_sz) * 0.5f;
+	if (em_tex >= VK_TEX_USER_FIRST)
+	{
+		submit_textured_rect(fw, fh, em_tex, em_x, em_y, em_sz, em_sz, 0.0f, 0.0f, 1.0f, 1.0f);
+	}
+
+	/* (f) Heraldic Metallic MCC Rank Shield */
+	float rk_sz = (is_compact ? 18.0f : 27.0f) * s;
+	float rk_x = em_x + em_sz + (is_compact ? 4.0f : 5.0f) * s;
+	float rk_y = y0 + (np_h - rk_sz) * 0.5f;
+	if (rk_tex >= VK_TEX_USER_FIRST)
+	{
+		submit_textured_rect(fw, fh, rk_tex, rk_x, rk_y, rk_sz, rk_sz, 0.0f, 0.0f, 1.0f, 1.0f);
+	}
+
+	/* (g) Drop-shadowed bold white "[CLAN] Gamertag", vertically centered */
+	char label[96];
+	if (fl->clan_tag[0])
+		_snprintf_s(label, sizeof(label), _TRUNCATE, "[%s] %s", fl->clan_tag, fl->gamertag);
+	else
+		_snprintf_s(label, sizeof(label), _TRUNCATE, "%s", fl->gamertag);
+	float txt_scale = (is_compact ? 1.35f : 1.75f) * s;
+	float tx = rk_x + rk_sz + (is_compact ? 5.0f : 7.0f) * s;
+	float ty = y0 + np_h * 0.5f - 6.24f * txt_scale; /* port: center TrueType Segoe UI glyph vertically */
+	extern void oh2_overlay_draw_text_gradient(float vw, float vh, float x, float y, float scale, char const *text,
+		float top_r, float top_g, float top_b, float bot_r, float bot_g, float bot_b, float a);
+	bool connected = oh2_faberlive_is_connected();
+	oh2_overlay_draw_text(fw, fh, tx + 1.2f * s, ty + 1.2f * s, txt_scale, label, 0.02f, 0.03f, 0.06f, 0.88f);
+	if (connected)
+		oh2_overlay_draw_text_gradient(fw, fh, tx, ty, txt_scale, label, 0.96f, 0.99f, 1.00f, 0.48f, 0.74f, 0.96f, 1.0f);
+	else
+		oh2_overlay_draw_text_gradient(fw, fh, tx, ty, txt_scale, label, 0.86f, 0.90f, 0.95f, 0.50f, 0.62f, 0.76f, 0.95f);
+}
 static uint32_t g_se_hud_params[3] = { 0, 0, 0 };
 static float g_se_tint1[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
 static D3DPRIMITIVETYPE g_se_prim_type = D3DPT_TRIANGLESTRIP;
@@ -842,6 +1236,7 @@ static int resolve_bitmap_vk_texture_ex(bitmap_data const *bitmap, bool linear_f
 		}
 	}
 
+	try {
 	uint8_t const *src_pixels = NULL;
 	size_t src_size = 0;
 	int w = bitmap->width;
@@ -881,15 +1276,18 @@ static int resolve_bitmap_vk_texture_ex(bitmap_data const *bitmap, bool linear_f
 		else if (bitmap->pixels_size[0] > 0 && bitmap->pixels_offset[0] != NONE)
 		{
 			long rsz = cache_file_round_up_read_size(bitmap->pixels_size[0]);
-			entry->cached_src_copy.resize((size_t)rsz);
-			long volatile bytes_read = 0;
-			bool volatile done = false;
-			cache_file_read_ex(0, bitmap->pixels_offset[0], rsz, entry->cached_src_copy.data(), &bytes_read, &done,
-				_async_category_cache_file_texture, _async_priority_blocking_generic);
-			if (bytes_read >= bitmap->pixels_size[0])
+			if (oh2_safe_bitmap_read_size(rsz))
 			{
-				src_pixels = entry->cached_src_copy.data();
-				src_size = (size_t)bitmap->pixels_size[0];
+				entry->cached_src_copy.resize((size_t)rsz);
+				long volatile bytes_read = 0;
+				bool volatile done = false;
+				cache_file_read_ex(0, bitmap->pixels_offset[0], rsz, entry->cached_src_copy.data(), &bytes_read, &done,
+					_async_category_cache_file_texture, _async_priority_blocking_generic);
+				if (bytes_read >= bitmap->pixels_size[0])
+				{
+					src_pixels = entry->cached_src_copy.data();
+					src_size = (size_t)bitmap->pixels_size[0];
+				}
 			}
 		}
 
@@ -908,17 +1306,20 @@ static int resolve_bitmap_vk_texture_ex(bitmap_data const *bitmap, bool linear_f
 				if (bitmap->pixels_size[ts] > 0 && bitmap->pixels_offset[ts] != NONE)
 				{
 					long rsz = cache_file_round_up_read_size(bitmap->pixels_size[ts]);
-					entry->cached_src_copy.resize((size_t)rsz);
-					long volatile bytes_read = 0;
-					bool volatile done = false;
-					cache_file_read_ex(0, bitmap->pixels_offset[ts], rsz, entry->cached_src_copy.data(), &bytes_read, &done,
-						_async_category_cache_file_texture, _async_priority_blocking_generic);
-					if (bytes_read >= bitmap->pixels_size[ts])
+					if (oh2_safe_bitmap_read_size(rsz))
 					{
-						src_pixels = entry->cached_src_copy.data();
-						src_size = (size_t)bitmap->pixels_size[ts];
-						mip_shift = ts;
-						break;
+						entry->cached_src_copy.resize((size_t)rsz);
+						long volatile bytes_read = 0;
+						bool volatile done = false;
+						cache_file_read_ex(0, bitmap->pixels_offset[ts], rsz, entry->cached_src_copy.data(), &bytes_read, &done,
+							_async_category_cache_file_texture, _async_priority_blocking_generic);
+						if (bytes_read >= bitmap->pixels_size[ts])
+						{
+							src_pixels = entry->cached_src_copy.data();
+							src_size = (size_t)bitmap->pixels_size[ts];
+							mip_shift = ts;
+							break;
+						}
 					}
 				}
 			}
@@ -944,6 +1345,7 @@ static int resolve_bitmap_vk_texture_ex(bitmap_data const *bitmap, bool linear_f
 		int depth = std::max<int>(1, (int)bitmap->depth >> mip_shift);
 		int cols = 1, rows = 1, aw = 0, ah = 0;
 		vk_bitmap_3d_atlas_dims(w, h, depth, &cols, &rows, &aw, &ah);
+		if (!oh2_safe_bitmap_rgba_dims(aw, ah)) return 0;
 		g_rgba_scratch.assign((size_t)aw * (size_t)ah * 4, 0);
 		if (vk_decode_bitmap_3d_atlas_to_rgba8(bitmap->format, w, h, depth, swizzled, src_pixels, src_size, &cols, &rows, &aw, &ah, g_rgba_scratch.data()))
 		{
@@ -1002,6 +1404,7 @@ static int resolve_bitmap_vk_texture_ex(bitmap_data const *bitmap, bool linear_f
 		}
 	}
 
+	if (!oh2_safe_bitmap_rgba_dims(w, h)) return 0;
 	g_rgba_scratch.assign((size_t)w * (size_t)h * 4, 0);
 
 	/* On original Xbox caches, linear uncompressed bitmaps (e.g. HUD meters/motion sensor)
@@ -1064,6 +1467,12 @@ static int resolve_bitmap_vk_texture_ex(bitmap_data const *bitmap, bool linear_f
 	entry->uploaded_mip_shift = mip_shift;
 	if (mip_shift == 0) entry->mip0_upgrade_attempted = true;
 	return entry->vk_handle;
+	}
+	catch (std::exception const &ex)
+	{
+		port_log("rasterizer: caught C++ exception in resolve_bitmap_vk_texture_ex: %s", ex.what());
+		return 0;
+	}
 }
 
 static int resolve_bitmap_vk_texture(bitmap_data const *bitmap, bool linear_filter, bool wrap)
@@ -1138,17 +1547,20 @@ static int upload_persistent_loading_bitmap(long bitmap_group_index, long sub_in
 			if (bm->pixels_size[ts] > 0 && bm->pixels_offset[ts] != NONE)
 			{
 				long rsz = cache_file_round_up_read_size(bm->pixels_size[ts]);
-				tmp_src.resize((size_t)rsz);
-				long volatile bytes_read = 0;
-				bool volatile done = false;
-				cache_file_read_ex(0, bm->pixels_offset[ts], rsz, tmp_src.data(), &bytes_read, &done,
-					_async_category_cache_file_texture, _async_priority_blocking_generic);
-				if (bytes_read >= bm->pixels_size[ts])
+				if (oh2_safe_bitmap_read_size(rsz))
 				{
-					src_pixels = tmp_src.data();
-					src_size = (size_t)bm->pixels_size[ts];
-					mip_shift = ts;
-					break;
+					tmp_src.resize((size_t)rsz);
+					long volatile bytes_read = 0;
+					bool volatile done = false;
+					cache_file_read_ex(0, bm->pixels_offset[ts], rsz, tmp_src.data(), &bytes_read, &done,
+						_async_category_cache_file_texture, _async_priority_blocking_generic);
+					if (bytes_read >= bm->pixels_size[ts])
+					{
+						src_pixels = tmp_src.data();
+						src_size = (size_t)bm->pixels_size[ts];
+						mip_shift = ts;
+						break;
+					}
 				}
 			}
 		}
@@ -1209,6 +1621,7 @@ static int upload_persistent_loading_bitmap(long bitmap_group_index, long sub_in
 		}
 	}
 
+	if (!oh2_safe_bitmap_rgba_dims(w, h)) return 0;
 	std::vector<uint8_t> rgba((size_t)w * (size_t)h * 4u, 0);
 	uint32_t const *decode_pal = (bm->format == _bitmap_format_p8_bump) ? (uint32_t const *)global_vector_palette : NULL;
 	if (!vk_decode_bitmap_to_rgba8_paletted(bm->format, w, h, swizzled, decode_src, decode_size, decode_pal, rgba.data()))
@@ -1252,6 +1665,7 @@ static int resolve_bitmap_vk_cubemap(bitmap_data const *bitmap)
 		return entry->vk_handle;
 	}
 
+	try {
 	uint8_t const *src_pixels = NULL;
 	size_t src_size = 0;
 	int mip_shift = 0;
@@ -1289,15 +1703,18 @@ static int resolve_bitmap_vk_cubemap(bitmap_data const *bitmap)
 		else if (bitmap->pixels_size[0] > 0 && bitmap->pixels_offset[0] != NONE)
 		{
 			long rsz = cache_file_round_up_read_size(bitmap->pixels_size[0]);
-			entry->cached_src_copy.resize((size_t)rsz);
-			long volatile bytes_read = 0;
-			bool volatile done = false;
-			cache_file_read_ex(0, bitmap->pixels_offset[0], rsz, entry->cached_src_copy.data(), &bytes_read, &done,
-				_async_category_cache_file_texture, _async_priority_blocking_generic);
-			if (bytes_read >= bitmap->pixels_size[0])
+			if (oh2_safe_bitmap_read_size(rsz))
 			{
-				src_pixels = entry->cached_src_copy.data();
-				src_size = (size_t)bitmap->pixels_size[0];
+				entry->cached_src_copy.resize((size_t)rsz);
+				long volatile bytes_read = 0;
+				bool volatile done = false;
+				cache_file_read_ex(0, bitmap->pixels_offset[0], rsz, entry->cached_src_copy.data(), &bytes_read, &done,
+					_async_category_cache_file_texture, _async_priority_blocking_generic);
+				if (bytes_read >= bitmap->pixels_size[0])
+				{
+					src_pixels = entry->cached_src_copy.data();
+					src_size = (size_t)bitmap->pixels_size[0];
+				}
 			}
 		}
 		if (!src_pixels)
@@ -1314,17 +1731,20 @@ static int resolve_bitmap_vk_cubemap(bitmap_data const *bitmap)
 				if (bitmap->pixels_size[ts] > 0 && bitmap->pixels_offset[ts] != NONE)
 				{
 					long rsz = cache_file_round_up_read_size(bitmap->pixels_size[ts]);
-					entry->cached_src_copy.resize((size_t)rsz);
-					long volatile bytes_read = 0;
-					bool volatile done = false;
-					cache_file_read_ex(0, bitmap->pixels_offset[ts], rsz, entry->cached_src_copy.data(), &bytes_read, &done,
-						_async_category_cache_file_texture, _async_priority_blocking_generic);
-					if (bytes_read >= bitmap->pixels_size[ts])
+					if (oh2_safe_bitmap_read_size(rsz))
 					{
-						src_pixels = entry->cached_src_copy.data();
-						src_size = (size_t)bitmap->pixels_size[ts];
-						mip_shift = ts;
-						break;
+						entry->cached_src_copy.resize((size_t)rsz);
+						long volatile bytes_read = 0;
+						bool volatile done = false;
+						cache_file_read_ex(0, bitmap->pixels_offset[ts], rsz, entry->cached_src_copy.data(), &bytes_read, &done,
+							_async_category_cache_file_texture, _async_priority_blocking_generic);
+						if (bytes_read >= bitmap->pixels_size[ts])
+						{
+							src_pixels = entry->cached_src_copy.data();
+							src_size = (size_t)bitmap->pixels_size[ts];
+							mip_shift = ts;
+							break;
+						}
 					}
 				}
 			}
@@ -1334,6 +1754,7 @@ static int resolve_bitmap_vk_cubemap(bitmap_data const *bitmap)
 	if (!src_pixels || src_size < 6) return 0;
 
 	int face_dim = std::max<int>(1, bitmap->width >> mip_shift);
+	if (!oh2_safe_bitmap_rgba_dims(face_dim, face_dim)) return 0;
 	size_t face_rgba_bytes = (size_t)face_dim * (size_t)face_dim * 4;
 	std::vector<uint8_t> faces_buf(face_rgba_bytes * 6, 0);
 	uint8_t const *face_ptrs[6] = {};
@@ -1374,6 +1795,12 @@ static int resolve_bitmap_vk_cubemap(bitmap_data const *bitmap)
 	entry->vk_handle = vk_cubemap_create_or_update(entry->vk_handle, face_dim, face_ptrs);
 	entry->dirty = false;
 	return entry->vk_handle;
+	}
+	catch (std::exception const &ex)
+	{
+		port_log("rasterizer: caught C++ exception in resolve_bitmap_vk_cubemap: %s", ex.what());
+		return 0;
+	}
 }
 
 static int resolve_bitmap_group_vk_cubemap(long bitmap_group_index, long sub_index)
@@ -1585,9 +2012,10 @@ static bool is_finite_float(float v)
 	return _finite(v) != 0;
 }
 
-static bool resolve_gameplay_camera_pivot(int vp_slot, real_point3d *out_pivot, long *out_unit_index)
+static bool resolve_gameplay_camera_pivot(int vp_slot, real_point3d *out_pivot, long *out_unit_index, bool *out_third_person = NULL)
 {
 	if (out_unit_index) *out_unit_index = NONE;
+	if (out_third_person) *out_third_person = false;
 	if (!out_pivot) return false;
 	long user_index = NONE;
 	int seen = 0;
@@ -1607,6 +2035,7 @@ static bool resolve_gameplay_camera_pivot(int vp_slot, real_point3d *out_pivot, 
 	if (user_index == NONE) return false;
 
 	e_director_perspective persp = director_get_perspective(user_index);
+	if (out_third_person) *out_third_person = (persp == _director_perspective_third_person);
 	if (persp == _director_perspective_third_person)
 	{
 		s_unit_camera_info cinfo = {};
@@ -1659,21 +2088,21 @@ static bool build_view_proj_matrix(float out_vp[16], float out_cam_origin[3])
 		long cur_tick = game_time_get();
 		if (game_state_reverted())
 		{
-			reset_all_cam_interp();
-			g_skin_interp_cache.clear();
-			g_world_xform_interp_cache.clear();
+			port_interp_clear_all();
 		}
 		if (!ci.valid)
 		{
 			real_point3d piv = {};
 			long punit = NONE;
-			bool hpiv = (!is_cin) && resolve_gameplay_camera_pivot(vp_slot, &piv, &punit);
+			bool tp = false;
+			bool hpiv = (!is_cin) && resolve_gameplay_camera_pivot(vp_slot, &piv, &punit, &tp);
 			ci.valid = true;
 			ci.prev_tick = ci.curr_tick = cur_tick;
 			ci.prev_pos = ci.curr_pos = render.camera.position;
 			ci.prev_fwd = ci.curr_fwd = render.camera.forward;
 			ci.prev_w2v = ci.curr_w2v = w2v;
 			ci.prev_has_pivot = ci.curr_has_pivot = hpiv;
+			ci.prev_third_person = ci.curr_third_person = tp;
 			ci.prev_unit_index = ci.curr_unit_index = punit;
 			ci.prev_pivot = ci.curr_pivot = piv;
 		}
@@ -1684,26 +2113,39 @@ static bool build_view_proj_matrix(float out_vp[16], float out_cam_origin[3])
 			oh2_interp_vec3 f0 = { ci.curr_fwd.i, ci.curr_fwd.j, ci.curr_fwd.k };
 			oh2_interp_vec3 f1 = { render.camera.forward.i, render.camera.forward.j, render.camera.forward.k };
 			bool cut = oh2_frame_interp_is_cut(p0, p1, f0, f1, ci.curr_tick, cur_tick, 2.25f, 0.80f);
-			ci.prev_w2v = cut ? w2v : ci.curr_w2v;
-			ci.prev_pos = cut ? render.camera.position : ci.curr_pos;
-			ci.prev_fwd = cut ? render.camera.forward : ci.curr_fwd;
+			if (is_cin && cut)
+			{
+				/* Flush object/skin/light caches on hard cinematic camera cuts to prevent single-frame smearing. */
+				g_skin_interp_cache.clear();
+				g_world_xform_interp_cache.clear();
+				g_obj_origin_interp_cache.clear();
+				g_dyn_light_interp_cache.clear();
+			}
+			real_point3d piv = {};
+			long punit = NONE;
+			bool tp = false;
+			bool hpiv = (!is_cin) && resolve_gameplay_camera_pivot(vp_slot, &piv, &punit, &tp);
+			oh2_interp_vec3 pv0 = { ci.curr_pivot.x, ci.curr_pivot.y, ci.curr_pivot.z };
+			oh2_interp_vec3 pv1 = { piv.x, piv.y, piv.z };
+			oh2_interp_vec3 zf = { 1.0f, 0.0f, 0.0f };
+			bool piv_cut = (!ci.curr_has_pivot || !hpiv || ci.curr_unit_index != punit || ci.curr_third_person != tp ||
+				oh2_frame_interp_is_cut(pv0, pv1, zf, zf, ci.curr_tick, cur_tick, 16.0f, -2.0f));
+			bool cam_cut = cut || (!is_cin && ci.curr_third_person != tp) || (!is_cin && tp && piv_cut);
+
+			ci.prev_w2v = cam_cut ? w2v : ci.curr_w2v;
+			ci.prev_pos = cam_cut ? render.camera.position : ci.curr_pos;
+			ci.prev_fwd = cam_cut ? render.camera.forward : ci.curr_fwd;
 			ci.curr_w2v = w2v;
 			ci.curr_pos = render.camera.position;
 			ci.curr_fwd = render.camera.forward;
 
-			real_point3d piv = {};
-			long punit = NONE;
-			bool hpiv = (!is_cin) && resolve_gameplay_camera_pivot(vp_slot, &piv, &punit);
-			oh2_interp_vec3 pv0 = { ci.curr_pivot.x, ci.curr_pivot.y, ci.curr_pivot.z };
-			oh2_interp_vec3 pv1 = { piv.x, piv.y, piv.z };
-			oh2_interp_vec3 zf = { 1.0f, 0.0f, 0.0f };
-			bool piv_cut = (!ci.curr_has_pivot || !hpiv || ci.curr_unit_index != punit ||
-				oh2_frame_interp_is_cut(pv0, pv1, zf, zf, ci.curr_tick, cur_tick, 16.0f, -2.0f));
 			ci.prev_pivot = piv_cut ? piv : ci.curr_pivot;
 			ci.prev_has_pivot = piv_cut ? hpiv : ci.curr_has_pivot;
+			ci.prev_third_person = piv_cut ? tp : ci.curr_third_person;
 			ci.prev_unit_index = piv_cut ? punit : ci.curr_unit_index;
 			ci.curr_pivot = piv;
 			ci.curr_has_pivot = hpiv;
+			ci.curr_third_person = tp;
 			ci.curr_unit_index = punit;
 
 			ci.prev_tick = ci.curr_tick;
@@ -1717,28 +2159,21 @@ static bool build_view_proj_matrix(float out_vp[16], float out_cam_origin[3])
 			real_vector3d u = w2v.matrix3x3.up;
 			if (is_cin)
 			{
-				f = {
-					ci.prev_w2v.matrix3x3.forward.i * s + ci.curr_w2v.matrix3x3.forward.i * t,
-					ci.prev_w2v.matrix3x3.forward.j * s + ci.curr_w2v.matrix3x3.forward.j * t,
-					ci.prev_w2v.matrix3x3.forward.k * s + ci.curr_w2v.matrix3x3.forward.k * t
-				};
-				l = {
-					ci.prev_w2v.matrix3x3.left.i * s + ci.curr_w2v.matrix3x3.left.i * t,
-					ci.prev_w2v.matrix3x3.left.j * s + ci.curr_w2v.matrix3x3.left.j * t,
-					ci.prev_w2v.matrix3x3.left.k * s + ci.curr_w2v.matrix3x3.left.k * t
-				};
-				/* Gram-Schmidt orthonormalize blended view basis and derive translation from interpolated camera position. */
-				float fl = sqrtf(f.i * f.i + f.j * f.j + f.k * f.k);
-				if (fl > 1e-5f) { f.i /= fl; f.j /= fl; f.k /= fl; }
-				float dfl = f.i * l.i + f.j * l.j + f.k * l.k;
-				l.i -= dfl * f.i; l.j -= dfl * f.j; l.k -= dfl * f.k;
-				float ll = sqrtf(l.i * l.i + l.j * l.j + l.k * l.k);
-				if (ll > 1e-5f) { l.i /= ll; l.j /= ll; l.k /= ll; }
-				u = {
-					f.j * l.k - f.k * l.j,
-					f.k * l.i - f.i * l.k,
-					f.i * l.j - f.j * l.i
-				};
+				oh2_interp_quat qa, qb, qout;
+				float a0[3] = { ci.prev_w2v.matrix3x3.forward.i, ci.prev_w2v.matrix3x3.forward.j, ci.prev_w2v.matrix3x3.forward.k };
+				float a1[3] = { ci.prev_w2v.matrix3x3.left.i,    ci.prev_w2v.matrix3x3.left.j,    ci.prev_w2v.matrix3x3.left.k };
+				float a2[3] = { ci.prev_w2v.matrix3x3.up.i,      ci.prev_w2v.matrix3x3.up.j,      ci.prev_w2v.matrix3x3.up.k };
+				float b0[3] = { ci.curr_w2v.matrix3x3.forward.i, ci.curr_w2v.matrix3x3.forward.j, ci.curr_w2v.matrix3x3.forward.k };
+				float b1[3] = { ci.curr_w2v.matrix3x3.left.i,    ci.curr_w2v.matrix3x3.left.j,    ci.curr_w2v.matrix3x3.left.k };
+				float b2[3] = { ci.curr_w2v.matrix3x3.up.i,      ci.curr_w2v.matrix3x3.up.j,      ci.curr_w2v.matrix3x3.up.k };
+				float o0[3], o1[3], o2[3];
+				oh2_frame_interp_mat3_to_quat(a0, a1, a2, &qa);
+				oh2_frame_interp_mat3_to_quat(b0, b1, b2, &qb);
+				oh2_frame_interp_quat_nlerp(qa, qb, t, &qout);
+				oh2_frame_interp_quat_to_mat3(qout, o0, o1, o2);
+				f = { o0[0], o0[1], o0[2] };
+				l = { o1[0], o1[1], o1[2] };
+				u = { o2[0], o2[1], o2[2] };
 				w2v.matrix3x3.forward = f;
 				w2v.matrix3x3.left = l;
 				w2v.matrix3x3.up = u;
@@ -1752,8 +2187,45 @@ static bool build_view_proj_matrix(float out_vp[16], float out_cam_origin[3])
 				w2v.position.y = -(f.j * cam_p.x + l.j * cam_p.y + u.j * cam_p.z);
 				w2v.position.z = -(f.k * cam_p.x + l.k * cam_p.y + u.k * cam_p.z);
 			}
+			else if (ci.prev_has_pivot && ci.curr_has_pivot && ci.prev_third_person && ci.curr_third_person)
+			{
+				/* Third-person / vehicle camera: smoothly interpolate pivot, polar orbit offset, and
+				 * orientation quaternion so vehicle turns arc smoothly at 60+ FPS instead of stepping at 30 Hz. */
+				oh2_interp_vec3 p_pos = { ci.prev_pos.x, ci.prev_pos.y, ci.prev_pos.z };
+				oh2_interp_vec3 p_piv = { ci.prev_pivot.x, ci.prev_pivot.y, ci.prev_pivot.z };
+				oh2_interp_vec3 c_pos = { ci.curr_pos.x, ci.curr_pos.y, ci.curr_pos.z };
+				oh2_interp_vec3 c_piv = { ci.curr_pivot.x, ci.curr_pivot.y, ci.curr_pivot.z };
+				float pf[3] = { ci.prev_w2v.matrix3x3.forward.i, ci.prev_w2v.matrix3x3.forward.j, ci.prev_w2v.matrix3x3.forward.k };
+				float pl[3] = { ci.prev_w2v.matrix3x3.left.i,    ci.prev_w2v.matrix3x3.left.j,    ci.prev_w2v.matrix3x3.left.k };
+				float pu[3] = { ci.prev_w2v.matrix3x3.up.i,      ci.prev_w2v.matrix3x3.up.j,      ci.prev_w2v.matrix3x3.up.k };
+				float cf[3] = { ci.curr_w2v.matrix3x3.forward.i, ci.curr_w2v.matrix3x3.forward.j, ci.curr_w2v.matrix3x3.forward.k };
+				float cl[3] = { ci.curr_w2v.matrix3x3.left.i,    ci.curr_w2v.matrix3x3.left.j,    ci.curr_w2v.matrix3x3.left.k };
+				float cu[3] = { ci.curr_w2v.matrix3x3.up.i,      ci.curr_w2v.matrix3x3.up.j,      ci.curr_w2v.matrix3x3.up.k };
+				oh2_interp_vec3 out_pos = {};
+				float of[3], ol[3], ou[3];
+				if (oh2_frame_interp_blend_third_person_camera(
+					p_pos, p_piv, pf, pl, pu,
+					c_pos, c_piv, cf, cl, cu,
+					g_interp_alpha, &out_pos, of, ol, ou))
+				{
+					f = { of[0], of[1], of[2] };
+					l = { ol[0], ol[1], ol[2] };
+					u = { ou[0], ou[1], ou[2] };
+					w2v.matrix3x3.forward = f;
+					w2v.matrix3x3.left = l;
+					w2v.matrix3x3.up = u;
+					real_point3d cam_p = { out_pos.x, out_pos.y, out_pos.z };
+					cam_origin = cam_p;
+					g_active_cam_interp_valid = true;
+					g_active_cam_interp_pos = cam_p;
+					w2v.position.x = -(f.i * cam_p.x + l.i * cam_p.y + u.i * cam_p.z);
+					w2v.position.y = -(f.j * cam_p.x + l.j * cam_p.y + u.j * cam_p.z);
+					w2v.position.z = -(f.k * cam_p.x + l.k * cam_p.y + u.k * cam_p.z);
+				}
+			}
 			else if (ci.prev_has_pivot && ci.curr_has_pivot)
 			{
+				/* First-person: keep orientation 100% live for zero mouse-look latency. */
 				oh2_interp_vec3 live_p = { render.camera.position.x, render.camera.position.y, render.camera.position.z };
 				oh2_interp_vec3 p_prev = { ci.prev_pivot.x, ci.prev_pivot.y, ci.prev_pivot.z };
 				oh2_interp_vec3 p_curr = { ci.curr_pivot.x, ci.curr_pivot.y, ci.curr_pivot.z };
@@ -2269,6 +2741,16 @@ static s_cached_shader_mat const *resolve_shader_material(long shader_index, lon
 			s_shader_definition const *sh = (s_shader_definition const *)safe_tag_get(SHADER_DEFINITION_TAG, shader_index);
 			if (sh)
 			{
+				/* port: detect Sniper Rifle first-person back LCD scope display shader */
+				{
+					char const *sh_tname = tag_get_name(shader_index);
+					if (sh_tname &&
+						str_contains_ci(sh_tname, "sniper") &&
+						(str_contains_ci(sh_tname, "scope") || str_contains_ci(sh_tname, "screen") || str_contains_ci(sh_tname, "display")))
+					{
+						entry.is_fp_scope_lcd = true;
+					}
+				}
 				entry.is_water = TEST_BIT(sh->flags, _shader_water_bit);
 				s_shader_template const *stem = (sh->shader_template.index != NONE)
 					? (s_shader_template const *)safe_tag_get(SHADER_TEMPLATE_DEFINITION_TAG, sh->shader_template.index) : NULL;
@@ -3900,7 +4382,8 @@ static bool unpack_geometry_section_vertices(
 	std::vector<vk_world_vertex> &out_verts,
 	uint64_t skin_interp_key = 0,
 	bool cam_local_interp = false,
-	bool force_mcc_bounds_decomp = false)
+	bool force_mcc_bounds_decomp = false,
+	long interp_object_index = NONE)
 {
 	out_verts.clear();
 	out_has_vtx_light = false;
@@ -3911,7 +4394,7 @@ static bool unpack_geometry_section_vertices(
 	long vb_count = sec->vertex_buffers.count;
 
 	rasterizer_vertex_buffer const *vb0 = &vbs[0];
-	if (!vb0->base_address || vb0->stride == 0 || vb0->count == 0) return false;
+	if (!vb0->base_address || vb0->stride == 0 || !oh2_safe_vb_vertex_count((long)vb0->count)) return false;
 
 	rasterizer_vertex_buffer const *vb1 = (vb_count > 1 && vbs[1].base_address && vbs[1].stride > 0 && vbs[1].count > 0) ? &vbs[1] : NULL;
 	rasterizer_vertex_buffer const *vb2 = (vb_count > 2 && vbs[2].base_address && vbs[2].stride > 0 && vbs[2].count > 0) ? &vbs[2] : NULL;
@@ -3978,13 +4461,13 @@ static bool unpack_geometry_section_vertices(
 			region_mats = model_skinning_get_region_matrices(skinning, region_index, &region_mat_count);
 			if (region_mats && region_mat_count > 0 && skin_interp_key != 0)
 			{
-				region_mats = maybe_interpolate_skinning_mats(skin_interp_key, region_mats, region_mat_count, NULL, &g_skin_blend_scratch, cam_local_interp);
+				region_mats = maybe_interpolate_skinning_mats(skin_interp_key, region_mats, region_mat_count, NULL, &g_skin_blend_scratch, cam_local_interp, interp_object_index);
 			}
 			if (region_mat_count == 1 && region_mats) rigid_mat = region_mats;
 		}
 		if (!region_mats && skinning->base_node_matrix_count > 0 && skin_interp_key != 0)
 		{
-			base_mats = maybe_interpolate_skinning_mats(skin_interp_key ^ 0xB500ULL, skinning->matrices, skinning->base_node_matrix_count, NULL, &g_base_skin_blend_scratch, cam_local_interp);
+			base_mats = maybe_interpolate_skinning_mats(skin_interp_key ^ 0xB500ULL, skinning->matrices, skinning->base_node_matrix_count, NULL, &g_base_skin_blend_scratch, cam_local_interp, interp_object_index);
 		}
 		if (!rigid_mat && rigid_node_index >= 0 && rigid_node_index < skinning->base_node_matrix_count)
 		{
@@ -3992,7 +4475,7 @@ static bool unpack_geometry_section_vertices(
 			if (rigid_mat && skin_interp_key != 0)
 			{
 				uint64_t rkey = skin_interp_key ^ 0x5A00ULL ^ (uint64_t)(rigid_node_index & 0xFF);
-				rigid_mat = maybe_interpolate_skinning_mats(rkey, rigid_mat, 1, &g_rigid_blend_scratch, NULL, cam_local_interp);
+				rigid_mat = maybe_interpolate_skinning_mats(rkey, rigid_mat, 1, &g_rigid_blend_scratch, NULL, cam_local_interp, interp_object_index);
 			}
 		}
 		if (!rigid_mat && skinning->base_node_matrix_count > 0)
@@ -4001,7 +4484,7 @@ static bool unpack_geometry_section_vertices(
 			if (rigid_mat && skin_interp_key != 0)
 			{
 				uint64_t rkey = skin_interp_key ^ 0x5A00ULL;
-				rigid_mat = maybe_interpolate_skinning_mats(rkey, rigid_mat, 1, &g_rigid_blend_scratch, NULL, cam_local_interp);
+				rigid_mat = maybe_interpolate_skinning_mats(rkey, rigid_mat, 1, &g_rigid_blend_scratch, NULL, cam_local_interp, interp_object_index);
 			}
 		}
 	}
@@ -4931,12 +5414,23 @@ static void submit_geometry_section_parts(
 			float strength = 0.5f;
 			if (!sobj_is_unit)
 			{
-				strength = 0.72f;
-				if (mat->has_shield_pc)
+				if (mat->is_overshield || (sh_nm && (str_contains_ci(sh_nm, "overshield") || str_contains_ci(sh_nm, "powerup"))))
 				{
-					outer_r = mat->shield_pc_rgb[0][0]; outer_g = mat->shield_pc_rgb[0][1]; outer_b = mat->shield_pc_rgb[0][2];
-					inner_r = mat->shield_pc_rgb[1][0]; inner_g = mat->shield_pc_rgb[1][1]; inner_b = mat->shield_pc_rgb[1][2];
-					core_r  = mat->shield_pc_rgb[2][0]; core_g  = mat->shield_pc_rgb[2][1]; core_b  = mat->shield_pc_rgb[2][2];
+					/* Overshield pickup: translucent clearish outer crystal with glowing red-tinted inner core */
+					strength = 0.30f;
+					outer_r = 0.78f; outer_g = 0.88f; outer_b = 0.98f;
+					inner_r = 1.00f; inner_g = 0.16f; inner_b = 0.10f;
+					core_r  = 1.00f; core_g  = 0.48f; core_b  = 0.32f;
+				}
+				else
+				{
+					strength = 0.72f;
+					if (mat->has_shield_pc)
+					{
+						outer_r = mat->shield_pc_rgb[0][0]; outer_g = mat->shield_pc_rgb[0][1]; outer_b = mat->shield_pc_rgb[0][2];
+						inner_r = mat->shield_pc_rgb[1][0]; inner_g = mat->shield_pc_rgb[1][1]; inner_b = mat->shield_pc_rgb[1][2];
+						core_r  = mat->shield_pc_rgb[2][0]; core_g  = mat->shield_pc_rgb[2][1]; core_b  = mat->shield_pc_rgb[2][2];
+					}
 				}
 			}
 			else if (mat->is_overshield || shield_vit > 1.0f)
@@ -5043,6 +5537,16 @@ static void submit_geometry_section_parts(
 			dp.extra_flags |= VK_WEXTRA_ILLUM_3_CHANNEL;
 		}
 		dp.render_time = (float)render_time_get();
+
+		if (mat && mat->is_fp_scope_lcd)
+		{
+			dp.pipeline_mode = VK_WORLD_OPAQUE;
+			dp.extra_flags = VK_WEXTRA_FP_SCOPE_LCD;
+			dp.flags = VK_WFLAG_UNLIT;
+			dp.casts_shadow = false;
+			submit_part(dp);
+			continue;
+		}
 
 		if (mat && mat->is_sun_volume)
 		{
@@ -5327,8 +5831,12 @@ static void submit_visible_object_attachments_recurse(short collection_type, lon
 	object_datum *object = object_try_and_get(object_index);
 	if (!object) return;
 
+	long prev_attach = g_active_attachment_object_index;
+	g_active_attachment_object_index = object_index;
+	record_object_origin_for_interp(object_index);
 	widgets_submit(collection_type, object_index, flags);
 	render_submit_lens_flares_and_light_volumes(collection_type, object_index);
+	g_active_attachment_object_index = prev_attach;
 
 	if (object->object.first_child_object_index != NONE)
 	{
@@ -5429,6 +5937,20 @@ static void submit_3d_scene(void)
 	struct s_dyn_light_cand { float score; vk_dyn_light dl; };
 	s_dyn_light_cand top_lights[k_max_vk_dyn_lights];
 	uint32_t top_count = 0;
+	port_config const *dl_cfg = port_get_config();
+	bool const dl_interp_active = (dl_cfg && dl_cfg->frame_interpolation && dl_cfg->fps_cap != 30 && game_in_progress());
+	long const dl_cur_tick = dl_interp_active ? game_time_get() : 0;
+	if (dl_interp_active && dl_cur_tick != g_dyn_light_prune_last_tick)
+	{
+		g_dyn_light_prune_last_tick = dl_cur_tick;
+		for (auto it = g_dyn_light_interp_cache.begin(); it != g_dyn_light_interp_cache.end(); )
+		{
+			if (abs(dl_cur_tick - it->second.curr_tick) > 16 || dl_cur_tick < it->second.curr_tick)
+				it = g_dyn_light_interp_cache.erase(it);
+			else
+				++it;
+		}
+	}
 	if (light_data != NULL)
 	{
 		for (long li = lights_iterate_first_index(); li != NONE; li = lights_iterate_next_index(li))
@@ -5454,9 +5976,45 @@ static void submit_3d_scene(void)
 			if (!is_finite_float(dr) || !is_finite_float(dg) || !is_finite_float(db)) continue;
 			if (dr + dg + db <= 0.01f) continue;
 
-			float dx = ld->state.position.x - render.camera.position.x;
-			float dy = ld->state.position.y - render.camera.position.y;
-			float dz = ld->state.position.z - render.camera.position.z;
+			real_vector3d fwd = ld->state.forward;
+			normalize_vec3(fwd, 1.0f, 0.0f, 0.0f);
+			oh2_interp_vec3 lp = { ld->state.position.x, ld->state.position.y, ld->state.position.z };
+			oh2_interp_vec3 lf = { fwd.i, fwd.j, fwd.k };
+			if (dl_interp_active)
+			{
+				s_dyn_light_interp_entry &dle = g_dyn_light_interp_cache[(uint32_t)li];
+				if ((dle.curr_tick == 0 && dle.prev_tick == 0) || dle.attached_object_index != ld->attached_object_index)
+				{
+					dle.prev_pos = dle.curr_pos = lp;
+					dle.prev_fwd = dle.curr_fwd = lf;
+					dle.prev_tick = dle.curr_tick = dl_cur_tick;
+					dle.attached_object_index = ld->attached_object_index;
+				}
+				else if (dle.curr_tick != dl_cur_tick)
+				{
+					bool lcut = oh2_frame_interp_is_cut(dle.curr_pos, lp, dle.curr_fwd, lf, dle.curr_tick, dl_cur_tick, k_oh2_interp_world_max_dist_sq, -2.0f);
+					dle.prev_pos = lcut ? lp : dle.curr_pos;
+					dle.prev_fwd = lcut ? lf : dle.curr_fwd;
+					dle.curr_pos = lp;
+					dle.curr_fwd = lf;
+					dle.prev_tick = dle.curr_tick;
+					dle.curr_tick = dl_cur_tick;
+				}
+				if (g_interp_alpha < 0.999f && dle.prev_tick != dle.curr_tick)
+				{
+					float t = g_interp_alpha, s = 1.0f - t;
+					lp.x = dle.prev_pos.x * s + dle.curr_pos.x * t;
+					lp.y = dle.prev_pos.y * s + dle.curr_pos.y * t;
+					lp.z = dle.prev_pos.z * s + dle.curr_pos.z * t;
+					oh2_interp_vec3 bf;
+					oh2_frame_interp_blend_direction(dle.prev_fwd, dle.curr_fwd, t, &bf);
+					lf = bf;
+				}
+			}
+
+			float dx = lp.x - render.camera.position.x;
+			float dy = lp.y - render.camera.position.y;
+			float dz = lp.z - render.camera.position.z;
 			float dist = sqrtf(dx * dx + dy * dy + dz * dz);
 			if (dist > radius + 65.0f) continue;
 
@@ -5482,20 +6040,18 @@ static void submit_3d_scene(void)
 
 			s_dyn_light_cand cand = {};
 			cand.score = score;
-			cand.dl.pos_inv_radius[0] = ld->state.position.x;
-			cand.dl.pos_inv_radius[1] = ld->state.position.y;
-			cand.dl.pos_inv_radius[2] = ld->state.position.z;
+			cand.dl.pos_inv_radius[0] = lp.x;
+			cand.dl.pos_inv_radius[1] = lp.y;
+			cand.dl.pos_inv_radius[2] = lp.z;
 			cand.dl.pos_inv_radius[3] = 1.0f / radius;
 			cand.dl.color_type[0] = cr_l;
 			cand.dl.color_type[1] = cg_l;
 			cand.dl.color_type[2] = cb_l;
 			bool is_spot = (def && !light_type_is_spherical(def->geometry.geometry_type));
 			cand.dl.color_type[3] = is_spot ? 1.0f : 0.0f;
-			real_vector3d fwd = ld->state.forward;
-			normalize_vec3(fwd, 1.0f, 0.0f, 0.0f);
-			cand.dl.dir_spot_cos[0] = fwd.i;
-			cand.dl.dir_spot_cos[1] = fwd.j;
-			cand.dl.dir_spot_cos[2] = fwd.k;
+			cand.dl.dir_spot_cos[0] = lf.x;
+			cand.dl.dir_spot_cos[1] = lf.y;
+			cand.dl.dir_spot_cos[2] = lf.z;
 			cand.dl.dir_spot_cos[3] = 0.65f;
 
 			while (ins > 0 && score > top_lights[ins - 1].score)
@@ -5731,11 +6287,16 @@ static void submit_3d_scene(void)
 		}
 
 		bool const is_fp_gameplay = (is_fp && !cinematic_in_progress());
+		long ctx_obj_idx = (vs->extern_info != NULL) ? vs->extern_info->context : NONE;
+		if (is_obj && !is_fp && ctx_obj_idx != NONE)
+		{
+			record_object_origin_for_interp(ctx_obj_idx);
+		}
 		uint64_t obj_interp_id = 0;
 		if (!is_fp && vs->extern_info != NULL)
 		{
-			obj_interp_id = (vs->extern_info->context != NONE)
-				? (uint64_t)(uint32_t)vs->extern_info->context
+			obj_interp_id = (ctx_obj_idx != NONE)
+				? (uint64_t)(uint32_t)ctx_obj_idx
 				: (uint64_t)(uintptr_t)vs->extern_info;
 		}
 		uint64_t skin_interp_key = 0;
@@ -5743,7 +6304,9 @@ static void submit_3d_scene(void)
 		{
 			if (is_fp)
 			{
+				uint64_t fp_ctx = (ctx_obj_idx != NONE) ? (uint64_t)(uint32_t)ctx_obj_idx : 0ULL;
 				skin_interp_key = 0xF100000000000000ULL ^
+					((fp_ctx & 0xFFFFULL) << 40) ^
 					((uint64_t)(vs->geometry_index & 0xFFFF) << 24) ^
 					((uint64_t)(vs->section_index & 0xFF) << 16) ^
 					((uint64_t)(vs->region_index & 0xFF) << 8) ^
@@ -5765,7 +6328,9 @@ static void submit_3d_scene(void)
 			uint64_t wx_key = 0;
 			if (is_fp)
 			{
+				uint64_t fp_ctx = (ctx_obj_idx != NONE) ? (uint64_t)(uint32_t)ctx_obj_idx : 0ULL;
 				wx_key = 0xF200000000000000ULL ^
+					((fp_ctx & 0xFFFFULL) << 40) ^
 					((uint64_t)(vs->geometry_index & 0xFFFF) << 24) ^
 					((uint64_t)(vs->section_index & 0xFF) << 16) ^
 					((uint64_t)(vs->region_index & 0xFF) << 8);
@@ -5777,9 +6342,9 @@ static void submit_3d_scene(void)
 					((uint64_t)(vs->geometry_index & 0xFFFF) << 8) ^
 					(uint64_t)(vs->section_index & 0xFF);
 			}
-			eff_world_xform = maybe_interpolate_world_xform(wx_key, world_xform, is_fp_gameplay);
+			eff_world_xform = maybe_interpolate_world_xform(wx_key, world_xform, is_fp_gameplay, ctx_obj_idx);
 		}
-		if (unpack_geometry_section_vertices(gsec, sinfo, comp, eff_world_xform, skinning, rigid_node_idx, vs->region_index, b_inc_vb, b_inc_voff, b_col_vb, b_col_voff, p_probe_rgb, p_probe_dir, hvl, hid, g_world_vert_scratch, skin_interp_key, is_fp_gameplay, is_obj))
+		if (unpack_geometry_section_vertices(gsec, sinfo, comp, eff_world_xform, skinning, rigid_node_idx, vs->region_index, b_inc_vb, b_inc_voff, b_col_vb, b_col_voff, p_probe_rgb, p_probe_dir, hvl, hid, g_world_vert_scratch, skin_interp_key, is_fp_gameplay, is_obj, ctx_obj_idx))
 		{
 			vk_world_draw_params sec_params = base;
 			sec_params.is_first_person = is_fp;
@@ -6231,8 +6796,12 @@ static void submit_3d_scene(void)
 				{
 					long pidx = proj_it.get_index();
 					if (visited_objs.find(pidx) != visited_objs.end()) continue;
+					long prev_attach = g_active_attachment_object_index;
+					g_active_attachment_object_index = pidx;
+					record_object_origin_for_interp(pidx);
 					widgets_submit(_visibility_collection_type_camera, pidx, 0);
 					render_submit_lens_flares_and_light_volumes(_visibility_collection_type_camera, pidx);
+					g_active_attachment_object_index = prev_attach;
 				}
 			}
 			liquid_render_submit_all();
@@ -6420,6 +6989,7 @@ struct s_particle_batch_state
 	int diffuse_vk;
 	bool is_additive;
 	bool is_add_one_one;
+	bool is_premult_alpha;
 	bool is_luma_only;
 	bool is_distortion;
 	bool has_crossfade;
@@ -7522,6 +8092,12 @@ void const *rasterizer_bink_allocate_frame(
 		vk_texture_destroy(g_active_bink_vk_tex);
 		g_active_bink_vk_tex = 0;
 	}
+	if (g_faberlive_emblem_vk_tex >= VK_TEX_USER_FIRST)
+	{
+		vk_texture_destroy(g_faberlive_emblem_vk_tex);
+		g_faberlive_emblem_vk_tex = 0;
+	}
+	g_faberlive_emblem_tried = false;
 	unsigned long byte_size = (unsigned long)width * (unsigned long)height * 4u;
 	uint8_t *pixels = NULL;
 	if (allocator)
@@ -7618,10 +8194,10 @@ static void rasterizer_clear_map_caches(void)
 			++it;
 		}
 	}
-	g_skin_interp_cache.clear();
-	g_world_xform_interp_cache.clear();
-	reset_all_cam_interp();
+	port_interp_clear_all();
 	g_last_world_shader_index = NONE;
+	g_pm_has_xform = false;
+	g_submitted_vb = NULL;
 }
 
 void rasterizer_flush_palettes_for_new_bsp(void)
@@ -7631,10 +8207,10 @@ void rasterizer_flush_palettes_for_new_bsp(void)
 		if (kv.second >= VK_TEX_USER_FIRST) vk_texture_destroy(kv.second);
 	}
 	g_paletted_bm_map.clear();
-	g_skin_interp_cache.clear();
-	g_world_xform_interp_cache.clear();
-	reset_all_cam_interp();
+	port_interp_clear_all();
 	g_last_world_shader_index = NONE;
+	g_pm_has_xform = false;
+	g_submitted_vb = NULL;
 	for (long w = 0; w < MAXIMUM_PLAYER_WINDOWS; w++)
 	{
 		render_globals.camera_cluster_indices[w] = NONE;
@@ -7754,8 +8330,20 @@ bool rasterizer_widget_project_billboard(real_point3d const *point, real radius,
 	g_lf_proj_calls++;
 	if (!point || !projected_center || !projected_axes || radius <= 0.0f) return false;
 
+	real_point3d adj_point = *point;
+	if (g_active_attachment_object_index != NONE)
+	{
+		float d[3] = {};
+		if (port_interp_get_object_delta(g_active_attachment_object_index, d))
+		{
+			adj_point.x += d[0];
+			adj_point.y += d[1];
+			adj_point.z += d[2];
+		}
+	}
+
 	real_point3d p_view;
-	matrix4x3_transform_point(&global_window_parameters.projection.world_to_view, point, &p_view);
+	matrix4x3_transform_point(&global_window_parameters.projection.world_to_view, &adj_point, &p_view);
 	real const (*P)[4] = global_window_parameters.projection.projection_matrix;
 	float x = P[0][0] * p_view.x + P[1][0] * p_view.y + P[2][0] * p_view.z + P[3][0];
 	float y = P[0][1] * p_view.x + P[1][1] * p_view.y + P[2][1] * p_view.z + P[3][1];
@@ -7787,7 +8375,7 @@ bool rasterizer_widget_project_billboard(real_point3d const *point, real radius,
 	projected_axes->i = std::min<float>(128.0f, std::max<float>(2.0f, fabsf(0.5f * P[0][0] * radius * one_over_w * vw)));
 	projected_axes->j = std::min<float>(128.0f, std::max<float>(2.0f, fabsf(0.5f * P[1][1] * radius * one_over_w * vh)));
 
-	g_last_occ_world_pt = *point;
+	g_last_occ_world_pt = adj_point;
 	g_last_occ_radius = radius;
 	g_last_occ_total_px = (uint32_t)(projected_axes->i * 2.0f * projected_axes->j * 2.0f);
 	if (g_last_occ_total_px == 0) g_last_occ_total_px = 16u;
@@ -7800,6 +8388,19 @@ void rasterizer_widget_draw_sprite3d_rotated(real_point3d const *point, real rad
 {
 	if (!point || !vk_renderer_is_initialized() || g_widget_tex_vk < VK_TEX_USER_FIRST) return;
 	if (!is_finite_float(radius_x) || !is_finite_float(radius_y) || radius_x <= 0.0001f || radius_y <= 0.0001f) return;
+
+	real_point3d adj_point = *point;
+	if (g_active_attachment_object_index != NONE)
+	{
+		float d[3] = {};
+		if (port_interp_get_object_delta(g_active_attachment_object_index, d))
+		{
+			adj_point.x += d[0];
+			adj_point.y += d[1];
+			adj_point.z += d[2];
+		}
+	}
+	point = &adj_point;
 
 	real_vector3d fwd = render.camera.forward;
 	real_vector3d up = render.camera.up;
@@ -7930,17 +8531,19 @@ struct s_legacy_shader_state
 	int tex_vk;
 	bool is_additive;
 	bool is_add_one_one;
+	bool is_premult_alpha;
 	bool is_luma_only;
 };
 static s_legacy_shader_state g_legacy_shader = {};
 
-static void resolve_particle_material(long tag_index, int &out_diff_vk, bool &out_additive, bool &out_add_one_one, bool &out_luma_only, bool *out_is_distortion = NULL)
+static void resolve_particle_material(long tag_index, int &out_diff_vk, bool &out_additive, bool &out_add_one_one, bool &out_luma_only, bool *out_is_distortion = NULL, bool *out_premult_alpha = NULL)
 {
 	out_diff_vk = 0;
 	out_additive = false;
 	out_add_one_one = false;
 	out_luma_only = false;
 	if (out_is_distortion) *out_is_distortion = false;
+	if (out_premult_alpha) *out_premult_alpha = false;
 	if (tag_index == NONE) return;
 
 	unsigned long grp = tag_get_group_tag(tag_index);
@@ -7977,7 +8580,12 @@ static void resolve_particle_material(long tag_index, int &out_diff_vk, bool &ou
 			if (!out_is_distortion) return;
 			*out_is_distortion = true;
 		}
-		else if (sname && (str_contains_ci(sname, "additive") || str_contains_ci(sname, "alpha_multiply_add") || str_contains_ci(sname, "_add")))
+		else if (sname && str_contains_ci(sname, "alpha_multiply_add"))
+		{
+			/* Premultiplied-alpha fire+smoke combiner (ONE, ONE_MINUS_SRC_ALPHA): preserves dark soot AND glowing fire. */
+			if (out_premult_alpha) *out_premult_alpha = true;
+		}
+		else if (sname && (str_contains_ci(sname, "additive") || str_contains_ci(sname, "_add")))
 		{
 			out_additive = true;
 		}
@@ -7990,16 +8598,24 @@ static void resolve_particle_material(long tag_index, int &out_diff_vk, bool &ou
 			if (!out_is_distortion) return;
 			*out_is_distortion = true;
 		}
-		else if (sname && (str_contains_ci(sname, "additive") || str_contains_ci(sname, "alpha_multiply_add")))
+		else if (sname && str_contains_ci(sname, "alpha_multiply_add"))
+		{
+			if (out_premult_alpha) *out_premult_alpha = true;
+		}
+		else if (sname && str_contains_ci(sname, "additive"))
 		{
 			out_additive = true;
 		}
 	}
 	if (stem)
 	{
-		bool dummy_at = false, dummy_ab = false;
+		bool dummy_at = false, dummy_ab = false, stem_premult = false;
 		std::vector<std::pair<byte, byte>> rm;
-		get_stem_layer_pass_info(stem, _render_layer_transparent, dummy_at, dummy_ab, out_additive, out_add_one_one, rm);
+		get_stem_layer_pass_info(stem, _render_layer_transparent, dummy_at, dummy_ab, out_additive, out_add_one_one, rm, NULL, NULL, &stem_premult);
+		if (out_premult_alpha && stem_premult && !out_additive)
+		{
+			*out_premult_alpha = true;
+		}
 	}
 
 	long bm_idx = NONE;
@@ -8232,9 +8848,10 @@ bool rasterizer_particle_group_begin(long billboard_type, long, long shader_inde
 	int diff_vk = 0;
 	bool is_add = false;
 	bool is_one_one = false;
+	bool is_premult = false;
 	bool is_luma = false;
 	bool is_distort = false;
-	resolve_particle_material(shader_index, diff_vk, is_add, is_one_one, is_luma, &is_distort);
+	resolve_particle_material(shader_index, diff_vk, is_add, is_one_one, is_luma, &is_distort, &is_premult);
 	if (diff_vk < VK_TEX_USER_FIRST) return false;
 
 	g_particle_batch.active = true;
@@ -8242,6 +8859,7 @@ bool rasterizer_particle_group_begin(long billboard_type, long, long shader_inde
 	g_particle_batch.diffuse_vk = diff_vk;
 	g_particle_batch.is_additive = is_add;
 	g_particle_batch.is_add_one_one = is_one_one;
+	g_particle_batch.is_premult_alpha = is_premult;
 	g_particle_batch.is_luma_only = is_luma;
 	g_particle_batch.is_distortion = is_distort;
 	g_particle_batch.has_crossfade = false;
@@ -8462,6 +9080,7 @@ void rasterizer_particle_group_add_directed(
 	float stv[4] = { sv0, sv0, sv0 + sdv, sv0 + sdv };
 
 	uint32_t base_v = (uint32_t)g_particle_batch.verts.size();
+	if (g_particle_batch.verts.size() + 4u > 65536u) return;
 	for (int k = 0; k < 4; k++)
 	{
 		vk_world_vertex v = {};
@@ -8506,6 +9125,14 @@ void rasterizer_particle_group_end(void)
 			dp.flags = VK_WFLAG_UNLIT | VK_WFLAG_HAS_DIFFUSE;
 			if (g_particle_batch.has_crossfade) dp.flags |= VK_WFLAG_PARTICLE_CROSSFADE;
 		}
+		else if (g_particle_batch.is_premult_alpha)
+		{
+			/* alpha_multiply_add: ONE, ONE_MINUS_SRC_ALPHA WITHOUT VK_WFLAG_PREMULT_ALPHA so pure-fire RGB
+			 * with alpha=0 stays bright additive while opaque dark soot with alpha=1 blocks the background. */
+			dp.pipeline_mode = VK_WORLD_TRANSPARENT_PREMULT_TWOSIDED;
+			dp.flags = VK_WFLAG_UNLIT | VK_WFLAG_HAS_DIFFUSE;
+			if (g_particle_batch.has_crossfade) dp.flags |= VK_WFLAG_PARTICLE_CROSSFADE;
+		}
 		else
 		{
 			dp.pipeline_mode = g_particle_batch.is_additive ? VK_WORLD_TRANSPARENT_ADD_TWOSIDED : VK_WORLD_TRANSPARENT_ALPHA_TWOSIDED;
@@ -8533,17 +9160,24 @@ void rasterizer_particle_group_end(void)
 
 bool rasterizer_submit_indices(unsigned long primitive_type, unsigned short const *indices, long index_count, long shader_index)
 {
-	if (!vk_renderer_is_initialized() || !g_submitted_vb || !g_submitted_vb->base_address || !indices || index_count < 3)
+	struct s_pm_xform_guard
+	{
+		~s_pm_xform_guard() { g_pm_has_xform = false; }
+	} pm_guard;
+	if (!vk_renderer_is_initialized() || !g_submitted_vb || !g_submitted_vb->base_address || !indices || !oh2_safe_rasterizer_index_count(index_count))
 		return false;
-	if (primitive_type != D3DPT_TRIANGLELIST || !g_pm_has_xform)
+	if ((primitive_type != D3DPT_TRIANGLELIST && primitive_type != D3DPT_TRIANGLESTRIP) || !g_pm_has_xform)
 		return false;
 
 	uint8_t const *vb_bytes = (uint8_t const *)g_submitted_vb->base_address;
 	uint32_t stride = g_submitted_vb->stride;
-	if (stride < 24) return false;
+	if (stride < 24 || stride > 256) return false;
 	uint32_t vcount_limit = g_submitted_vb->count;
+	if (!oh2_safe_vb_vertex_count((long)vcount_limit)) return false;
 	bool compressed = (stride <= 36);
 
+	try
+	{
 	long eff_shader = (shader_index != NONE) ? shader_index : g_last_world_shader_index;
 	int pipe_mode = VK_WORLD_OPAQUE;
 	uint32_t flags = 0;
@@ -8551,14 +9185,15 @@ bool rasterizer_submit_indices(unsigned long primitive_type, unsigned short cons
 
 	g_world_vert_scratch.clear();
 	g_world_idx_scratch.clear();
-	g_world_vert_scratch.reserve((size_t)index_count);
-	g_world_idx_scratch.reserve((size_t)index_count);
+	size_t est_tris = (primitive_type == D3DPT_TRIANGLESTRIP) ? (size_t)(index_count >= 3 ? index_count - 2 : 0) : (size_t)(index_count / 3);
+	g_world_vert_scratch.reserve(est_tris * 3u);
+	g_world_idx_scratch.reserve(est_tris * 3u);
 
-	for (long i = 0; i + 2 < index_count; i += 3)
+	auto emit_tri = [&](unsigned short i0, unsigned short i1, unsigned short i2)
 	{
-		unsigned short tri[3] = { indices[i + 0], indices[i + 1], indices[i + 2] };
-		if (vcount_limit > 0 && (tri[0] >= vcount_limit || tri[1] >= vcount_limit || tri[2] >= vcount_limit))
-			continue;
+		if (i0 == i1 || i1 == i2 || i0 == i2) return;
+		if (vcount_limit > 0 && (i0 >= vcount_limit || i1 >= vcount_limit || i2 >= vcount_limit)) return;
+		unsigned short tri[3] = { i0, i1, i2 };
 		uint32_t base_v = (uint32_t)g_world_vert_scratch.size();
 		for (int k = 0; k < 3; k++)
 		{
@@ -8602,6 +9237,22 @@ bool rasterizer_submit_indices(unsigned long primitive_type, unsigned short cons
 		g_world_idx_scratch.push_back(base_v + 0);
 		g_world_idx_scratch.push_back(base_v + 1);
 		g_world_idx_scratch.push_back(base_v + 2);
+	};
+
+	if (primitive_type == D3DPT_TRIANGLESTRIP)
+	{
+		for (long i = 0; i + 2 < index_count; i++)
+		{
+			if ((i & 1) == 0) emit_tri(indices[i], indices[i + 1], indices[i + 2]);
+			else emit_tri(indices[i + 1], indices[i], indices[i + 2]);
+		}
+	}
+	else
+	{
+		for (long i = 0; i + 2 < index_count; i += 3)
+		{
+			emit_tri(indices[i + 0], indices[i + 1], indices[i + 2]);
+		}
 	}
 	if (g_world_idx_scratch.size() < 3) return false;
 
@@ -8624,6 +9275,12 @@ bool rasterizer_submit_indices(unsigned long primitive_type, unsigned short cons
 		g_world_idx_scratch.data(), (uint32_t)g_world_idx_scratch.size());
 	g_particle_models_drawn++;
 	return true;
+	}
+	catch (std::exception const &ex)
+	{
+		port_log("rasterizer: submit_indices caught C++ exception: %s", ex.what());
+		return false;
+	}
 }
 
 /* ---------- D3DDevice static stubs */
@@ -8683,10 +9340,67 @@ void D3DDevice::End(void)
 			memcpy(cmd.tint0, g_se_tint, sizeof(cmd.tint0));
 			memcpy(cmd.tint1, g_se_tint1, sizeof(cmd.tint1));
 			s_se_vertex const *q[4] = { &v0, &v1, &v2, &v3 };
+			float cx_emb = 0.0f;
+			float cy_emb = 0.0f;
+			float target_cy = 0.0f;
+			float shift_x = 0.0f;
+			float squash_x = 1.0f;
+			float scale_y = 1.0f;
+			bool adjust_small_emb = false;
+			if (g_se_is_emblem_quad && game_is_ui_shell())
+			{
+				uint32_t win_w = 0, win_h = 0;
+				vk_renderer_get_window_size(&win_w, &win_h);
+				cx_emb = 0.25f * ((v0.x - vp_x0) + (v1.x - vp_x0) + (v2.x - vp_x0) + (v3.x - vp_x0));
+				if (win_w > 0 && win_h > 0 && vp_w > 0 && vp_h > 0)
+				{
+					float win_aspect = (float)win_w / (float)win_h;
+					float vp_aspect = (float)vp_w / (float)vp_h;
+					if (win_aspect > vp_aspect * 1.05f)
+					{
+						squash_x = vp_aspect / win_aspect;
+					}
+				}
+				if (g_se_is_small_emblem_quad && !(port_get_config() && port_get_config()->xbox_authentic))
+				{
+					float min_y = q[0]->y - vp_y0;
+					float max_y = min_y;
+					cy_emb = 0.0f;
+					for (int i = 0; i < 4; i++)
+					{
+						float vy = q[i]->y - vp_y0;
+						if (vy < min_y) min_y = vy;
+						if (vy > max_y) max_y = vy;
+						cy_emb += vy;
+					}
+					cy_emb *= 0.25f;
+					float h_emb = max_y - min_y;
+					if (h_emb > 1.0f)
+					{
+						scale_y = 0.75f;
+						squash_x *= scale_y;
+						target_cy = cy_emb - 0.25f * h_emb;
+						/* port: nudge pregame lobby emblem LEFT into gap between speaker icon and gamertag */
+						shift_x = -0.45f * h_emb;
+						adjust_small_emb = true;
+					}
+				}
+			}
 			for (int i = 0; i < 4; i++)
 			{
-				cmd.verts[i].x = q[i]->x - vp_x0;
-				cmd.verts[i].y = q[i]->y - vp_y0;
+				float px_v = q[i]->x - vp_x0;
+				float py_v = q[i]->y - vp_y0;
+				if (squash_x < 0.999f || scale_y < 0.999f)
+				{
+					px_v = cx_emb + (px_v - cx_emb) * squash_x;
+				}
+				if (adjust_small_emb)
+				{
+					px_v += shift_x;
+					py_v = target_cy + (py_v - cy_emb) * scale_y;
+				}
+				cmd.verts[i].x = px_v;
+				cmd.verts[i].y = py_v;
 				cmd.verts[i].u0 = q[i]->u * g_se_uv_scale_u;
 				cmd.verts[i].v0 = q[i]->v * g_se_uv_scale_v;
 				cmd.verts[i].u1 = q[i]->u * g_se_uv_scale_u;
@@ -8721,6 +9435,8 @@ void D3DDevice::End(void)
 	g_se_in_prim = false;
 	g_se_active = false;
 	g_se_is_hud_meter = false;
+	g_se_is_emblem_quad = false;
+	g_se_is_small_emblem_quad = false;
 	g_se_tex1_handle = 0;
 	g_se_verts.clear();
 }
@@ -9439,6 +10155,12 @@ void rasterizer_dispose(void)
 		vk_texture_destroy(g_active_bink_vk_tex);
 		g_active_bink_vk_tex = 0;
 	}
+	if (g_faberlive_emblem_vk_tex >= VK_TEX_USER_FIRST)
+	{
+		vk_texture_destroy(g_faberlive_emblem_vk_tex);
+		g_faberlive_emblem_vk_tex = 0;
+	}
+	g_faberlive_emblem_tried = false;
 	g_bink_rgba_scratch.clear();
 	g_shader_mat_cache.clear();
 	g_cached_scenario_index = NONE;
@@ -9467,6 +10189,7 @@ void rasterizer_present(bitmap_data *, bool)
 		cfg->screenshot_taken = true;
 	}
 
+	draw_faberlive_main_menu_card();
 	vk_renderer_present(cfg->current_map, next_frame, shot_path);
 	rasterizer_globals.frame_index++;
 	if (cfg->headless || !g_qpc_inited)
@@ -9507,6 +10230,8 @@ void rasterizer_present(bitmap_data *, bool)
 		rasterizer_globals.vblank_index += (cfg->fps_cap == 30 && !cfg->frame_interpolation) ? 2 : 1;
 	}
 	rasterizer_globals.last_swap_vblank_index = rasterizer_globals.vblank_index;
+	g_pm_has_xform = false;
+	g_submitted_vb = NULL;
 	port_on_frame_presented();
 }
 
@@ -9897,7 +10622,14 @@ void rasterizer_render_scene(bool is_texture_camera)
 {
 	if (!is_texture_camera && global_structure_bsp != NULL)
 	{
-		submit_3d_scene();
+		try
+		{
+			submit_3d_scene();
+		}
+		catch (std::exception const &ex)
+		{
+			port_log("rasterizer: caught C++ exception in submit_3d_scene: %s", ex.what());
+		}
 		rasterizer_postprocess_scene(_render_scene_type_normal, true, true);
 	}
 }
@@ -10133,6 +10865,8 @@ static void begin_hud_or_se_capture(long shader_index, bool reset_bitmap_ref)
 	g_se_in_prim = false;
 	g_se_is_hud_meter = false;
 	g_se_hud_mode = 0;
+	g_se_is_emblem_quad = false;
+	g_se_is_small_emblem_quad = false;
 	g_se_hud_params[0] = g_se_hud_params[1] = g_se_hud_params[2] = 0;
 	g_se_tex1_handle = 0;
 	g_se_tint1[0] = g_se_tint1[1] = g_se_tint1[2] = g_se_tint1[3] = 1.0f;
@@ -10153,11 +10887,12 @@ static void begin_hud_or_se_capture(long shader_index, bool reset_bitmap_ref)
 		s_shader_definition const *sh_emb = (s_shader_definition const *)safe_tag_get(SHADER_DEFINITION_TAG, shader_index);
 		char const *sh_emb_name = tag_get_name(shader_index);
 		char const *stem_emb = (sh_emb && sh_emb->shader_template.index != NONE) ? tag_get_name(sh_emb->shader_template.index) : NULL;
+		bool is_small_ui_emb = (sh_emb_name && str_contains_ci(sh_emb_name, "ui_small_emblem"));
 		bool is_ui_emb_shader = sh_emb_name &&
 			!str_contains_ci(sh_emb_name, "mc_emblem") &&
 			!str_contains_ci(sh_emb_name, "elite_emblem") &&
 			(str_contains_ci(sh_emb_name, "ui_emblem") ||
-			 str_contains_ci(sh_emb_name, "ui_small_emblem") ||
+			 is_small_ui_emb ||
 			 str_contains_ci(sh_emb_name, "ui_med_emblem"));
 		if ((stem_emb && str_contains_ci(stem_emb, "waypoint_emblem")) || is_ui_emb_shader)
 		{
@@ -10173,12 +10908,71 @@ static void begin_hud_or_se_capture(long shader_index, bool reset_bitmap_ref)
 			{
 				s_player_appearance const *app = NULL;
 				long p_idx = get_global_hud_emblem_player_index();
+				bool is_local_p0 = false;
 				if (p_idx != NONE)
 				{
 					player_datum const *pd = player_get(p_idx);
-					if (pd) app = &pd->configuration.appearance;
+					if (pd)
+					{
+						app = &pd->configuration.appearance;
+						is_local_p0 = (pd->controller_index == _controller0);
+					}
 				}
-				if (!app) app = get_global_hud_player_appearance();
+				if (!app)
+				{
+					app = get_global_hud_player_appearance();
+					if (app && oh2_faberlive_get_cached_profile() != NULL)
+					{
+						s_player_profile loc_prof;
+						long loc_idx = NONE;
+						user_interface_controller_get_player_profile(_controller0, &loc_prof, &loc_idx);
+						if (loc_idx != NONE &&
+							app->emblem_info.foreground_emblem_index == loc_prof.appearance.emblem_info.foreground_emblem_index &&
+							app->emblem_info.background_emblem_index == loc_prof.appearance.emblem_info.background_emblem_index &&
+							app->change_color_index[2] == loc_prof.appearance.change_color_index[2] &&
+							app->change_color_index[3] == loc_prof.appearance.change_color_index[3])
+						{
+							is_local_p0 = true;
+						}
+					}
+				}
+
+				if (is_local_p0)
+				{
+					int fl_tex = rasterizer_get_faberlive_emblem_vk_tex();
+					if (fl_tex >= VK_TEX_USER_FIRST)
+					{
+						g_se_tint[0] = g_se_tint[1] = g_se_tint[2] = 1.0f;
+						g_se_tint[3] = a;
+						g_se_tex_handle = fl_tex;
+						g_se_tex1_handle = 0;
+						g_se_is_hud_meter = false;
+						g_se_hud_mode = 0;
+						g_se_is_emblem_quad = true;
+						g_se_is_small_emblem_quad = is_small_ui_emb;
+						g_se_blend_mode = VK_BLEND_ALPHA;
+						g_se_uv_scale_u = 1.0f;
+						g_se_uv_scale_v = 1.0f;
+						if (new_hud_global_shader_data.bitmap_group_index != NONE)
+						{
+							bitmap_group const *dbg = (bitmap_group const *)safe_tag_get(BITMAP_GROUP_TAG, new_hud_global_shader_data.bitmap_group_index);
+							if (dbg && dbg->bitmaps.count > 0)
+							{
+								long dbi = new_hud_global_shader_data.bitmap_index;
+								if (dbi < 0 || dbi >= dbg->bitmaps.count) dbi = 0;
+								bitmap_data const *dbd = TAG_BLOCK_GET_ELEMENT(&dbg->bitmaps, dbi, bitmap_data);
+								if (dbd && TEST_BIT(dbd->flags, _bitmap_linear_bit) && dbd->width > 0 && dbd->height > 0)
+								{
+									g_se_uv_scale_u = 1.0f / (float)dbd->width;
+									g_se_uv_scale_v = 1.0f / (float)dbd->height;
+								}
+							}
+						}
+						if (reset_bitmap_ref) new_hud_global_shader_data.bitmap_group_index = NONE;
+						g_se_active = true;
+						return;
+					}
+				}
 
 				long bg_idx = app ? (long)app->emblem_info.background_emblem_index : 0;
 				long fg_idx = app ? (long)app->emblem_info.foreground_emblem_index : 0;
@@ -10261,6 +11055,8 @@ static void begin_hud_or_se_capture(long shader_index, bool reset_bitmap_ref)
 					g_se_tex1_handle = fg_vk;
 					g_se_is_hud_meter = true;
 					g_se_hud_mode = 5;
+					g_se_is_emblem_quad = true;
+					g_se_is_small_emblem_quad = is_small_ui_emb;
 					g_se_blend_mode = VK_BLEND_ALPHA;
 					g_se_uv_scale_u = 1.0f;
 					g_se_uv_scale_v = 1.0f;
@@ -10564,6 +11360,8 @@ static void begin_hud_or_se_capture(long shader_index, bool reset_bitmap_ref)
 		else if (stem_name && str_contains_ci(stem_name, "widget_simple_custom"))
 		{
 			g_se_hud_mode = 0;
+	g_se_is_emblem_quad = false;
+	g_se_is_small_emblem_quad = false;
 			real_rgb_color c0 = new_hud_global_shader_data.color0;
 			real_rgb_color c1 = new_hud_global_shader_data.color1;
 			if (c0.red + c0.green + c0.blue > 0.01f)
@@ -10595,6 +11393,8 @@ static void begin_hud_or_se_capture(long shader_index, bool reset_bitmap_ref)
 		{
 			/* widget_gradient_flash: weapon silhouettes, grenade icons, motion sensor frame */
 			g_se_hud_mode = 0;
+	g_se_is_emblem_quad = false;
+	g_se_is_small_emblem_quad = false;
 			float body_br[3] = { elite_hud ? 0.62f : 0.00f, elite_hud ? 0.30f : 0.47f, elite_hud ? 0.84f : 0.94f };
 			float body_dk[3] = { elite_hud ? 0.28f : 0.00f, elite_hud ? 0.06f : 0.33f, elite_hud ? 0.56f : 0.67f };
 			float hi[3]      = { elite_hud ? 0.88f : 0.53f, elite_hud ? 0.72f : 0.77f, 1.00f };

@@ -158,4 +158,33 @@ bool oh2_vehicle_has_active_control(
 	bool is_alien_fighter,
 	bool override_deactivation);
 
+/* Exact 3D rigid-body prop contact impulse (normal + Coulomb friction + r x J angular torque). */
+struct oh2_prop_impact_result
+{
+	oh2_hk_vec3 new_vel;
+	oh2_hk_vec3 new_omega;
+	float normal_impulse;
+};
+
+void oh2_prop_solve_impact_3d(
+	oh2_hk_vec3 const &vel,
+	oh2_hk_vec3 const &omega,
+	oh2_hk_vec3 const &r_arm,
+	oh2_hk_vec3 const &normal,
+	float inv_mass,
+	float inv_inertia_x,
+	float inv_inertia_y,
+	float inv_inertia_z,
+	float restitution,
+	float friction_mu,
+	oh2_prop_impact_result *out);
+
+/* Opt-in classic Halo 2 superbounce evaluator (Baumgarte crouch-load seam launch). */
+bool oh2_superbounce_evaluate(
+	bool enabled,
+	bool crouch_loaded,
+	float landing_vz,
+	bool seam_detected,
+	float *out_launch_vz);
+
 #endif // __OPENH2_HAVOK_GEOM_NATIVE_H__

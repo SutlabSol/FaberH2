@@ -469,7 +469,15 @@ BOOL WINAPI port_GetDiskFreeSpaceExA(
 			}
 		}
 	}
-	return ::GetDiskFreeSpaceExA(".", lpFreeBytesAvailableToCaller, lpTotalNumberOfBytes, lpTotalNumberOfFreeBytes);
+	if (::GetDiskFreeSpaceExA(".", lpFreeBytesAvailableToCaller, lpTotalNumberOfBytes, lpTotalNumberOfFreeBytes))
+	{
+		return TRUE;
+	}
+	/* port: report safe 4 GB fallback when OS query fails so saves never show bogus OUT OF BLOCKS */
+	if (lpFreeBytesAvailableToCaller) lpFreeBytesAvailableToCaller->QuadPart = (4ULL << 30);
+	if (lpTotalNumberOfBytes) lpTotalNumberOfBytes->QuadPart = (16ULL << 30);
+	if (lpTotalNumberOfFreeBytes) lpTotalNumberOfFreeBytes->QuadPart = (4ULL << 30);
+	return TRUE;
 }
 
 } // extern "C"

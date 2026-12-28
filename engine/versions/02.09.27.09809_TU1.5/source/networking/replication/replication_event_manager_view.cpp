@@ -358,6 +358,14 @@ long c_replication_event_manager_view::read_from_packet(long packet_sequence_num
 	long number_of_requests = 0;
 
 	match_assert(THIS_FILE, 454, m_initialized);
+#ifdef OPENH2_NATIVE
+	/* port: fail-closed null/stream-error checks on incoming event packet */
+	if (!packet || !out_number_of_requests || !requests || maximum_number_of_requests <= 0)
+	{
+		if (out_number_of_requests) *out_number_of_requests = 0;
+		return _network_read_result_corrupt;
+	}
+#endif
 
 	if (m_fatal_error)
 	{
@@ -405,8 +413,30 @@ long c_replication_event_manager_view::read_from_packet(long packet_sequence_num
 			}
 
 			result = m_event_manager->read_incoming_event(event_type, request_data.entity_reference_indices, 1, &event_block_count, event_blocks, packet);
+#ifdef OPENH2_NATIVE
+			if (result == _network_read_result_ok && packet->error_occurred())
+			{
+				result = _network_read_result_corrupt;
+				for (long bi = 0; bi < event_block_count && bi < (long)NUMBEROF(event_blocks); bi++)
+				{
+					if (event_blocks[bi].block_data != NULL)
+					{
+						network_heap_free_block(THIS_FILE, 504, event_blocks[bi].block_type, event_blocks[bi].block_data);
+						event_blocks[bi].block_data = NULL;
+					}
+				}
+				event_block_count = 0;
+			}
+#endif
 			if (result == _network_read_result_ok)
 			{
+#ifdef OPENH2_NATIVE
+				if (event_block_count < 0 || event_block_count > (long)NUMBEROF(event_blocks))
+				{
+					result = _network_read_result_corrupt;
+					break;
+				}
+#endif
 				s_replication_incoming_request *request = &requests[number_of_requests++];
 				match_assert(THIS_FILE, 507, number_of_requests<=maximum_number_of_requests);
 

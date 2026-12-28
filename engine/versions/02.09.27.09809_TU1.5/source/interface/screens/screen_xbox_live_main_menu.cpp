@@ -25,6 +25,13 @@
 #include "networking/online/online_message_of_the_day.h"
 #include "saved_games/playlist.h"
 #include "tag_files/string_ids.h"
+#ifdef OPENH2_NATIVE
+#include "interface/screens/screen_main_menu.h"
+#include "interface/user_interface_text_block.h"
+#include "port/port_runtime.h"
+extern void oh2_browser_open_mode(int mode);
+extern void oh2_ui_set_mp_menu_active(bool active);
+#endif
 
 /* ---------- constants */
 
@@ -55,7 +62,15 @@ c_xbox_live_main_menu_list::c_xbox_live_main_menu_list(short controller_mask) :
 	match_assert(THIS_FILE, 46, m_list_data!=NULL);
 	data_make_valid(m_list_data);
 
-	for (long index = 0; index < m_list_data->maximum_count; index++)
+	/* port: remove SERVICE RECORD from non-authentic Halo 2 MP menu (lives in FaberOnline overlay & halostats.cc) */
+	long max_items = m_list_data->maximum_count;
+#ifdef OPENH2_NATIVE
+	if (!port_get_config()->xbox_authentic && max_items > 3)
+	{
+		max_items = 3;
+	}
+#endif
+	for (long index = 0; index < max_items; index++)
 	{
 		datum_new(m_list_data);
 	}
@@ -173,15 +188,43 @@ void c_xbox_live_main_menu_list::format_item(c_list_item_widget *item, e_list_it
 			switch (item_index)
 			{
 			case _xbox_live_main_menu_item_quickmatch:
+#ifdef OPENH2_NATIVE
+				if (!port_get_config()->xbox_authentic)
+				{
+					text->set_string(L"SERVER BROWSER");
+					return;
+				}
+#endif
 				text_id = _string_id_quickmatch;
 				break;
 			case _xbox_live_main_menu_item_optimatch:
+#ifdef OPENH2_NATIVE
+				if (!port_get_config()->xbox_authentic)
+				{
+					text->set_string(L"MATCHMAKING");
+					return;
+				}
+#endif
 				text_id = _string_id_optimatch;
 				break;
 			case _xbox_live_main_menu_item_arrange_game:
+#ifdef OPENH2_NATIVE
+				if (!port_get_config()->xbox_authentic)
+				{
+					text->set_string(L"CUSTOM GAME");
+					return;
+				}
+#endif
 				text_id = _string_id_custom_game;
 				break;
 			case _xbox_live_main_menu_item_download_content:
+#ifdef OPENH2_NATIVE
+				if (!port_get_config()->xbox_authentic)
+				{
+					text->set_string(L"SERVICE RECORD");
+					return;
+				}
+#endif
 				text_id = _string_id_content_download;
 				break;
 			default:
@@ -207,6 +250,13 @@ void c_xbox_live_main_menu_list::item_selected(s_event_record *const &event, lon
 		switch (index)
 		{
 		case _xbox_live_main_menu_item_quickmatch:
+#ifdef OPENH2_NATIVE
+			if (!port_get_config()->xbox_authentic)
+			{
+				oh2_browser_open_mode(0);
+				return;
+			}
+#endif
 			if (user_interface_check_matchmaking_files())
 			{
 				e_network_game_hopper hopper = user_interface_get_player_last_used_hopper(event->controller);
@@ -235,6 +285,13 @@ void c_xbox_live_main_menu_list::item_selected(s_event_record *const &event, lon
 			}
 			break;
 		case _xbox_live_main_menu_item_optimatch:
+#ifdef OPENH2_NATIVE
+			if (!port_get_config()->xbox_authentic)
+			{
+				oh2_browser_open_mode(1);
+				return;
+			}
+#endif
 			if (user_interface_check_matchmaking_files())
 			{
 				load_console_screen(FLAG(event->controller), c_screen_playlist_listing::load_for_online_play);
@@ -251,6 +308,13 @@ void c_xbox_live_main_menu_list::item_selected(s_event_record *const &event, lon
 			}
 			break;
 		case _xbox_live_main_menu_item_download_content:
+#ifdef OPENH2_NATIVE
+			if (!port_get_config()->xbox_authentic)
+			{
+				oh2_browser_open_mode(2);
+				return;
+			}
+#endif
 			display_error_dialog_ok_cancel(
 				_user_interface_channel_game_error,
 				_ui_error_confirm_enter_downloader,
@@ -295,8 +359,23 @@ void c_screen_xbox_live_main_menu::post_initialize()
 	user_interface_clear_playlist();
 	set_driving_controllers_recursive(user_interface_controller_get_signed_in_controllers_mask());
 	c_screen_widget::post_initialize();
+#ifdef OPENH2_NATIVE
+	if (!port_get_config()->xbox_authentic)
+	{
+		c_text_widget *hdr = try_and_get_nth_text_widget(0);
+		if (hdr != NULL) hdr->set_string(L"MULTIPLAYER");
+		c_text_widget *motd_w = try_and_get_nth_text_widget(_xbox_live_main_menu_message_of_the_day_text);
+		if (motd_w != NULL) motd_w->set_string(L"");
+	}
+#endif
 
 	e_xbox_live_main_menu_item last_item = global_preferences_get_last_xbox_live_main_menu_item();
+#ifdef OPENH2_NATIVE
+	if (!port_get_config()->xbox_authentic && last_item >= _xbox_live_main_menu_item_download_content)
+	{
+		last_item = _xbox_live_main_menu_item_quickmatch;
+	}
+#endif
 	if (last_item >= 0 && last_item < k_number_of_xbox_live_main_menu_items)
 	{
 		m_list.restore_focused_list_item_by_absolute_index((short)last_item);
@@ -318,6 +397,24 @@ bool c_screen_xbox_live_main_menu::handle_event(s_event_record *event)
 			{
 			case _controller_component_button_b:
 			case _controller_component_button_back:
+#ifdef OPENH2_NATIVE
+				if (!port_get_config()->xbox_authentic)
+				{
+					if (!user_interface_go_back_to_screen(_user_interface_channel_gameshell_screen, _console_window, _screen_main_menu))
+					{
+						c_screen_widget_setup_parameters setup_parameters;
+						setup_parameters.initialize_with_flags(
+							FLAG(_screen_widget_setup_going_backward_bit) | FLAG(_screen_widget_setup_no_history_bit) | FLAG(_screen_widget_setup_clear_history_bit),
+							user_interface_controller_get_signed_in_controllers_mask(),
+							_user_interface_channel_gameshell_screen,
+							_console_window,
+							c_screen_main_menu::load);
+						setup_parameters.load();
+					}
+					handled = true;
+					break;
+				}
+#endif
 				if (!user_interface_go_back_to_screen(_user_interface_channel_gameshell_screen, _console_window, _screen_4way_signin))
 				{
 					c_screen_widget_setup_parameters setup_parameters;
@@ -363,6 +460,17 @@ void c_screen_xbox_live_main_menu::update()
 		}
 	}
 
+#ifdef OPENH2_NATIVE
+	if (!port_get_config()->xbox_authentic)
+	{
+		/* port: show live World Population Map ONLY while fully idle & opaque (no pop-in/linger during transitions) */
+		if (motd_text != NULL) motd_text->set_string(L"");
+		bool map_ready = !get_current_animation_transitioning() && get_current_animated_alpha() >= 0.98f && get_visible();
+		oh2_ui_set_mp_menu_active(map_ready);
+		c_user_interface_widget::update();
+		return;
+	}
+#endif
 	if (motd_text != NULL)
 	{
 		motd_text->set_string(m_message_of_the_day.get_string());

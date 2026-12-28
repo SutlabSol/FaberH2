@@ -84,6 +84,9 @@
 #include "render/render_debug.h"
 #include "render/render_visibility.h"
 #include "saved_games/game_state.h"
+#ifdef OPENH2_NATIVE
+#include "port/port_runtime.h"
+#endif
 #include "saved_games/saved_game_files.h"
 #include "scenario/scenario.h"
 #include "scenario/scenario_fog.h"
@@ -1575,6 +1578,16 @@ static void game_globals_initialize_for_new_map(game_options const *options)
 	}
 
 	set_random_seed(game_globals->options.random_seed);
+#ifdef OPENH2_NATIVE
+	/* port: apply --seed <u32> to both global and local random seeds on map start. */
+	if (port_get_config() && port_get_config()->has_fixed_seed)
+	{
+		unsigned long fixed = (unsigned long)port_get_config()->fixed_seed;
+		game_globals->options.random_seed = fixed;
+		set_random_seed(fixed);
+		set_local_random_seed(fixed ^ 0x9E3779B9u);
+	}
+#endif
 	if (game_globals->options.dump_random_seeds)
 	{
 		random_seed_debug_log_begin(&game_globals->options);

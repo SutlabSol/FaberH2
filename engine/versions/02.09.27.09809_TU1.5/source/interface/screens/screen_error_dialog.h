@@ -34,6 +34,13 @@ public:
 
 	void set_default_button(c_enum<e_default_error_button, byte, _default_error_button_none, k_default_error_button_count> *default_button)
 	{
+#ifdef OPENH2_NATIVE
+		if (m_is_quit_prompt)
+		{
+			m_default_button.set_raw_value(_default_error_button_ok);
+			return;
+		}
+#endif
 		m_default_button = *default_button;
 	}
 
@@ -55,6 +62,9 @@ protected:
 	c_static_wchar_string<256> m_cancel_text;
 	c_enum<e_default_error_button, byte, _default_error_button_none, k_default_error_button_count> m_default_button;
 	bool (*m_update_callback)(c_screen_error_dialog *, e_ui_error);
+#ifdef OPENH2_NATIVE
+	bool m_is_quit_prompt;
+#endif
 };
 
 /* ---------- prototypes */

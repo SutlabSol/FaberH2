@@ -170,6 +170,38 @@ void main()
 		return;
 	}
 
+	// Sniper Rifle first-person back LCD scope display (VK_WEXTRA_FP_SCOPE_LCD = 1u << 14)
+	if ((pc.uExtraFlags & 16384u) != 0u)
+	{
+		vec2 lcdUv = clamp(vUv0, vec2(0.0), vec2(1.0));
+		vec2 sceneUv = mix(vec2(0.36, 0.36), vec2(0.64, 0.64), lcdUv);
+		vec2 px = max(ubo.uLightCounts.zw * 1.5, vec2(0.0012));
+		float lumTL = dot(texture(uSceneRefractTex, clamp(sceneUv + vec2(-px.x, -px.y), vec2(0.002), vec2(0.998))).rgb, vec3(0.299, 0.587, 0.114));
+		float lumT  = dot(texture(uSceneRefractTex, clamp(sceneUv + vec2(  0.0, -px.y), vec2(0.002), vec2(0.998))).rgb, vec3(0.299, 0.587, 0.114));
+		float lumTR = dot(texture(uSceneRefractTex, clamp(sceneUv + vec2( px.x, -px.y), vec2(0.002), vec2(0.998))).rgb, vec3(0.299, 0.587, 0.114));
+		float lumL  = dot(texture(uSceneRefractTex, clamp(sceneUv + vec2(-px.x,   0.0), vec2(0.002), vec2(0.998))).rgb, vec3(0.299, 0.587, 0.114));
+		float lumC  = dot(texture(uSceneRefractTex, clamp(sceneUv,                      vec2(0.002), vec2(0.998))).rgb, vec3(0.299, 0.587, 0.114));
+		float lumR  = dot(texture(uSceneRefractTex, clamp(sceneUv + vec2( px.x,   0.0), vec2(0.002), vec2(0.998))).rgb, vec3(0.299, 0.587, 0.114));
+		float lumBL = dot(texture(uSceneRefractTex, clamp(sceneUv + vec2(-px.x,  px.y), vec2(0.002), vec2(0.998))).rgb, vec3(0.299, 0.587, 0.114));
+		float lumB  = dot(texture(uSceneRefractTex, clamp(sceneUv + vec2(  0.0,  px.y), vec2(0.002), vec2(0.998))).rgb, vec3(0.299, 0.587, 0.114));
+		float lumBR = dot(texture(uSceneRefractTex, clamp(sceneUv + vec2( px.x,  px.y), vec2(0.002), vec2(0.998))).rgb, vec3(0.299, 0.587, 0.114));
+		float gx = -lumTL - 2.0 * lumL - lumBL + lumTR + 2.0 * lumR + lumBR;
+		float gy = -lumTL - 2.0 * lumT - lumTR + lumBL + 2.0 * lumB + lumBR;
+		float edge = clamp(sqrt(gx * gx + gy * gy) * 2.6, 0.0, 1.0);
+		float scan = 0.88 + 0.12 * sin(lcdUv.y * 96.0);
+		vec3 bgCol = mix(vec3(0.02, 0.09, 0.10), vec3(0.08, 0.34, 0.32), clamp(lumC * 1.15, 0.0, 1.0));
+		vec3 edgeCol = vec3(0.26, 0.98, 0.80);
+		vec3 lcdCol = mix(bgCol, edgeCol, edge) * scan;
+		// Subtle center crosshair ticks inside the Sniper LCD
+		vec2 d = abs(lcdUv - vec2(0.5));
+		float ret = max(
+			step(d.y, 0.012) * step(0.03, d.x) * step(d.x, 0.16),
+			step(d.x, 0.012) * step(0.03, d.y) * step(d.y, 0.16));
+		lcdCol = mix(lcdCol, vec3(0.75, 1.0, 0.92), ret * 0.65);
+		outColor = vec4(lcdCol, 1.0);
+		return;
+	}
+
 	// Volumetric sun rays (one_add_illum_detail: VK_WEXTRA_SUN_VOLUME = 1u << 12)
 	if ((pc.uExtraFlags & 4096u) != 0u)
 	{
@@ -185,8 +217,9 @@ void main()
 			: (maskS.rgb * beamS.rgb * (maskS.a * beamS.a));
 		vec3 N = (length(vNormal) > 0.001) ? normalize(vNormal) : vec3(0.0, 0.0, 1.0);
 		vec3 V = normalize(ubo.uCameraPos_FogStart.xyz - vWorldPos);
-		float edgeFade = smoothstep(0.03, 0.35, clamp(abs(dot(N, V)), 0.0, 1.0));
-		vec3 finalSun = rayCol * pc.uTint.rgb * pc.uTint.a * vColor.rgb * edgeFade;
+		float edgeFade = smoothstep(0.05, 0.42, clamp(abs(dot(N, V)), 0.0, 1.0));
+		// Apply vColor.a so vertex-alpha falloff fades shaft endpoints smoothly to zero.
+		vec3 finalSun = rayCol * pc.uTint.rgb * pc.uTint.a * vColor.rgb * clamp(vColor.a, 0.0, 1.0) * edgeFade;
 		outColor = vec4(finalSun, 1.0);
 		return;
 	}

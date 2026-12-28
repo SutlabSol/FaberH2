@@ -1018,6 +1018,9 @@ static void object_set_position_direct(long object_index, real_point3d const *po
 	if (object_set_position_internal(object_index, fixed_position, fixed_forward, fixed_up, location, true, true, is_editor_update, false))
 	{
 		/* it is still inside the map */
+		/* port: invalidate frame interpolation on teleport/respawn/editor move */
+		extern void port_interp_invalidate_object(long object_index);
+		port_interp_invalidate_object(object_index);
 	}
 	else if (simulation_query_object_is_predicted(object_index))
 	{
@@ -1876,6 +1879,9 @@ static void object_delete_recursive(long object_index, bool top_level_of_deletio
 
 	havok_object_delete(object_index);
 	object_type_delete(object_index);
+	/* port: invalidate frame interpolation before object slot reuse */
+	extern void port_interp_invalidate_object(long object_index);
+	port_interp_invalidate_object(object_index);
 	object_header_delete(object_index);
 }
 

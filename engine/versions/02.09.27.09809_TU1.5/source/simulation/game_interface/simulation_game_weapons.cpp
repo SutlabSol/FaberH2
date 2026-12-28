@@ -37,6 +37,9 @@
 #include "tag_files/tag_groups.h"
 #include "units/unit_action_system.h"
 #include "units/units.h"
+#ifdef OPENH2_NATIVE
+#include "port/cache_safety_helpers.h"
+#endif
 
 /* ---------- constants */
 
@@ -694,6 +697,12 @@ bool c_simulation_weapon_fire_event_definition::event_payload_decode(long payloa
 	match_assert(THIS_FILE, 1050, payload_size==sizeof(struct s_simulation_weapon_fire_event_data));
 	match_assert(THIS_FILE, 1051, payload);
 	match_assert(THIS_FILE, 1052, packet);
+#ifdef OPENH2_NATIVE
+	if (!payload || !packet || payload_size != sizeof(struct s_simulation_weapon_fire_event_data))
+	{
+		return false;
+	}
+#endif
 
 	weapon_fire_data->unit_inventory_index = packet->read_integer("unit-inventory-index", 3) - 1;
 	if (weapon_fire_data->unit_inventory_index != NONE)
@@ -719,6 +728,10 @@ bool c_simulation_weapon_fire_event_definition::event_payload_decode(long payloa
 		replication_entity_index_decode(packet, &weapon_fire_data->tracked_entity_index);
 	}
 
+#ifdef OPENH2_NATIVE
+	decode_success = decode_success && !packet->error_occurred() &&
+		oh2_safe_finite_vec3(weapon_fire_data->aiming_vector.i, weapon_fire_data->aiming_vector.j, weapon_fire_data->aiming_vector.k, 1e6f);
+#endif
 	return decode_success;
 }
 
@@ -979,6 +992,12 @@ bool c_simulation_weapon_reload_event_definition::event_payload_decode(long payl
 	match_assert(THIS_FILE, 1457, payload_size==0);
 	match_assert(THIS_FILE, 1458, payload==NULL);
 	match_assert(THIS_FILE, 1459, packet);
+#ifdef OPENH2_NATIVE
+	if (payload_size != 0 || payload != NULL || !packet || packet->error_occurred())
+	{
+		return false;
+	}
+#endif
 
 	return true;
 }
@@ -1105,12 +1124,21 @@ bool c_simulation_weapon_drop_event_definition::event_payload_decode(long payloa
 	match_assert(THIS_FILE, 1672, payload_size==sizeof(struct s_simulation_weapon_drop_event_data));
 	match_assert(THIS_FILE, 1673, payload);
 	match_assert(THIS_FILE, 1674, packet);
+#ifdef OPENH2_NATIVE
+	if (!payload || !packet || payload_size != sizeof(struct s_simulation_weapon_drop_event_data))
+	{
+		return false;
+	}
+#endif
 
 	weapon_drop_data->unit_weapon_set_index = (short)packet->read_integer("unit-weapon-set-index", 1);
 	weapon_drop_data->unit_inventory_index = (short)packet->read_integer("unit-inventory-index", 3);
 	weapon_drop_data->weapon_definition_index = simulation_read_definition_index("weapon-definition", packet);
 	decode_success = decode_success && weapon_drop_data->unit_weapon_set_index >= 0 && weapon_drop_data->unit_weapon_set_index < k_unit_weapon_set_count;
 	decode_success = decode_success && weapon_drop_data->unit_inventory_index >= 0 && weapon_drop_data->unit_inventory_index < k_maximum_weapons_per_unit;
+#ifdef OPENH2_NATIVE
+	decode_success = decode_success && !packet->error_occurred();
+#endif
 
 	return decode_success;
 }
@@ -1261,12 +1289,21 @@ bool c_simulation_weapon_put_away_event_definition::event_payload_decode(long pa
 	match_assert(THIS_FILE, 1922, payload_size==sizeof(struct s_simulation_weapon_put_away_event_data));
 	match_assert(THIS_FILE, 1923, payload);
 	match_assert(THIS_FILE, 1924, packet);
+#ifdef OPENH2_NATIVE
+	if (!payload || !packet || payload_size != sizeof(struct s_simulation_weapon_put_away_event_data))
+	{
+		return false;
+	}
+#endif
 
 	weapon_put_away_data->unit_weapon_set_index = (short)packet->read_integer("unit-weapon-set-index", 1);
 	weapon_put_away_data->unit_inventory_index = (short)packet->read_integer("unit-inventory-index", 3);
 	weapon_put_away_data->weapon_definition_index = simulation_read_definition_index("weapon-definition", packet);
 	decode_success = decode_success && weapon_put_away_data->unit_weapon_set_index >= 0 && weapon_put_away_data->unit_weapon_set_index < k_unit_weapon_set_count;
 	decode_success = decode_success && weapon_put_away_data->unit_inventory_index >= 0 && weapon_put_away_data->unit_inventory_index < k_maximum_weapons_per_unit;
+#ifdef OPENH2_NATIVE
+	decode_success = decode_success && !packet->error_occurred();
+#endif
 
 	return decode_success;
 }
@@ -1423,6 +1460,12 @@ bool c_simulation_weapon_pickup_event_definition::event_payload_decode(long payl
 	match_assert(THIS_FILE, 2174, payload_size==sizeof(struct s_simulation_weapon_pickup_event_data));
 	match_assert(THIS_FILE, 2175, payload);
 	match_assert(THIS_FILE, 2176, packet);
+#ifdef OPENH2_NATIVE
+	if (!payload || !packet || payload_size != sizeof(struct s_simulation_weapon_pickup_event_data))
+	{
+		return false;
+	}
+#endif
 
 	weapon_set->set_identifier = (short)(packet->read_integer("weapon-set-identifier", 5) - 1);
 	weapon_set->weapon_indices[_unit_weapon_set_primary] = (char)(packet->read_integer("primary-weapon-index", 3) - 1);
@@ -1431,6 +1474,9 @@ bool c_simulation_weapon_pickup_event_definition::event_payload_decode(long payl
 	decode_success = decode_success && (weapon_set->weapon_indices[_unit_weapon_set_primary] == NONE || (weapon_set->weapon_indices[_unit_weapon_set_primary] >= 0 && weapon_set->weapon_indices[_unit_weapon_set_primary] < k_maximum_weapons_per_unit));
 	decode_success = decode_success && (weapon_set->weapon_indices[_unit_weapon_set_secondary] == NONE || (weapon_set->weapon_indices[_unit_weapon_set_secondary] >= 0 && weapon_set->weapon_indices[_unit_weapon_set_secondary] < k_maximum_weapons_per_unit));
 	decode_success = decode_success && weapon_pickup_data->unit_add_weapon_mode >= 0 && weapon_pickup_data->unit_add_weapon_mode < k_unit_add_weapon_modes_count;
+#ifdef OPENH2_NATIVE
+	decode_success = decode_success && !packet->error_occurred();
+#endif
 
 	return decode_success;
 }
@@ -1632,10 +1678,20 @@ bool c_simulation_weapon_effect_event_definition::event_payload_decode(long payl
 	match_assert(THIS_FILE, 2470, payload_size==sizeof(struct s_simulation_weapon_effect_event_data));
 	match_assert(THIS_FILE, 2471, payload);
 	match_assert(THIS_FILE, 2472, packet);
+#ifdef OPENH2_NATIVE
+	if (!payload || !packet || payload_size != sizeof(struct s_simulation_weapon_effect_event_data))
+	{
+		return false;
+	}
+#endif
 
 	weapon_effect_data->effect_type = packet->read_integer("weapon-effect-type", 1);
 	simulation_read_quantized_position(packet, &weapon_effect_data->position, 12);
 	decode_successful = decode_successful && IN_RANGE(weapon_effect_data->effect_type, _simulation_weapon_effect_type_bomb_explode, k_simulation_weapon_effect_type_count - 1);
+#ifdef OPENH2_NATIVE
+	decode_successful = decode_successful && !packet->error_occurred() &&
+		oh2_safe_finite_vec3(weapon_effect_data->position.x, weapon_effect_data->position.y, weapon_effect_data->position.z, 1e6f);
+#endif
 
 	return decode_successful;
 }
@@ -1663,9 +1719,28 @@ bool c_simulation_weapon_effect_event_definition::apply_game_event(long entity_r
 	else
 	{
 		s_game_globals *globals = scenario_get_game_globals();
+#ifdef OPENH2_NATIVE
+		/* port: fail-closed tag-block guards before accessing multiplayer_constants */
+		if (!globals || globals->multiplayer_globals.index == NONE)
+		{
+			return handled;
+		}
+		s_multiplayer_globals_definition *multiplayer_globals = (s_multiplayer_globals_definition *)tag_try_and_get_unsafe(MULTIPLAYER_GLOBALS_DEFINITION_TAG, globals->multiplayer_globals.index);
+		if (!multiplayer_globals || multiplayer_globals->runtime.count <= 0)
+		{
+			return handled;
+		}
+		s_multiplayer_runtime_globals_definition *runtime_data = TAG_BLOCK_GET_ELEMENT(&multiplayer_globals->runtime, 0, s_multiplayer_runtime_globals_definition);
+		if (!runtime_data || runtime_data->multiplayer_constants.count <= 0)
+		{
+			return handled;
+		}
+		s_multiplayer_constants *constants = TAG_BLOCK_GET_ELEMENT(&runtime_data->multiplayer_constants, 0, s_multiplayer_constants);
+#else
 		s_multiplayer_globals_definition *multiplayer_globals = (s_multiplayer_globals_definition *)tag_get(MULTIPLAYER_GLOBALS_DEFINITION_TAG, globals->multiplayer_globals.index);
 		s_multiplayer_runtime_globals_definition *runtime_data = TAG_BLOCK_GET_ELEMENT(&multiplayer_globals->runtime, 0, s_multiplayer_runtime_globals_definition);
 		s_multiplayer_constants *constants = TAG_BLOCK_GET_ELEMENT(&runtime_data->multiplayer_constants, 0, s_multiplayer_constants);
+#endif
 		long effect_definition_index = NONE;
 
 		switch (weapon_effect_data->effect_type)

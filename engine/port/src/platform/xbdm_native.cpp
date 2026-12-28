@@ -1,5 +1,6 @@
 #define OPENH2_RAW_WIN32_FILE_IO
 #include "cseries/cseries.h"
+#include "cseries/cseries_errors.h"
 #include "cseries/profile_fastcap.h"
 #include "cseries/stack_walk_windows.h"
 #include "cseries/xbox_minidump.h"
@@ -339,6 +340,7 @@ DWORD WINAPI XCreateSaveGame(LPCSTR lpRootPathName, LPCWSTR lpSaveGameName, DWOR
 	char host_root[512] = "";
 	if (!resolve_save_root(lpRootPathName, host_root, sizeof(host_root)))
 	{
+		port_log("XCreateSaveGame: resolve_save_root failed for '%s'", lpRootPathName ? lpRootPathName : "<null>");
 		unlock_saves();
 		return ERROR_PATH_NOT_FOUND;
 	}
@@ -350,8 +352,32 @@ DWORD WINAPI XCreateSaveGame(LPCSTR lpRootPathName, LPCWSTR lpSaveGameName, DWOR
 	{
 		if (dwCreationDisposition == CREATE_NEW)
 		{
-			unlock_saves();
-			return ERROR_ALREADY_EXISTS;
+			/* port: reuse stale/ghost folder that only contains SaveMeta.xbx (missing payload files) */
+			char ghost_dir[600] = "";
+			char ghost_pat[620] = "";
+			bool has_payload = false;
+			_snprintf_s(ghost_dir, sizeof(ghost_dir), _TRUNCATE, "%s\\%s", host_root, folder_name);
+			_snprintf_s(ghost_pat, sizeof(ghost_pat), _TRUNCATE, "%s\\*", ghost_dir);
+			WIN32_FIND_DATAA gfd = {};
+			HANDLE gh = ::FindFirstFileA(ghost_pat, &gfd);
+			if (gh != INVALID_HANDLE_VALUE)
+			{
+				do
+				{
+					if (strcmp(gfd.cFileName, ".") == 0 || strcmp(gfd.cFileName, "..") == 0) continue;
+					if (_stricmp(gfd.cFileName, k_save_meta_filename) == 0) continue;
+					has_payload = true;
+					break;
+				} while (::FindNextFileA(gh, &gfd));
+				::FindClose(gh);
+			}
+			if (has_payload)
+			{
+				port_log("XCreateSaveGame: CREATE_NEW collision in '%s\\%s'", host_root, folder_name);
+				unlock_saves();
+				return ERROR_ALREADY_EXISTS;
+			}
+			port_log("XCreateSaveGame: reusing stale ghost folder '%s\\%s'", host_root, folder_name);
 		}
 		if (lpPathBuffer && uSize > 0)
 		{
@@ -359,6 +385,7 @@ DWORD WINAPI XCreateSaveGame(LPCSTR lpRootPathName, LPCWSTR lpSaveGameName, DWOR
 			int n = _snprintf_s(lpPathBuffer, uSize, _TRUNCATE, "%c:\\%s\\", drive, folder_name);
 			if (n < 0 || (UINT)n >= uSize || n > 19)
 			{
+				port_log("XCreateSaveGame: path buffer too small for '%c:\\%s\\'", drive, folder_name);
 				unlock_saves();
 				return ERROR_INSUFFICIENT_BUFFER;
 			}
@@ -579,7 +606,15 @@ void upload_minidump_complete(void) {}
 
 /* ---------- stack_walk_windows.cpp replacements */
 
-extern void port_crash_symbols_walk_context(void const *context_ptr);
+extern void port_crash_symbols_walk_context_with_sink(void const *context_ptr, void (*sink)(char const *line));
+
+static void crash_walk_error_sink(char const *line)
+{
+	if (line)
+	{
+		error(_error_log, "%s", line);
+	}
+}
 
 void stack_walk_initialize(void) {}
 void stack_walk_dispose(void) {}
@@ -588,7 +623,8 @@ void stack_walk_with_context(struct _iobuf *, short, CONTEXT *ctx)
 {
 	if (ctx)
 	{
-		port_crash_symbols_walk_context(ctx);
+		port_crash_symbols_walk_context_with_sink(ctx, crash_walk_error_sink);
+		errors_flush();
 	}
 }
 

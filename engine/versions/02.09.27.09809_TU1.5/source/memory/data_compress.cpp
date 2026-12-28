@@ -23,12 +23,22 @@ unsigned long data_decompressed_size(void const *compressed_buffer, unsigned lon
 {
 	unsigned long size = 0;
 
+#ifdef OPENH2_NATIVE
+	/* port: the size field may start at an unaligned address. */
+	if (compressed_buffer && compressed_size >= sizeof(compressed_header))
+	{
+		compressed_header header;
+		csmemcpy(&header, compressed_buffer, sizeof(header));
+		size = SWAP4(header.size);
+	}
+#else
 	if (compressed_size >= sizeof(compressed_header))
 	{
 		compressed_header const *header = (compressed_header const *)compressed_buffer;
 
 		size = SWAP4(header->size);
 	}
+#endif
 
 	return size;
 }
@@ -76,7 +86,17 @@ bool runtime_data_decompress(void const *compressed_buffer, unsigned long compre
 	s_memory_pool *zlib_pool;
 
 #ifdef OPENH2_NATIVE
-	if (!compressed_buffer || !decompressed_buffer || !decompressed_size || compressed_size < sizeof(compressed_header))
+	/* port: validate both buffers before allocating the pool or calling zlib. */
+	if (!decompressed_size)
+		return false;
+	*decompressed_size = 0;
+	if (!compressed_buffer || compressed_size <= sizeof(compressed_header) || !decompressed_buffer ||
+		!scratch_buffer || scratch_size < k_data_decompression_scratch_size || scratch_size > LONG_MAX)
+	{
+		return false;
+	}
+	unsigned long expected_size = data_decompressed_size(compressed_buffer, compressed_size);
+	if (expected_size > maximum_decompressed_size)
 	{
 		return false;
 	}
@@ -92,17 +112,24 @@ bool runtime_data_decompress(void const *compressed_buffer, unsigned long compre
 
 		blam_zlib_initialize(zlib_pool, &zlib_memory);
 
+#ifdef OPENH2_NATIVE
+		/* port: exclude the header and publish only a complete result. */
+		unsigned long actual_size = expected_size;
+		if (uncompress2((byte *)decompressed_buffer, &actual_size,
+			(byte const *)compressed_buffer + sizeof(compressed_header), compressed_size - sizeof(compressed_header),
+			blam_zlib_malloc, blam_zlib_free, &zlib_memory) == Z_OK && actual_size == expected_size)
+		{
+			*decompressed_size = actual_size;
+			success = true;
+		}
+#else
 		*decompressed_size = data_decompressed_size(compressed_buffer, compressed_size);
 
-#ifdef OPENH2_NATIVE
-		if (*decompressed_size <= maximum_decompressed_size &&
-			uncompress2((byte *)decompressed_buffer, decompressed_size, (byte const *)compressed_buffer + sizeof(compressed_header), compressed_size - sizeof(compressed_header), blam_zlib_malloc, blam_zlib_free, &zlib_memory) == Z_OK)
-#else
 		if (uncompress2((byte *)decompressed_buffer, decompressed_size, (byte const *)compressed_buffer + sizeof(compressed_header), compressed_size, blam_zlib_malloc, blam_zlib_free, &zlib_memory) == Z_OK)
-#endif
 		{
 			success = true;
 		}
+#endif
 
 		blam_zlib_dispose(&zlib_memory);
 		fixed_memory_pool_free(zlib_pool);

@@ -13,6 +13,7 @@ SCREEN_MAIN_MENU.CPP
 #include "interface/screens/screen_gamertag_select.h"
 #include "interface/screens/screen_main_menu.h"
 #include "interface/screens/screen_settings.h"
+#include "interface/screens/screen_xbox_live_main_menu.h"
 #include "interface/signal_slot.h"
 #include "interface/user_interface.h"
 #include "interface/user_interface_automation.h"
@@ -39,6 +40,10 @@ SCREEN_MAIN_MENU.CPP
 #include "tag_files/string_ids.h"
 #ifdef OPENH2_NATIVE
 #include "port/port_runtime.h"
+#include <wchar.h>
+extern void oh2_browser_set_visible(bool visible);
+extern bool oh2_faberlive_is_connected(void);
+extern void oh2_ui_set_main_menu_active(bool active);
 #endif
 
 /* ---------- constants */
@@ -96,6 +101,13 @@ void c_main_menu_list::format_item(c_list_item_widget *item, e_list_item_skin sk
 			text_id = _string_id_campaign;
 			break;
 		case _main_menu_item_xbox_live:
+#ifdef OPENH2_NATIVE
+			if (!port_get_config()->xbox_authentic)
+			{
+				text->set_string(L"MULTIPLAYER");
+				return;
+			}
+#endif
 			text_id = _string_id_xbox_live;
 			break;
 		case _main_menu_item_splitscreen:
@@ -167,6 +179,46 @@ void c_main_menu_list::campaign(s_event_record * const &event)
 
 void c_main_menu_list::xbox_live(s_event_record * const &event)
 {
+#ifdef OPENH2_NATIVE
+	if (!port_get_config()->xbox_authentic)
+	{
+		if (!oh2_faberlive_is_connected())
+		{
+			c_screen_main_menu *parent_screen = static_cast<c_screen_main_menu *>(get_parent_screen());
+			c_controller_sign_in_setup *sign_in_setup = user_interface_controller_get_sign_in_setup(event->controller);
+			s_player_profile profile;
+			long profile_index = NONE;
+			user_interface_controller_get_player_profile(event->controller, &profile, &profile_index);
+			sign_in_setup->begin(event->controller);
+			if (profile_index != NONE)
+			{
+				sign_in_setup->set_player_profile(profile_index);
+			}
+			c_screen_widget_setup_parameters parameters;
+			parameters.initialize(
+				FLAG(event->controller),
+				_user_interface_channel_gameshell_dialog,
+				_console_window,
+				c_screen_gamertag_select::load);
+			parameters.load();
+			if (parent_screen != NULL)
+			{
+				parent_screen->set_controller_that_desires_to_play_live(event->controller);
+			}
+			return;
+		}
+		{
+			c_screen_widget_setup_parameters mp_params;
+			mp_params.initialize(
+				FLAG(event->controller),
+				_user_interface_channel_gameshell_screen,
+				_console_window,
+				c_screen_xbox_live_main_menu::load);
+			mp_params.load();
+		}
+		return;
+	}
+#endif
 	c_screen_widget_setup_parameters parameters;
 
 	if (user_interface_controller_is_anyone_signed_into_xbox_live())
@@ -363,11 +415,86 @@ void c_screen_main_menu::post_initialize()
 	}
 
 	user_interface_launching_single_player_campaign(false);
+#ifdef OPENH2_NATIVE
+	oh2_ui_set_main_menu_active(true);
+	if (!port_get_config()->xbox_authentic)
+	{
+		wchar_t const *raw_key = m_button_key_text.get_text()->get_string();
+		if (raw_key && raw_key[0] != L'\0')
+		{
+			wchar_t key_buf[256];
+			wcsncpy_s(key_buf, NUMBEROF(key_buf), raw_key, _TRUNCATE);
+			static wchar_t const *const k_targets[] = {
+				L"SIGN ME OUT", L"Sign me out", L"Sign Me Out", L"sign me out",
+				L"SIGN OUT", L"Sign out", L"Sign Out", L"sign out",
+				L"BACK", L"Back", L"back"
+			};
+			bool changed = false;
+			for (size_t ti = 0; ti < NUMBEROF(k_targets); ti++)
+			{
+				wchar_t *hit = wcsstr(key_buf, k_targets[ti]);
+				if (hit != NULL)
+				{
+					size_t tlen = wcslen(k_targets[ti]);
+					size_t tail_len = wcslen(hit + tlen);
+					wmemmove(hit + 4, hit + tlen, tail_len + 1);
+					wmemcpy(hit, L"QUIT", 4);
+					changed = true;
+					break;
+				}
+			}
+			if (changed)
+			{
+				static bool s_logged_key = false;
+				if (!s_logged_key)
+				{
+					s_logged_key = true;
+					port_log("main_menu: rewrote button_key_text '%ls' -> '%ls'", raw_key, key_buf);
+				}
+				m_button_key_text.set_string(key_buf);
+			}
+		}
+	}
+#endif
 }
+
+#ifdef OPENH2_NATIVE
+c_screen_main_menu::~c_screen_main_menu()
+{
+	oh2_ui_set_main_menu_active(false);
+}
+#endif
 
 void c_screen_main_menu::update()
 {
 	c_user_interface_widget::update();
+#ifdef OPENH2_NATIVE
+	oh2_ui_set_main_menu_active(true);
+	if (!port_get_config()->xbox_authentic)
+	{
+		if (m_controller_that_desires_to_play_live != k_no_controller &&
+			!user_interface_active_on_channel_in_window(_user_interface_channel_gameshell_dialog, _console_window))
+		{
+			if (oh2_faberlive_is_connected())
+			{
+				oh2_browser_set_visible(true);
+			}
+			m_controller_that_desires_to_play_live = k_no_controller;
+		}
+		if (user_interface_get_bad_download_flag())
+		{
+			display_error_dialog_ok(
+				_user_interface_channel_gameshell_dialog,
+				_ui_error_xblive_corrupt_download_content,
+				_console_window,
+				user_interface_controller_get_signed_in_controllers_mask(),
+				NULL,
+				NULL);
+			user_interface_set_bad_download_flag(false);
+		}
+		return;
+	}
+#endif
 
 	if (m_controller_that_desires_to_play_live != k_no_controller)
 	{
@@ -456,13 +583,21 @@ bool c_screen_main_menu::handle_event(s_event_record *event)
 			case _controller_component_button_back:
 				{
 #ifdef OPENH2_NATIVE
-					screen_error_dialog_set_next_is_quit_prompt(true);
-					display_confirmation_dialog(
-						_user_interface_channel_gameshell_dialog,
-						_console_window,
-						(short)FLAG(event->controller),
-						main_menu_quit_confirmed,
-						_ui_error_confirm_controller_sign_out);
+					if (!port_get_config()->xbox_authentic)
+					{
+						screen_error_dialog_set_next_is_quit_prompt(true);
+						display_confirmation_dialog(
+							_user_interface_channel_gameshell_dialog,
+							_console_window,
+							(short)FLAG(event->controller),
+							main_menu_quit_confirmed,
+							_ui_error_confirm_controller_sign_out);
+					}
+					else
+					{
+						c_controller_sign_in_setup *sign_in_setup = user_interface_controller_get_sign_in_setup(event->controller);
+						sign_in_setup->sign_out_confirm(_ui_error_confirm_controller_sign_out, sign_out_completed);
+					}
 #else
 					c_controller_sign_in_setup *sign_in_setup = user_interface_controller_get_sign_in_setup(event->controller);
 					sign_in_setup->sign_out_confirm(_ui_error_confirm_controller_sign_out, sign_out_completed);
@@ -497,6 +632,7 @@ static void sign_out_completed(e_controller_index controller, bool confirmed)
 static bool main_menu_quit_confirmed(e_controller_index controller)
 {
 	(void)controller;
+	port_log("quit: confirmed by user on main menu, exiting cleanly");
 	port_request_exit();
 	main_exit_game();
 	return true;

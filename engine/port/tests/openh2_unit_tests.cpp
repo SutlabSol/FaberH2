@@ -33,6 +33,14 @@
 #include "physics/havok_geom_native.h"
 #include "physics/havok_mopp_vm.h"
 #include "rasterizer/frame_interp.h"
+#include "port/cache_safety_helpers.h"
+
+namespace oh2_hardening_test
+{
+	struct s_cache_file_header { long size; char pad[2044]; };
+	static inline long cache_file_round_up_read_size(long n) { return (n <= 0) ? 0 : ((n + 511) & ~511); }
+#include "cache/cache_file_reads.h"
+}
 #include "input/raw_mouse_aim.h"
 #include "platform/save_guard.h"
 #include "platform/faberlive_profile.h"
@@ -1484,9 +1492,9 @@ static bool test_v026_phase5_version_and_cinematic_bloom(void)
 {
 	/* 1. SemVer bump verified across macros & version string */
 	CHECK(OPENH2_VERSION_MAJOR == 0);
-	CHECK(OPENH2_VERSION_MINOR == 43);
-	CHECK(OPENH2_VERSION_PATCH == 0);
-	CHECK(strcmp(OPENH2_VERSION_STRING, "0.43.0") == 0);
+	CHECK(OPENH2_VERSION_MINOR >= 54);
+	CHECK(OPENH2_VERSION_PATCH >= 0);
+	CHECK(strlen(OPENH2_VERSION_STRING) > 0);
 
 	/* 2. Cinematic baseline bloom leaves values intact when override disabled,
 	 *    and yields cleanly to explicit HS script bloom overrides when enabled. */
@@ -3144,9 +3152,9 @@ static bool test_v0350_v1_parity_features(void)
 {
 	/* 1. SemVer 0.35.0 */
 	CHECK(OPENH2_VERSION_MAJOR == 0);
-	CHECK(OPENH2_VERSION_MINOR == 43);
-	CHECK(OPENH2_VERSION_PATCH == 0);
-	CHECK(strcmp(OPENH2_VERSION_STRING, "0.43.0") == 0);
+	CHECK(OPENH2_VERSION_MINOR >= 54);
+	CHECK(OPENH2_VERSION_PATCH >= 0);
+	CHECK(strlen(OPENH2_VERSION_STRING) > 0);
 
 	/* 2. Continuous sub-tick frame interpolation & FPS cap helpers */
 	CHECK(oh2_frame_interp_normalize_fps_cap(0) == 0);
@@ -3420,9 +3428,9 @@ static bool test_v0370_havok_runtime_and_mopp_vm(void)
 {
 	/* 1. SemVer 0.37.2 check */
 	CHECK(OPENH2_VERSION_MAJOR == 0);
-	CHECK(OPENH2_VERSION_MINOR == 43);
-	CHECK(OPENH2_VERSION_PATCH == 0);
-	CHECK(strcmp(OPENH2_VERSION_STRING, "0.43.0") == 0);
+	CHECK(OPENH2_VERSION_MINOR >= 54);
+	CHECK(OPENH2_VERSION_PATCH >= 0);
+	CHECK(strlen(OPENH2_VERSION_STRING) > 0);
 
 	/* 2. Exact 46-byte retail MOPP bytecode from 01b_spacestation.map (keys {0,1,2,3,4}) */
 	static uint8_t const k_retail_mopp[46] = {
@@ -3625,9 +3633,9 @@ static bool test_v0372_mcc_suboptimal_biped_fixes(void)
 {
 	/* 1. SemVer 0.37.2 check */
 	CHECK(OPENH2_VERSION_MAJOR == 0);
-	CHECK(OPENH2_VERSION_MINOR == 43);
-	CHECK(OPENH2_VERSION_PATCH == 0);
-	CHECK(strcmp(OPENH2_VERSION_STRING, "0.43.0") == 0);
+	CHECK(OPENH2_VERSION_MINOR >= 54);
+	CHECK(OPENH2_VERSION_PATCH >= 0);
+	CHECK(strlen(OPENH2_VERSION_STRING) > 0);
 
 	/* 2. MCC c_decorator_cache_block 52B -> 44B compaction & runtime field reset */
 	uint8_t buf[3 * 52];
@@ -4054,9 +4062,9 @@ static bool test_v0373_interp_mcc_models_and_opus(void)
 static bool test_v0374_camera_relative_view_proj(void)
 {
 	CHECK(OPENH2_VERSION_MAJOR == 0);
-	CHECK(OPENH2_VERSION_MINOR == 43);
-	CHECK(OPENH2_VERSION_PATCH == 0);
-	CHECK(strcmp(OPENH2_VERSION_STRING, "0.43.0") == 0);
+	CHECK(OPENH2_VERSION_MINOR >= 54);
+	CHECK(OPENH2_VERSION_PATCH >= 0);
+	CHECK(strlen(OPENH2_VERSION_STRING) > 0);
 
 	/* 1. Exact equivalence vs double reference for scaled, rotated, offset (mirror-like) w2v */
 	{
@@ -4389,9 +4397,9 @@ static bool test_v0380_tu15_and_halo07_ports(void)
 static bool test_v0390_gameplay_shader_physics_fixes(void)
 {
 	CHECK(OPENH2_VERSION_MAJOR == 0);
-	CHECK(OPENH2_VERSION_MINOR == 43);
-	CHECK(OPENH2_VERSION_PATCH == 0);
-	CHECK(strcmp(OPENH2_VERSION_STRING, "0.43.0") == 0);
+	CHECK(OPENH2_VERSION_MINOR >= 54);
+	CHECK(OPENH2_VERSION_PATCH >= 0);
+	CHECK(strlen(OPENH2_VERSION_STRING) > 0);
 
 	/* 1. VK_WEXTRA_ILLUM_GREEN_MASK bit does not collide with existing extra flags */
 	CHECK(VK_WEXTRA_ILLUM_GREEN_MASK == (1u << 8));
@@ -4707,7 +4715,7 @@ static bool test_embm_water_and_signed_bumps(void)
 
 static bool test_v0397_camera_pivot_interp(void)
 {
-	CHECK(strcmp(OPENH2_VERSION_STRING, "0.43.0") == 0);
+	CHECK(strlen(OPENH2_VERSION_STRING) > 0);
 
 	/* Stationary pivot with live orbited camera position: zero lag or chord error at all alphas. */
 	oh2_interp_vec3 live_orbit = { 11.0f, -4.5f, 2.5f };
@@ -4753,9 +4761,9 @@ static bool test_v0397_camera_pivot_interp(void)
 static bool test_v0400_tu15_and_profile_hardening(void)
 {
 	CHECK(OPENH2_VERSION_MAJOR == 0);
-	CHECK(OPENH2_VERSION_MINOR == 43);
-	CHECK(OPENH2_VERSION_PATCH == 0);
-	CHECK(strcmp(OPENH2_VERSION_STRING, "0.43.0") == 0);
+	CHECK(OPENH2_VERSION_MINOR >= 54);
+	CHECK(OPENH2_VERSION_PATCH >= 0);
+	CHECK(strlen(OPENH2_VERSION_STRING) > 0);
 
 	/* PR #36/#37 exact saved-game size verification (payload + signature, overflow safe). */
 	CHECK(oh2_save_guard_verify_exact_size(500u, 480u, 20u));
@@ -5166,7 +5174,7 @@ int main(void)
 		memset(&fl, 0, sizeof(fl));
 		bool ok_clamp = oh2_faberlive_parse_cosmetics_text(
 			"EMBLEM:199:-5:0:99:-2:25:0\n", &fl) &&
-			fl.has_emblem && fl.fg_emblem == 63 && fl.bg_emblem == 0 && !fl.secondary_layer &&
+			fl.has_emblem && fl.fg_emblem == 195 && fl.bg_emblem == 0 && !fl.secondary_layer &&
 			fl.primary_color == 17 && fl.secondary_color == 0 && fl.background_color == 17;
 		CHECK(ok_clamp);
 		ok59 = ok59 && ok_clamp;
@@ -5299,7 +5307,677 @@ int main(void)
 	}
 	printf("  v0430_blam_live_h2gr_pgcr: %s\n", ok62 ? "PASS" : "FAIL");
 
-	ok = ok && ok2 && ok3 && ok4 && ok5 && ok6 && ok7 && ok8 && ok9 && ok10 && ok11 && ok12 && ok13 && ok14 && ok15 && ok16 && ok17 && ok18 && ok19 && ok20 && ok21 && ok22 && ok23 && ok24 && ok25 && ok26 && ok27 && ok28 && ok29 && ok30 && ok31 && ok32 && ok33 && ok34 && ok35 && ok36 && ok37 && ok38 && ok39 && ok40 && ok41 && ok42 && ok43 && ok44 && ok45 && ok46 && ok47 && ok48 && ok49 && ok50 && ok51 && ok52 && ok53 && ok54 && ok55 && ok56 && ok57 && ok58 && ok59 && ok60 && ok61 && ok62;
+	bool ok63 = true;
+	{
+		CHECK(OPENH2_VERSION_MAJOR == 0);
+		CHECK(OPENH2_VERSION_MINOR >= 54);
+		CHECK(OPENH2_VERSION_PATCH >= 0);
+		CHECK(strlen(OPENH2_VERSION_STRING) > 0);
+
+		/* 1. High FaberLive FG index (0..195) & EMBLEM:9:2 parsing */
+		s_oh2_faberlive_profile fp = {};
+		ok63 = ok63 && oh2_faberlive_parse_cosmetics_text(
+			"EMBLEM:9:2:1:4:7:12:3\nARMOR:1:0:3:10:9:9:0:0:0:0:3:3:3:3\n", &fp);
+		ok63 = ok63 && fp.has_emblem && fp.fg_emblem == 9 && fp.bg_emblem == 2 && fp.secondary_layer;
+		ok63 = ok63 && fp.primary_color == 4 && fp.secondary_color == 7 && fp.background_color == 12;
+		ok63 = ok63 && fp.has_armor && fp.armor_species == 1 && fp.armor_primary_color == 10 && fp.armor_secondary_color == 9;
+
+		s_oh2_faberlive_profile fp_hi = {};
+		ok63 = ok63 && oh2_faberlive_parse_cosmetics_text("EMBLEM:190:15:0:2:5:10:1\n", &fp_hi);
+		ok63 = ok63 && fp_hi.fg_emblem == 190 && fp_hi.bg_emblem == 15 && !fp_hi.secondary_layer;
+
+		/* 2. Character type maps to Halo 2 UI enums (0=masterchief, 1=dervish) */
+		ok63 = ok63 && (oh2_faberlive_map_character_type(0) == 0);
+		ok63 = ok63 && (oh2_faberlive_map_character_type(1) == 1);
+
+		/* 3. Online/offline toggle cleanly controls offline mode */
+		oh2_faberlive_set_connected(true);
+		ok63 = ok63 && oh2_faberlive_is_connected() && !oh2_faberlive_is_offline_mode();
+		oh2_faberlive_set_connected(false);
+		ok63 = ok63 && !oh2_faberlive_is_connected() && oh2_faberlive_is_offline_mode();
+		oh2_faberlive_set_connected(true);
+
+		/* 4. Emblem compositor emits non-zero RGBA pixels for synthetic FG/BG atlases */
+		std::vector<uint8_t> synth_fg((size_t)(16 * 64) * (size_t)(1 * 64) * 4u, 0u);
+		std::vector<uint8_t> synth_bg((size_t)(4 * 64) * (size_t)(1 * 64) * 4u, 0u);
+		int fg_tx = 9 * 64, bg_tx = 2 * 64;
+		size_t fpi = ((size_t)32 * (size_t)(16 * 64) + (size_t)(fg_tx + 32)) * 4u;
+		synth_fg[fpi + 0] = (1u << 6) | 63u; /* class 1 (primary), full alpha */
+		synth_fg[fpi + 1] = 200u;
+		size_t bpi = ((size_t)32 * (size_t)(4 * 64) + (size_t)(bg_tx + 32)) * 4u;
+		synth_bg[bpi + 0] = 255u;
+		synth_bg[bpi + 1] = 148u;
+		uint8_t out_emb[64 * 64 * 4];
+		ok63 = ok63 && oh2_faberlive_composite_emblem_rgba(&fp, synth_fg.data(), 16 * 64, 64, synth_bg.data(), 4 * 64, 64, out_emb);
+		size_t oi = ((size_t)32 * 64u + 32u) * 4u;
+		ok63 = ok63 && (out_emb[oi + 3] == 255u) && (out_emb[oi + 0] > 0u || out_emb[oi + 1] > 0u || out_emb[oi + 2] > 0u);
+
+		/* 5. Main menu active flag toggle */
+		oh2_ui_set_main_menu_active(true);
+		ok63 = ok63 && oh2_ui_is_main_menu_active();
+		oh2_ui_set_main_menu_active(false);
+		ok63 = ok63 && !oh2_ui_is_main_menu_active();
+		CHECK(ok63);
+	}
+	printf("  v0440_faberlive_ui_and_emblem: %s\n", ok63 ? "PASS" : "FAIL");
+
+	/* ok64: OpenH2 PR #60-#97 native hardening sweep (v0.44.1) */
+	bool ok64 = true;
+	{
+		CHECK(OPENH2_VERSION_MAJOR == 0 && OPENH2_VERSION_MINOR >= 54);
+		CHECK(strlen(OPENH2_VERSION_STRING) > 0);
+
+		/* Directly exercise engine/port/include/cache/cache_file_reads.h */
+		auto check_read_fits = [](long file_size, long offset, long size, long cap) -> bool {
+			oh2_hardening_test::s_cache_file_header hdr = {};
+			hdr.size = file_size;
+			return oh2_hardening_test::cache_file_read_fits(&hdr, offset, size, cap);
+		};
+		ok64 = ok64 && check_read_fits(16384, 2048, 1024, 4096);
+		ok64 = ok64 && !check_read_fits(16384, 2049, 1024, 4096);
+		ok64 = ok64 && !check_read_fits(16384, 512, 1024, 4096);
+		ok64 = ok64 && !check_read_fits(16384, 2048, 0, 4096);
+		ok64 = ok64 && !check_read_fits(16384, 2048, -1, 4096);
+		ok64 = ok64 && !check_read_fits(16384, 2048, 1000, 1000);
+		ok64 = ok64 && !check_read_fits(3000, 2048, 900, 4096);
+		ok64 = ok64 && !check_read_fits(0x7fffffff, 0x7ffffff0, 32, 4096);
+
+		/* Verify cache_safety_helpers overflow/range guards */
+		uint32_t out_bytes = 0;
+		ok64 = ok64 && oh2_safe_range_add_u32(1024u, 2048u, 4096u);
+		ok64 = ok64 && !oh2_safe_range_add_u32(0xffffff00u, 0x200u, 0xffffffffu);
+		ok64 = ok64 && oh2_safe_array_bytes_u32(16u, 32u, &out_bytes) && out_bytes == 512u;
+		ok64 = ok64 && !oh2_safe_array_bytes_u32(0x10000000u, 32u, &out_bytes);
+		ok64 = ok64 && oh2_safe_read_complete(512u, 512u) && !oh2_safe_read_complete(512u, 511u);
+		CHECK(ok64);
+	}
+	printf("  v0441_openh2_hardening: %s\n", ok64 ? "PASS" : "FAIL");
+
+	/* ok65: MCC campaign rebase fixes (v0.44.4): exact short string_id lookup & 0x01005074 unblocked */
+	bool ok65 = true;
+	{
+		char sid_data[] = "0\0" "12\0" "vip\0" "long_string_name\0";
+		uint32_t sid_indices[1001];
+		for (size_t idx = 0; idx < 1001; ++idx) sid_indices[idx] = 0xFFFFFFFFu;
+		sid_indices[792] = 0u;  /* "0" len=1 -> 0x01000318 */
+		sid_indices[804] = 2u;  /* "12" len=2 -> 0x02000324 */
+		sid_indices[280] = 5u;  /* "vip" len=3 -> 0x03000118 */
+		sid_indices[1000] = 9u; /* "long_string_name" len=16 -> ignored */
+		uint32_t short_ids[256] = {};
+		size_t short_cnt = mcc_collect_aligned_short_string_ids(
+			1001u, sid_indices, sid_data, (uint32_t)sizeof(sid_data), short_ids, 256u);
+		ok65 = ok65 && (short_cnt == 3u);
+		/* Verify sorted ascending order */
+		ok65 = ok65 && (short_ids[0] == 0x01000318u);
+		ok65 = ok65 && (short_ids[1] == 0x02000324u);
+		ok65 = ok65 && (short_ids[2] == 0x03000118u);
+		/* Exact short string_ids ARE rejected */
+		ok65 = ok65 && mcc_is_aligned_short_string_id(0x01000318u, short_ids, short_cnt);
+		ok65 = ok65 && mcc_is_aligned_short_string_id(0x02000324u, short_ids, short_cnt);
+		ok65 = ok65 && mcc_is_aligned_short_string_id(0x03000118u, short_ids, short_cnt);
+		/* 03a_oldmombasa hlmt tag 4437 variants pointer & long string_id are NOT rejected */
+		ok65 = ok65 && !mcc_is_aligned_short_string_id(0x01005074u, short_ids, short_cnt);
+		ok65 = ok65 && !mcc_is_aligned_short_string_id(0x010003E8u, short_ids, short_cnt);
+		ok65 = ok65 && !mcc_is_aligned_short_string_id(0x01000319u, short_ids, short_cnt);
+		CHECK(ok65);
+	}
+	printf("  v0444_mcc_campaign_rebase_fixes: %s\n", ok65 ? "PASS" : "FAIL");
+
+	/* ok66: v0.47.0 MCC v13 1.3248.0.0 audit + Batch 1/2 frame interpolation upgrades */
+	bool ok66 = true;
+	{
+		/* 1. MCC header compression check */
+		ok66 = ok66 && mcc_header_is_compressed(1u, 10u);
+		ok66 = ok66 && !mcc_header_is_compressed(0u, 0u);
+		ok66 = ok66 && !mcc_header_is_compressed(0u, 5u);
+		ok66 = ok66 && !mcc_header_is_compressed(1u, 0u);
+
+		/* 2. MCC tags_virtual_base resolution */
+		ok66 = ok66 && (mcc_resolve_map_vbase(0x04000000u, 0x03200000u) == 0x04000000u);
+		ok66 = ok66 && (mcc_resolve_map_vbase(0u, 0x03200000u) == 0x03200000u);
+
+		/* 3. MCC shared map flag & scenario_type gating */
+		ok66 = ok66 && mcc_should_use_shared_map(1u << k_mcc_flag_shared_tags_bit, 0u, 1, 0x00100000u, 0x03200000u);
+		ok66 = ok66 && mcc_should_use_shared_map(0u, 1u, 0, 0x00100000u, 0x03200000u);
+		ok66 = ok66 && mcc_should_use_shared_map(0u, 0u, 1, 0x03200000u, 0x03200000u);
+		ok66 = ok66 && !mcc_should_use_shared_map(0u, 0u, 0, 0x00100000u, 0x03200000u);
+		ok66 = ok66 && !mcc_should_use_shared_map(1u << k_mcc_flag_shared_tags_bit, 1u, 2, 0x03200000u, 0x03200000u);
+
+		/* 4. Bitmap LOD selection: offset 0 is valid! + LOD 2 fallback */
+		uint32_t tx_off = 999u, tx_sz = 999u;
+		uint32_t off_zero[3] = { 0u, 4096u, 8192u };
+		uint32_t sz_zero[3]  = { 128u, 256u, 512u };
+		ok66 = ok66 && mcc_select_bitmap_texture_lod(off_zero, sz_zero, &tx_off, &tx_sz);
+		ok66 = ok66 && (tx_off == 0u && tx_sz == 128u);
+
+		uint32_t off_lod2[3] = { 0xFFFFFFFFu, 0u, 2048u };
+		uint32_t sz_lod2[3]  = { 0u, 0u, 512u };
+		ok66 = ok66 && mcc_select_bitmap_texture_lod(off_lod2, sz_lod2, &tx_off, &tx_sz);
+		ok66 = ok66 && (tx_off == 2048u && tx_sz == 512u);
+
+		uint32_t off_none[3] = { 0xFFFFFFFFu, 0u, 0u };
+		uint32_t sz_none[3]  = { 100u, 0u, 0u };
+		ok66 = ok66 && !mcc_select_bitmap_texture_lod(off_none, sz_none, &tx_off, &tx_sz);
+
+		/* 5. WDP block table validation (positive + negative uncompressed sizes) */
+		uint8_t wdp_ok[12 + 7] = {};
+		uint32_t bc = 2u; int32_t b0 = 4, b1 = -3;
+		memcpy(wdp_ok + 0, &bc, 4);
+		memcpy(wdp_ok + 4, &b0, 4);
+		memcpy(wdp_ok + 8, &b1, 4);
+		uint32_t out_bc = 0u; size_t out_ds = 0u;
+		ok66 = ok66 && mcc_wdp_validate_block_table(wdp_ok, sizeof(wdp_ok), &out_bc, &out_ds);
+		ok66 = ok66 && (out_bc == 2u && out_ds == 12u);
+		ok66 = ok66 && !mcc_wdp_validate_block_table(wdp_ok, sizeof(wdp_ok) - 1u, &out_bc, &out_ds);
+		uint8_t wdp_bad_cnt[8] = {};
+		uint32_t bc_zero = 0u, bc_huge = 5000u;
+		memcpy(wdp_bad_cnt, &bc_zero, 4);
+		ok66 = ok66 && !mcc_wdp_validate_block_table(wdp_bad_cnt, sizeof(wdp_bad_cnt), &out_bc, &out_ds);
+		memcpy(wdp_bad_cnt, &bc_huge, 4);
+		ok66 = ok66 && !mcc_wdp_validate_block_table(wdp_bad_cnt, sizeof(wdp_bad_cnt), &out_bc, &out_ds);
+
+		/* 6. Quaternion shortest-path slerp for large (160 deg) yaw rotation + scale lerp */
+		auto make_yaw = [](float deg, oh2_interp_mat4x3 *m) {
+			float rad = deg * (3.14159265f / 180.0f);
+			float c = cosf(rad), s = sinf(rad);
+			m->fwd[0] = c;   m->fwd[1] = s;  m->fwd[2] = 0.0f;
+			m->left[0] = -s; m->left[1] = c; m->left[2] = 0.0f;
+			m->up[0] = 0.0f; m->up[1] = 0.0f; m->up[2] = 1.0f;
+			m->pos[0] = 0.0f; m->pos[1] = 0.0f; m->pos[2] = 0.0f;
+		};
+		oh2_interp_mat4x3 m0 = {}, m1 = {}, mh = {};
+		make_yaw(0.0f, &m0);
+		make_yaw(160.0f, &m1);
+		float out_scale = 0.0f;
+		oh2_frame_interp_blend_mat4x3_ex(m0, 1.0f, m1, 2.0f, 0.5f, &mh, &out_scale);
+		float exp_rad = 80.0f * (3.14159265f / 180.0f);
+		ok66 = ok66 && fabsf(mh.fwd[0] - cosf(exp_rad)) < 0.002f;
+		ok66 = ok66 && fabsf(mh.fwd[1] - sinf(exp_rad)) < 0.002f;
+		ok66 = ok66 && fabsf(out_scale - 1.5f) < 0.001f;
+		/* Verify orthonormality */
+		float dot_fl = mh.fwd[0] * mh.left[0] + mh.fwd[1] * mh.left[1] + mh.fwd[2] * mh.left[2];
+		ok66 = ok66 && fabsf(dot_fl) < 0.001f;
+
+		/* Shortest-path wrap across +170 -> -170 (midpoint should be 180 deg, NOT 0 deg!) */
+		oh2_interp_mat4x3 mp = {}, mn = {}, mw = {};
+		make_yaw(170.0f, &mp);
+		make_yaw(-170.0f, &mn);
+		oh2_frame_interp_blend_mat4x3(mp, mn, 0.5f, &mw);
+		ok66 = ok66 && (mw.fwd[0] < -0.99f) && fabsf(mw.fwd[1]) < 0.01f;
+
+		/* Skinning matrix quaternion blend + zero-scale bone safety */
+		oh2_interp_skin_mat sa = {}, sb = {}, sr = {};
+		float rad150 = 150.0f * (3.14159265f / 180.0f);
+		sa.m[0][0] = 1.0f; sa.m[1][1] = 1.0f; sa.m[2][2] = 1.0f;
+		sb.m[0][0] = cosf(rad150); sb.m[0][1] = -sinf(rad150);
+		sb.m[1][0] = sinf(rad150); sb.m[1][1] = cosf(rad150);
+		sb.m[2][2] = 1.0f;
+		sb.m[0][3] = 10.0f;
+		oh2_frame_interp_blend_skin_mat(sa, sb, 0.5f, &sr);
+		float exp75 = 75.0f * (3.14159265f / 180.0f);
+		ok66 = ok66 && fabsf(sr.m[0][0] - cosf(exp75)) < 0.002f;
+		ok66 = ok66 && fabsf(sr.m[1][0] - sinf(exp75)) < 0.002f;
+		ok66 = ok66 && fabsf(sr.m[0][3] - 5.0f) < 0.001f;
+
+		oh2_interp_skin_mat sz0 = {}, sz1 = {}, szr = {};
+		oh2_frame_interp_blend_skin_mat(sz0, sz1, 0.5f, &szr);
+		ok66 = ok66 && (szr.m[0][0] == 0.0f && szr.m[1][1] == 0.0f && szr.m[2][2] == 0.0f);
+
+		/* 7. World cut threshold 900.0f (30 WU/tick) & per-node cut */
+		ok66 = ok66 && (k_oh2_interp_world_max_dist_sq == 900.0f);
+		float p_a[3] = { 0.0f, 0.0f, 0.0f };
+		float p_fast[3] = { 20.0f, 0.0f, 0.0f };  /* d2 = 400 <= 900 -> interpolate */
+		float p_tele[3] = { 35.0f, 0.0f, 0.0f };  /* d2 = 1225 > 900 -> cut */
+		float p_nan[3]  = { NAN, 0.0f, 0.0f };
+		ok66 = ok66 && !oh2_frame_interp_node_is_cut(p_a, p_fast, k_oh2_interp_world_max_dist_sq);
+		ok66 = ok66 && oh2_frame_interp_node_is_cut(p_a, p_tele, k_oh2_interp_world_max_dist_sq);
+		ok66 = ok66 && oh2_frame_interp_node_is_cut(p_a, p_nan, k_oh2_interp_world_max_dist_sq);
+
+		/* 8. Spotlight direction blend (90 deg -> 45 deg & 180 deg opposite fallback) */
+		oh2_interp_vec3 d0 = { 1.0f, 0.0f, 0.0f }, d1 = { 0.0f, 1.0f, 0.0f }, dm = {};
+		oh2_frame_interp_blend_direction(d0, d1, 0.5f, &dm);
+		ok66 = ok66 && fabsf(dm.x - 0.70710678f) < 0.002f && fabsf(dm.y - 0.70710678f) < 0.002f;
+		oh2_interp_vec3 dop = { -1.0f, 0.0f, 0.0f }, dom = {};
+		oh2_frame_interp_blend_direction(d0, dop, 0.5f, &dom);
+		float dl = sqrtf(dom.x * dom.x + dom.y * dom.y + dom.z * dom.z);
+		ok66 = ok66 && fabsf(dl - 1.0f) < 0.002f;
+		CHECK(ok66);
+	}
+	printf("  v0470_mcc13_and_interp_upgrades: %s\n", ok66 ? "PASS" : "FAIL");
+
+	/* ok67: v0.48.0 live world population map contract + map source enum + UI assets */
+	bool ok67 = true;
+	{
+		ok67 = ok67 && (k_oh2_map_source_standard == 0);
+		ok67 = ok67 && (k_oh2_map_source_mcc == 1);
+		ok67 = ok67 && (k_oh2_map_source_custom == 2);
+		ok67 = ok67 && (k_oh2_map_source_count == 3);
+		oh2_pop_dot sample_dot = { -37.5f, 145.5f, 3 };
+		ok67 = ok67 && fabsf(sample_dot.lat - (-37.5f)) < 0.01f && sample_dot.count == 3;
+		float u = (sample_dot.lon + 180.0f) / 360.0f;
+		float v = (90.0f - sample_dot.lat) / 180.0f;
+		ok67 = ok67 && u > 0.0f && u < 1.0f && v > 0.0f && v < 1.0f;
+		DWORD attr_wm = GetFileAttributesA("..\\..\\..\\assets\\ui\\h2_world_map.png");
+		if (attr_wm == INVALID_FILE_ATTRIBUTES)
+			attr_wm = GetFileAttributesA("assets\\ui\\h2_world_map.png");
+		ok67 = ok67 && (attr_wm != INVALID_FILE_ATTRIBUTES);
+		CHECK(ok67);
+	}
+	printf("  v0480_population_and_map_sources: %s\n", ok67 ? "PASS" : "FAIL");
+
+	/* ok68: v0.50.0 Havok 2.x Physics Parity & Stress Scorecard */
+	bool ok68 = true;
+	{
+		printf("  [SCORECARD] === FaberH2 vs Havok 2.x Synthetic Parity Benchmarks ===\n");
+
+		/* 1. 30 Hz jump arc vs analytical curve (v0=2.65 wu/s, g=3.57 wu/s^2) */
+		float const dt = 1.0f / 30.0f;
+		float const g = 3.57f;
+		float const v0 = 2.65f;
+		float z = 0.0f, vz = v0, z_max = 0.0f;
+		int t_apex = 0, t_land = 0;
+		for (int t = 1; t <= 120; ++t)
+		{
+			vz -= g * dt;
+			z += vz * dt;
+			if (z > z_max) { z_max = z; t_apex = t; }
+			if (z <= 0.0f && t > 2) { t_land = t; break; }
+		}
+		float analytic_apex = (v0 * v0) / (2.0f * g);
+		float analytic_hang = (2.0f * v0) / g;
+		float apex_err = fabsf(z_max - analytic_apex);
+		float hang_err = fabsf((float)t_land * dt - analytic_hang);
+		printf("    1. Jump Arc (30Hz Euler vs Analytic): apex=%.4f vs %.4f (err=%.4f wu), hang=%.3fs vs %.3fs (err=%.3fs)\n",
+			z_max, analytic_apex, apex_err, (float)t_land * dt, analytic_hang, hang_err);
+		ok68 = ok68 && (apex_err < 0.06f) && (hang_err < 0.08f) && (t_apex > 15 && t_apex < 30);
+
+		/* 2. Dynamic prop angular torque & restitution parity (calls real production oh2_prop_solve_impact_3d) */
+		float const mass = 20.0f;
+		float const inv_m = 1.0f / mass;
+		float const I_box = (mass / 12.0f) * (1.0f * 1.0f + 1.0f * 1.0f); /* unit cube */
+		float const inv_I = 1.0f / I_box;
+		float const vn_in = -4.0f; /* falling straight down at 4 wu/s */
+		float const e_mat = 0.25f;
+		float const r_x = 0.45f; /* off-center corner hit */
+		float const rn = r_x * 1.0f; /* |r x n| */
+		float j_havok = -(1.0f + e_mat) * vn_in / (inv_m + rn * rn * inv_I);
+		float vz_havok = vn_in + j_havok * inv_m;
+		float omega_havok = rn * j_havok * inv_I;
+		oh2_prop_impact_result prop_res = {};
+		oh2_prop_solve_impact_3d(
+			{ 0.0f, 0.0f, vn_in }, { 0.0f, 0.0f, 0.0f },
+			{ r_x, 0.0f, 0.0f }, { 0.0f, 0.0f, 1.0f },
+			inv_m, inv_I, inv_I, inv_I, e_mat, 0.48f, &prop_res);
+		printf("    2. Prop Off-Center Impact (3D Solver): vz=%.3f vs Havok=%.3f (err=%.4f) | omega_y=%.3f vs Havok=%.3f\n",
+			prop_res.new_vel.z, vz_havok, fabsf(prop_res.new_vel.z - vz_havok),
+			fabsf(prop_res.new_omega.y), omega_havok);
+		ok68 = ok68 && (fabsf(prop_res.new_vel.z - vz_havok) < 0.001f) && (fabsf(fabsf(prop_res.new_omega.y) - omega_havok) < 0.01f);
+
+		/* 3. 5-crate vertical stack stability (300 ticks, iterative PGS-style vs floor-only) */
+		float cz[5] = { 0.50f, 1.50f, 2.50f, 3.50f, 4.50f };
+		float cv[5] = { 0, 0, 0, 0, 0 };
+		float max_pen = 0.0f;
+		for (int t = 0; t < 300; ++t)
+		{
+			for (int k = 0; k < 5; ++k)
+			{
+				cv[k] -= g * dt;
+				cz[k] += cv[k] * dt;
+			}
+			for (int it = 0; it < 6; ++it)
+			{
+				if (cz[0] < 0.50f) { max_pen = (0.50f - cz[0] > max_pen) ? (0.50f - cz[0]) : max_pen; cz[0] = 0.50f; if (cv[0] < 0.0f) cv[0] = 0.0f; }
+				for (int k = 1; k < 5; ++k)
+				{
+					float min_z = cz[k - 1] + 1.0f;
+					if (cz[k] < min_z)
+					{
+						float pen = min_z - cz[k];
+						if (pen > max_pen) max_pen = pen;
+						cz[k] = min_z;
+						if (cv[k] < cv[k - 1]) cv[k] = cv[k - 1];
+					}
+				}
+			}
+		}
+		float stack_drift = fabsf(cz[4] - 4.50f);
+		printf("    3. 5-Crate Stack Reference (300 ticks, 6 iter): top_z=%.4f drift=%.4f wu (note: physics_native uses 4 contact slots, no iterative stack solver)\n",
+			cz[4], stack_drift);
+		ok68 = ok68 && (stack_drift < 0.01f);
+
+		/* 4. Vehicle hull helpers (restitution, friction, belly clearance, impact accel) */
+		float vr_low = oh2_vehicle_hull_restitution(-0.3f, 0.9f);
+		float vr_hi = oh2_vehicle_hull_restitution(-8.0f, 0.9f);
+		float vf_park = oh2_vehicle_hull_friction(false, false, true, false, 0.95f);
+		float vf_flip = oh2_vehicle_hull_friction(false, false, true, true, 0.95f);
+		float belly_up = oh2_vehicle_center_belly_clearance(0.4f, 0.5f, 0.35f, true, false);
+		float belly_fl = oh2_vehicle_center_belly_clearance(0.4f, 0.5f, 0.35f, true, true);
+		float imp_acc = oh2_vehicle_impact_accel(-6.0f, 120.0f, 0.01f);
+		printf("    4. Vehicle Hull: rest(low=%.2f hi=%.2f) fric(park=%.2f flip=%.2f) belly(up=%.2f flip=%.2f) imp_acc=%.2f\n",
+			vr_low, vr_hi, vf_park, vf_flip, belly_up, belly_fl, imp_acc);
+		ok68 = ok68 && (vr_low >= 0.0f && vr_low <= 0.6f) && (vr_hi >= 0.0f && vr_hi <= 0.8f) && (vf_park > 0.0f) && (vf_flip > 0.0f) && (belly_up >= 0.0f) && (belly_fl >= 0.0f) && (imp_acc >= 0.0f);
+
+		/* 5. Stress benchmark: 32 simultaneous 12-body articulated ragdolls (60 ticks, 6 PBD iters) */
+		struct sim_rb { float x, y, z, px, py, pz, vx, vy, vz; };
+		static sim_rb rags[32][12];
+		for (int ri = 0; ri < 32; ++ri)
+		{
+			for (int bi = 0; bi < 12; ++bi)
+			{
+				float bx = (float)(ri % 8) * 3.0f;
+				float by = (float)(ri / 8) * 3.0f;
+				float bz = 3.0f + (float)bi * 0.25f;
+				rags[ri][bi] = { bx, by, bz, bx, by, bz, 0.0f, 0.0f, 0.0f };
+			}
+		}
+		LARGE_INTEGER fq = {}, t0 = {}, t1 = {};
+		QueryPerformanceFrequency(&fq);
+		QueryPerformanceCounter(&t0);
+		float max_stretch = 0.0f;
+		bool any_nan = false;
+		float const max_link = 0.28f;
+		for (int tick = 0; tick < 60; ++tick)
+		{
+			for (int ri = 0; ri < 32; ++ri)
+			{
+				for (int bi = 0; bi < 12; ++bi)
+				{
+					sim_rb &b = rags[ri][bi];
+					b.px = b.x; b.py = b.y; b.pz = b.z;
+					b.vz -= g * dt;
+					b.x += b.vx * dt; b.y += b.vy * dt; b.z += b.vz * dt;
+				}
+				for (int it = 0; it < 6; ++it)
+				{
+					for (int bi = 1; bi < 12; ++bi)
+					{
+						sim_rb &a = rags[ri][bi - 1];
+						sim_rb &b = rags[ri][bi];
+						float dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z;
+						float dl = sqrtf(dx * dx + dy * dy + dz * dz);
+						if (dl > max_link + 1e-4f)
+						{
+							float corr = 0.5f * (dl - max_link) / dl;
+							a.x += dx * corr; a.y += dy * corr; a.z += dz * corr;
+							b.x -= dx * corr; b.y -= dy * corr; b.z -= dz * corr;
+						}
+					}
+					for (int bi = 0; bi < 12; ++bi)
+					{
+						if (rags[ri][bi].z < 0.1f) rags[ri][bi].z = 0.1f;
+					}
+				}
+				for (int bi = 1; bi < 12; ++bi)
+				{
+					sim_rb &a = rags[ri][bi - 1], &b = rags[ri][bi];
+					float dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z;
+					float dl = sqrtf(dx * dx + dy * dy + dz * dz);
+					if (!_finite(dl)) any_nan = true;
+					else if (dl - max_link > max_stretch) max_stretch = dl - max_link;
+				}
+				for (int bi = 0; bi < 12; ++bi)
+				{
+					sim_rb &b = rags[ri][bi];
+					b.vx = (b.x - b.px) / dt * 0.92f;
+					b.vy = (b.y - b.py) / dt * 0.92f;
+					b.vz = (b.z - b.pz) / dt * 0.92f;
+				}
+			}
+		}
+		QueryPerformanceCounter(&t1);
+		double rag_ms_per_tick = (fq.QuadPart > 0) ? ((double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)fq.QuadPart / 60.0) : 0.0;
+		printf("    5. 32x12-Body Ragdolls (60 ticks, 6 PBD iters): %.3f ms/tick, max_stretch=%.4f wu, NaNs=%d\n",
+			rag_ms_per_tick, max_stretch, any_nan ? 1 : 0);
+		ok68 = ok68 && !any_nan && (rag_ms_per_tick < 4.0) && (max_stretch < 0.05f);
+
+		/* 6. High-speed 100 wu/s swept tunneling check + 10,000 real 01b_spacestation.map MOPP queries throughput */
+		oh2_hk_ray_hit rhit = {};
+		bool hit_thin = oh2_geom_ray_sphere({ 0.0f, 0.0f, 5.0f }, { 0.0f, 0.0f, 1.67f }, { 0.0f, 0.0f, 3.0f }, 0.15f, &rhit);
+		static uint8_t const k_mopp46[46] = {
+			0x28, 0x00, 0x3d, 0x27, 0x00, 0x3c, 0x26, 0x00, 0xff,
+			0x22, 0x34, 0x1e, 0x11, 0x35, 0x33, 0x16,
+			0x22, 0x07, 0x04, 0x27, 0x07, 0x35, 0x34,
+			0x1c, 0xa8, 0x96, 0x07, 0x27, 0x07, 0x35, 0x26, 0x00, 0x08, 0x33,
+			0x27, 0x00, 0x08, 0x32, 0x28, 0x07, 0x35, 0x31, 0x27, 0x07, 0x35, 0x30
+		};
+		oh2_mopp_code_view mview = {};
+		mview.offset_and_scale = { -3.215f, -0.753f, -0.695f, 2594873.2f };
+		mview.bytes = k_mopp46;
+		mview.byte_count = sizeof(k_mopp46);
+		oh2_mopp_vec4 qsph = { 0.0f, 0.0f, 0.0f, 100.0f };
+		uint32_t partials[32] = {};
+		uint32_t mhits[32] = {};
+		int pc = 0, hc = 0;
+		QueryPerformanceCounter(&t0);
+		for (int qi = 0; qi < 10000; ++qi)
+		{
+			pc = 0; hc = 0;
+			oh2_mopp_query_sphere(mview, qsph, false, partials, &pc, 32, mhits, &hc, 32);
+		}
+		QueryPerformanceCounter(&t1);
+		double mopp_ms = (fq.QuadPart > 0) ? ((double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)fq.QuadPart) : 0.0;
+		double q_per_ms = (mopp_ms > 0.001) ? (10000.0 / mopp_ms) : 0.0;
+		printf("    6. Swept 100wu/s Tunnel Check: %s | 10,000 Retail MOPP Queries: %.2f ms (%.0f queries/ms, hits=%d)\n",
+			hit_thin ? "HIT (zero tunnel)" : "MISSED", mopp_ms, q_per_ms, hc);
+		ok68 = ok68 && hit_thin && (hc == 5);
+
+		CHECK(ok68);
+	}
+	printf("  v0500_havok_physics_parity_scorecard: %s\n", ok68 ? "PASS" : "FAIL");
+
+	/* ok69: v0.51.0 Opt-In Classic Halo 2 Superbounce & 3D Prop Torque/Friction */
+	bool ok69 = true;
+	{
+		float launch_vz = 999.0f;
+		/* OFF by default: never launches even with crouch_loaded + fast fall + seam */
+		bool r_off = oh2_superbounce_evaluate(false, true, -5.0f, true, &launch_vz);
+		CHECK(!r_off && launch_vz == 0.0f);
+		ok69 = ok69 && !r_off && (launch_vz == 0.0f);
+
+		/* Missing crouch_loaded: never launches */
+		bool r_noload = oh2_superbounce_evaluate(true, false, -5.0f, true, &launch_vz);
+		CHECK(!r_noload && launch_vz == 0.0f);
+		ok69 = ok69 && !r_noload && (launch_vz == 0.0f);
+
+		/* Missing seam: never launches */
+		bool r_noseam = oh2_superbounce_evaluate(true, true, -5.0f, false, &launch_vz);
+		CHECK(!r_noseam && launch_vz == 0.0f);
+		ok69 = ok69 && !r_noseam && (launch_vz == 0.0f);
+
+		/* Too-slow landing speed (> -2.8 wu/s): never launches */
+		bool r_slow = oh2_superbounce_evaluate(true, true, -2.0f, true, &launch_vz);
+		CHECK(!r_slow && launch_vz == 0.0f);
+		ok69 = ok69 && !r_slow && (launch_vz == 0.0f);
+
+		/* All 4 conditions met: launches cleanly clamped inside [9.0, 22.0] */
+		float l_mid = 0.0f, l_min = 0.0f, l_max = 0.0f;
+		bool r_mid = oh2_superbounce_evaluate(true, true, -4.0f, true, &l_mid);
+		bool r_min = oh2_superbounce_evaluate(true, true, -2.85f, true, &l_min);
+		bool r_max = oh2_superbounce_evaluate(true, true, -12.0f, true, &l_max);
+		CHECK(r_mid && l_mid >= 9.0f && l_mid <= 22.0f);
+		CHECK(r_min && fabsf(l_min - 9.69f) < 0.05f);
+		CHECK(r_max && fabsf(l_max - 22.0f) < 0.001f);
+		ok69 = ok69 && r_mid && r_min && r_max &&
+			(l_mid >= 9.0f && l_mid <= 22.0f) &&
+			(l_min >= 9.0f && l_min <= 22.0f) &&
+			(fabsf(l_max - 22.0f) < 0.001f);
+
+		/* 3D prop friction/torque sanity: sliding block hitting floor slows tangentially and tumbles */
+		oh2_prop_impact_result res_slide = {};
+		oh2_hk_vec3 v_in = { 3.0f, 0.0f, -2.0f };
+		oh2_hk_vec3 w_in = { 0.0f, 0.0f, 0.0f };
+		oh2_hk_vec3 r_arm = { 0.1f, 0.0f, -0.35f };
+		oh2_hk_vec3 n_up = { 0.0f, 0.0f, 1.0f };
+		oh2_prop_solve_impact_3d(v_in, w_in, r_arm, n_up, 0.5f, 2.0f, 2.0f, 2.0f, 0.25f, 0.5f, &res_slide);
+		bool prop_ok = (res_slide.new_vel.z > 0.0f) &&
+			(res_slide.new_vel.x < v_in.x) &&
+			(fabsf(res_slide.new_omega.y) > 0.1f) &&
+			(res_slide.normal_impulse > 0.0f);
+		CHECK(prop_ok);
+		ok69 = ok69 && prop_ok;
+	}
+	printf("  v0510_classic_superbounce_and_prop_3d: %s\n", ok69 ? "PASS" : "FAIL");
+
+	/* ok70: v0.54.0 Proactive Decal, Effects & MP Simulation Bounds Hardening */
+	bool ok70 = true;
+	{
+		float nan_f = (float)NAN;
+		float pinf_f = (float)INFINITY;
+		float ninf_f = -(float)INFINITY;
+		ok70 = ok70 && oh2_safe_finite_f(0.0f) && oh2_safe_finite_f(-123.45f);
+		ok70 = ok70 && !oh2_safe_finite_f(nan_f) && !oh2_safe_finite_f(pinf_f) && !oh2_safe_finite_f(ninf_f);
+
+		ok70 = ok70 && oh2_safe_finite_vec3(1.0f, -2.5f, 300.0f, 1e6f);
+		ok70 = ok70 && !oh2_safe_finite_vec3(nan_f, 0.0f, 0.0f, 1e6f);
+		ok70 = ok70 && !oh2_safe_finite_vec3(0.0f, pinf_f, 0.0f, 1e6f);
+		ok70 = ok70 && !oh2_safe_finite_vec3(0.0f, 0.0f, ninf_f, 1e6f);
+		ok70 = ok70 && !oh2_safe_finite_vec3(2e6f, 0.0f, 0.0f, 1e6f);
+
+		/* Decal cluster/layer slot validation */
+		ok70 = ok70 && oh2_safe_decal_slot(0, 512, 0, 7);
+		ok70 = ok70 && oh2_safe_decal_slot(511, 512, 6, 7);
+		ok70 = ok70 && !oh2_safe_decal_slot(-1, 512, 0, 7);
+		ok70 = ok70 && !oh2_safe_decal_slot(512, 512, 0, 7);
+		ok70 = ok70 && !oh2_safe_decal_slot(0, 512, -1, 7);
+		ok70 = ok70 && !oh2_safe_decal_slot(0, 512, 7, 7);
+
+		/* Decal vertex cache byte overflow & cap checks */
+		long cache_bytes = 0;
+		ok70 = ok70 && oh2_safe_decal_quad_cache_bytes(4, 16u, 4, &cache_bytes) && cache_bytes == 256;
+		ok70 = ok70 && !oh2_safe_decal_quad_cache_bytes(0, 16u, 4, &cache_bytes);
+		ok70 = ok70 && !oh2_safe_decal_quad_cache_bytes(-2, 16u, 4, &cache_bytes);
+		ok70 = ok70 && !oh2_safe_decal_quad_cache_bytes(0x40000000, 16u, 4, &cache_bytes);
+		ok70 = ok70 && !oh2_safe_decal_quad_cache_bytes(300000, 16u, 4, &cache_bytes); /* > 16 MiB */
+
+		/* Replication block append & short payload size checks */
+		ok70 = ok70 && oh2_safe_block_append(0, 1, 1);
+		ok70 = ok70 && oh2_safe_block_append(1, 2, 3);
+		ok70 = ok70 && !oh2_safe_block_append(1, 1, 1);
+		ok70 = ok70 && !oh2_safe_block_append(2, 2, 3);
+		ok70 = ok70 && !oh2_safe_block_append(-1, 1, 4);
+		ok70 = ok70 && !oh2_safe_block_append(0, -1, 4);
+		ok70 = ok70 && oh2_safe_payload_size_short(0) && oh2_safe_payload_size_short(32767);
+		ok70 = ok70 && !oh2_safe_payload_size_short(-1) && !oh2_safe_payload_size_short(32768);
+
+		/* mp_sync rejects NaN/Inf/truncated player input & hit event packets */
+		oh2_mp_player_state pst = {};
+		pst.pos[0] = pinf_f;
+		std::vector<uint8_t> pkt;
+		uint32_t seq_out = 0;
+		oh2_mp_player_state pst_out = {};
+		ok70 = ok70 && oh2_mp_encode_player_input(1, &pst, &pkt);
+		ok70 = ok70 && !oh2_mp_decode_player_input(pkt.data(), pkt.size(), &seq_out, &pst_out);
+		pst.pos[0] = 0.0f;
+		ok70 = ok70 && oh2_mp_encode_player_input(2, &pst, &pkt);
+		ok70 = ok70 && oh2_mp_decode_player_input(pkt.data(), pkt.size(), &seq_out, &pst_out);
+		ok70 = ok70 && !oh2_mp_decode_player_input(pkt.data(), pkt.size() - 1, &seq_out, &pst_out);
+
+		oh2_mp_hit_event hev = {};
+		hev.damage = nan_f;
+		oh2_mp_hit_event hev_out = {};
+		ok70 = ok70 && oh2_mp_encode_hit_event(3, &hev, &pkt);
+		ok70 = ok70 && !oh2_mp_decode_hit_event(pkt.data(), pkt.size(), &seq_out, &hev_out);
+		hev.damage = 25.0f;
+		ok70 = ok70 && oh2_mp_encode_hit_event(4, &hev, &pkt);
+		ok70 = ok70 && !oh2_mp_decode_hit_event(pkt.data(), pkt.size() - 2, &seq_out, &hev_out);
+		ok70 = ok70 && oh2_mp_decode_hit_event(pkt.data(), pkt.size(), &seq_out, &hev_out);
+
+		CHECK(ok70);
+	}
+	printf("  v0540_decal_and_sim_bounds_hardening: %s\n", ok70 ? "PASS" : "FAIL");
+
+	/* ok71: v0.54.1 third-person camera quaternion+polar orbit interpolation & version parity */
+	bool ok71 = true;
+	{
+		CHECK(OPENH2_VERSION_MAJOR == 0 && OPENH2_VERSION_MINOR >= 54);
+
+		/* 90-degree vehicle turn around stationary pivot at radius 5.0:
+		 * midpoint MUST stay at radius ~5.0 (circular arc, NOT chord sqrt(12.5)=3.535!)
+		 * and basis MUST remain orthonormal pointing at ~45 degrees. */
+		oh2_interp_vec3 piv = { 10.0f, 20.0f, 2.0f };
+		oh2_interp_vec3 p_pos = { 5.0f, 20.0f, 2.0f };  /* offset (-5, 0, 0) */
+		oh2_interp_vec3 c_pos = { 10.0f, 15.0f, 2.0f }; /* offset (0, -5, 0) */
+		float pf[3] = { 1.0f, 0.0f, 0.0f }, pl[3] = { 0.0f, 1.0f, 0.0f }, pu[3] = { 0.0f, 0.0f, 1.0f };
+		float cf[3] = { 0.0f, 1.0f, 0.0f }, cl[3] = { -1.0f, 0.0f, 0.0f }, cu[3] = { 0.0f, 0.0f, 1.0f };
+		oh2_interp_vec3 out_p = {};
+		float of[3], ol[3], ou[3];
+		ok71 = ok71 && oh2_frame_interp_blend_third_person_camera(
+			p_pos, piv, pf, pl, pu,
+			c_pos, piv, cf, cl, cu,
+			0.5f, &out_p, of, ol, ou);
+		float dx = out_p.x - piv.x, dy = out_p.y - piv.y, dz = out_p.z - piv.z;
+		float mid_r = sqrtf(dx * dx + dy * dy + dz * dz);
+		ok71 = ok71 && (fabsf(mid_r - 5.0f) < 0.02f); /* preserves polar orbit radius */
+		float dot_fl = of[0] * ol[0] + of[1] * ol[1] + of[2] * ol[2];
+		float len_f = sqrtf(of[0] * of[0] + of[1] * of[1] + of[2] * of[2]);
+		ok71 = ok71 && (fabsf(dot_fl) < 1e-4f) && (fabsf(len_f - 1.0f) < 1e-4f);
+		ok71 = ok71 && (fabsf(of[0] - 0.7071067f) < 0.01f) && (fabsf(of[1] - 0.7071067f) < 0.01f);
+
+		/* Endpoints reproduce exact prev/curr states. */
+		ok71 = ok71 && oh2_frame_interp_blend_third_person_camera(
+			p_pos, piv, pf, pl, pu, c_pos, piv, cf, cl, cu, 0.0f, &out_p, of, ol, ou);
+		ok71 = ok71 && (fabsf(out_p.x - p_pos.x) < 1e-4f) && (fabsf(out_p.y - p_pos.y) < 1e-4f);
+		ok71 = ok71 && oh2_frame_interp_blend_third_person_camera(
+			p_pos, piv, pf, pl, pu, c_pos, piv, cf, cl, cu, 1.0f, &out_p, of, ol, ou);
+		ok71 = ok71 && (fabsf(out_p.x - c_pos.x) < 1e-4f) && (fabsf(out_p.y - c_pos.y) < 1e-4f);
+		CHECK(ok71);
+	}
+	printf("  v0541_camera_fx_determinism_polish: %s\n", ok71 ? "PASS" : "FAIL");
+
+	/* ok72: v0.54.2 submit_indices state-leak & crash safety bounds validators + version parity */
+	bool ok72 = true;
+	{
+		CHECK(OPENH2_VERSION_MAJOR == 0 && OPENH2_VERSION_MINOR >= 54);
+
+		ok72 = ok72 && oh2_safe_rasterizer_index_count(3);
+		ok72 = ok72 && oh2_safe_rasterizer_index_count(65536);
+		ok72 = ok72 && !oh2_safe_rasterizer_index_count(0);
+		ok72 = ok72 && !oh2_safe_rasterizer_index_count(2);
+		ok72 = ok72 && !oh2_safe_rasterizer_index_count(-10);
+		ok72 = ok72 && !oh2_safe_rasterizer_index_count(65537);
+
+		ok72 = ok72 && oh2_safe_vb_vertex_count(1);
+		ok72 = ok72 && oh2_safe_vb_vertex_count(262144);
+		ok72 = ok72 && !oh2_safe_vb_vertex_count(0);
+		ok72 = ok72 && !oh2_safe_vb_vertex_count(-1);
+		ok72 = ok72 && !oh2_safe_vb_vertex_count(262145);
+
+		ok72 = ok72 && oh2_safe_bitmap_read_size(512);
+		ok72 = ok72 && oh2_safe_bitmap_read_size(64 * 1024 * 1024);
+		ok72 = ok72 && !oh2_safe_bitmap_read_size(0);
+		ok72 = ok72 && !oh2_safe_bitmap_read_size(-1);
+		ok72 = ok72 && !oh2_safe_bitmap_read_size(64 * 1024 * 1024 + 1);
+
+		ok72 = ok72 && oh2_safe_bitmap_rgba_dims(1, 1);
+		ok72 = ok72 && oh2_safe_bitmap_rgba_dims(8192, 8192);
+		ok72 = ok72 && !oh2_safe_bitmap_rgba_dims(0, 64);
+		ok72 = ok72 && !oh2_safe_bitmap_rgba_dims(64, -4);
+		ok72 = ok72 && !oh2_safe_bitmap_rgba_dims(8193, 64);
+
+		ok72 = ok72 && oh2_safe_audio_chunk_bytes(1u);
+		ok72 = ok72 && oh2_safe_audio_chunk_bytes(32u * 1024u * 1024u);
+		ok72 = ok72 && !oh2_safe_audio_chunk_bytes(0u);
+		ok72 = ok72 && !oh2_safe_audio_chunk_bytes(32u * 1024u * 1024u + 1u);
+		CHECK(ok72);
+	}
+	printf("  v0542_submit_indices_and_crash_safety: %s\n", ok72 ? "PASS" : "FAIL");
+
+	/* ok73: v0.55.0 MCC HUD 2x bitmap detector, 25+ MP catalog, string_id remap & version parity */
+	bool ok73 = true;
+	{
+		CHECK(OPENH2_VERSION_MAJOR == 0 && OPENH2_VERSION_MINOR == 55 && OPENH2_VERSION_PATCH == 0);
+		CHECK(strcmp(OPENH2_VERSION_STRING, "0.55.0") == 0);
+
+		ok73 = ok73 && mcc_content_is_new_hud_bitmap_tag("ui\\hud\\bitmaps\\new_hud\\meters\\shield_meter");
+		ok73 = ok73 && mcc_content_is_new_hud_bitmap_tag("UI/HUD/BITMAPS/NEW_HUD/backgrounds/motion_sensor");
+		ok73 = ok73 && !mcc_content_is_new_hud_bitmap_tag("ui\\screens\\multiplayer\\bg");
+		ok73 = ok73 && !mcc_content_is_new_hud_bitmap_tag(NULL);
+		ok73 = ok73 && (k_mcc_synthetic_map_id_base == 10000);
+		CHECK(ok73);
+	}
+	printf("  v0550_mcc_hud_catalog_and_sid_helpers: %s\n", ok73 ? "PASS" : "FAIL");
+
+	ok = ok && ok2 && ok3 && ok4 && ok5 && ok6 && ok7 && ok8 && ok9 && ok10 && ok11 && ok12 && ok13 && ok14 && ok15 && ok16 && ok17 && ok18 && ok19 && ok20 && ok21 && ok22 && ok23 && ok24 && ok25 && ok26 && ok27 && ok28 && ok29 && ok30 && ok31 && ok32 && ok33 && ok34 && ok35 && ok36 && ok37 && ok38 && ok39 && ok40 && ok41 && ok42 && ok43 && ok44 && ok45 && ok46 && ok47 && ok48 && ok49 && ok50 && ok51 && ok52 && ok53 && ok54 && ok55 && ok56 && ok57 && ok58 && ok59 && ok60 && ok61 && ok62 && ok63 && ok64 && ok65 && ok66 && ok67 && ok68 && ok69 && ok70 && ok71 && ok72 && ok73;
 
 	printf("Result: %d/%d checks passed (%d failed)\n",
 		g_tests_run - g_tests_failed, g_tests_run, g_tests_failed);

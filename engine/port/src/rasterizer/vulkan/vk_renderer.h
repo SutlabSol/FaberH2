@@ -102,7 +102,8 @@ enum vk_world_extra_flags
 	VK_WEXTRA_PLASMA_MASK_OFFSET = 1u << 10,
 	VK_WEXTRA_PARTICLE_DISTORTION = 1u << 11,
 	VK_WEXTRA_SUN_VOLUME          = 1u << 12,
-	VK_WEXTRA_WATER_OCEAN         = 1u << 13
+	VK_WEXTRA_WATER_OCEAN         = 1u << 13,
+	VK_WEXTRA_FP_SCOPE_LCD        = 1u << 14
 };
 
 enum

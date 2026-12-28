@@ -522,6 +522,7 @@ static LRESULT CALLBACK openh2_vk_wndproc(HWND hwnd, UINT msg, WPARAM wParam, LP
 		{
 			set_mouse_capture(hwnd, false);
 		}
+		if (oh2_browser_is_visible() && oh2_browser_on_key((int)wParam)) return 0;
 		if (oh2_options_on_key((int)wParam)) return 0;
 		if (oh2_browser_on_key((int)wParam)) return 0;
 		if (wParam == VK_ESCAPE && g_vk_state.mouse_captured)
@@ -4406,6 +4407,7 @@ void vk_renderer_present(char const *map_name, long frame_number, char const *sc
 {
 	if (g_vk_state.initialized)
 	{
+		oh2_mp_and_map_render_overlays((float)g_vk_state.swapchain_extent.width, (float)g_vk_state.swapchain_extent.height);
 		oh2_browser_render_overlay((float)g_vk_state.swapchain_extent.width, (float)g_vk_state.swapchain_extent.height);
 		oh2_options_render_overlay((float)g_vk_state.swapchain_extent.width, (float)g_vk_state.swapchain_extent.height);
 	}

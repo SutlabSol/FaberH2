@@ -16,6 +16,9 @@
 #include "simulation/simulation_update.h"
 #include "structures/structure_bsp_definitions.h"
 #include "units/unit_control.h"
+#ifdef OPENH2_NATIVE
+#include "port/cache_safety_helpers.h"
+#endif
 
 /* ---------- constants */
 
@@ -118,8 +121,22 @@ void simulation_read_quantized_position(c_bitstream *packet, real_point3d *posit
 	structure_bsp *bsp = global_structure_bsp_get();
 	long_point3d point_quantization;
 
+#ifdef OPENH2_NATIVE
+	/* port: guard null packet/position/bsp, shift width, and non-finite outputs */
+	if (!packet || !position || !bsp || axis_encoding_bit_count <= 0 || axis_encoding_bit_count > 31)
+	{
+		if (position) { position->x = 0.0f; position->y = 0.0f; position->z = 0.0f; }
+		return;
+	}
+#endif
 	packet->read_point3d("point-quantization", &point_quantization, axis_encoding_bit_count);
 	dequantize_real_point3d(&point_quantization, &bsp->world_bounds, axis_encoding_bit_count, position);
+#ifdef OPENH2_NATIVE
+	if (!oh2_safe_finite_vec3(position->x, position->y, position->z, 1e6f))
+	{
+		position->x = 0.0f; position->y = 0.0f; position->z = 0.0f;
+	}
+#endif
 }
 
 bool simulation_compare_quantized_positions(real_point3d const *position_a, real_point3d const *position_b, long axis_encoding_bit_count)
@@ -157,9 +174,23 @@ void simulation_read_quantized_node_space_position(c_bitstream *packet, real_poi
 
 	match_assert(THIS_FILE, 168, packet);
 	match_assert(THIS_FILE, 169, position);
+#ifdef OPENH2_NATIVE
+	/* port: guard null packet/position, shift width, and non-finite outputs */
+	if (!packet || !position || axis_encoding_bit_count <= 0 || axis_encoding_bit_count > 31)
+	{
+		if (position) { position->x = 0.0f; position->y = 0.0f; position->z = 0.0f; }
+		return;
+	}
+#endif
 
 	packet->read_point3d("node-point-quantization", &point_quantization, axis_encoding_bit_count);
 	dequantize_real_point3d(&point_quantization, &k_node_space_bounds, axis_encoding_bit_count, position);
+#ifdef OPENH2_NATIVE
+	if (!oh2_safe_finite_vec3(position->x, position->y, position->z, 1e6f))
+	{
+		position->x = 0.0f; position->y = 0.0f; position->z = 0.0f;
+	}
+#endif
 }
 
 bool simulation_compare_quantized_node_space_positions(real_point3d const *position_a, real_point3d const *position_b, long axis_encoding_bit_count)
@@ -294,6 +325,12 @@ bool player_action_decode(c_bitstream *packet, player_action *action)
 
 	match_assert(THIS_FILE, 352, packet);
 	match_assert(THIS_FILE, 353, action);
+#ifdef OPENH2_NATIVE
+	if (!packet || !action)
+	{
+		return false;
+	}
+#endif
 
 	player_action_clear(action);
 
@@ -366,6 +403,9 @@ bool player_action_decode(c_bitstream *packet, player_action *action)
 	}
 
 	decode_success = decode_success && player_action_valid(action);
+#ifdef OPENH2_NATIVE
+	decode_success = decode_success && !packet->error_occurred();
+#endif
 
 	return decode_success;
 }
@@ -496,6 +536,10 @@ bool simulation_player_update_decode(c_bitstream *packet, simulation_player_upda
 	{
 		success = false;
 	}
+
+#ifdef OPENH2_NATIVE
+	success = success && !packet->error_occurred();
+#endif
 
 	return success;
 }

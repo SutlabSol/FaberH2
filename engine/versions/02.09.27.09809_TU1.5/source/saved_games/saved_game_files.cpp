@@ -806,6 +806,14 @@ bool saved_game_file_get_auxilary_file_path(long saved_game_file_index, c_static
 		out_full_path->append("auxilary.bin");
 		success = true;
 	}
+#ifdef OPENH2_NATIVE
+	else
+	{
+		/* port: fallback persistent storage path so Campaign never shows bogus OUT OF BLOCKS */
+		out_full_path->set("u:\\default_campaign\\auxilary.bin");
+		success = true;
+	}
+#endif
 
 	return success;
 }
@@ -1575,7 +1583,8 @@ bool saved_game_files_sufficient_storage_block_available(long block_count)
 	ULARGE_INTEGER free_bytes_available;
 	ULARGE_INTEGER total_bytes;
 	ULARGE_INTEGER total_free_bytes;
-	long required_bytes = block_count * k_storage_block_size;
+	/* port: avoid 32-bit overflow in block_count * k_storage_block_size */
+	ULONGLONG required_bytes = (ULONGLONG)block_count * (ULONGLONG)k_storage_block_size;
 	BOOL success;
 
 	saved_game_files_build_ascii_memory_unit_pathname(_memory_unit_hard_drive, pathname, sizeof(pathname));

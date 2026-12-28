@@ -21,6 +21,17 @@ struct oh2_interp_mat4x3
 	float pos[3];
 };
 
+/* Distance-squared cut thresholds aligned with upstream 1.3248.0.0 halo_frame_interpolator.cpp.
+ * 900.0f = 30 world units/tick so fast projectiles, boosting vehicles & grav lifts stay interpolated.
+ */
+static float const k_oh2_interp_world_max_dist_sq = 900.0f;
+static float const k_oh2_interp_cam_local_max_dist_sq = 1.0f;
+
+struct oh2_interp_quat
+{
+	float x, y, z, w;
+};
+
 /* Normalizes user fps_cap to valid range: 0 (uncapped) or clamped [30, 500]. */
 int oh2_frame_interp_normalize_fps_cap(int raw_fps_cap);
 
@@ -47,12 +58,53 @@ bool oh2_frame_interp_is_cut(
 	float max_dist_sq,
 	float min_fwd_dot);
 
-/* Orthonormalized Gram-Schmidt rotation + linear translation + uniform scale blend. */
+/* Per-node position jump test for skeleton/object interpolation. */
+bool oh2_frame_interp_node_is_cut(
+	float const prev_pos[3],
+	float const curr_pos[3],
+	float max_dist_sq);
+
+/* Quaternion conversion & shortest-path slerp/nlerp helpers. */
+void oh2_frame_interp_mat3_to_quat(
+	float const r0[3],
+	float const r1[3],
+	float const r2[3],
+	oh2_interp_quat *out_q);
+
+void oh2_frame_interp_quat_to_mat3(
+	oh2_interp_quat const &q,
+	float out_r0[3],
+	float out_r1[3],
+	float out_r2[3]);
+
+void oh2_frame_interp_quat_nlerp(
+	oh2_interp_quat const &a,
+	oh2_interp_quat const &b,
+	float t,
+	oh2_interp_quat *out_q);
+
+/* Shortest-path quaternion rotation + linear translation + uniform scale blend. */
 void oh2_frame_interp_blend_mat4x3(
 	oh2_interp_mat4x3 const &a,
 	oh2_interp_mat4x3 const &b,
 	float t,
 	oh2_interp_mat4x3 *out);
+
+void oh2_frame_interp_blend_mat4x3_ex(
+	oh2_interp_mat4x3 const &a,
+	float scale_a,
+	oh2_interp_mat4x3 const &b,
+	float scale_b,
+	float t,
+	oh2_interp_mat4x3 *out,
+	float *out_scale);
+
+/* Normalizes and smoothly blends two unit direction vectors (spotlights/forward axes). */
+void oh2_frame_interp_blend_direction(
+	oh2_interp_vec3 const &a,
+	oh2_interp_vec3 const &b,
+	float t,
+	oh2_interp_vec3 *out);
 
 /* Maps active viewport bounds within full screen to a deterministic split-screen slot [0..3]. */
 int oh2_frame_interp_viewport_slot(
@@ -69,6 +121,13 @@ struct oh2_interp_skin_mat
 {
 	float m[3][4];
 };
+
+/* Shortest-path quaternion rotation + linear uniform scale + linear translation blend. */
+void oh2_frame_interp_blend_skin_mat(
+	oh2_interp_skin_mat const &a,
+	oh2_interp_skin_mat const &b,
+	float t,
+	oh2_interp_skin_mat *out);
 
 /* Builds an orthonormal camera basis (F, L, U) from camera forward/up vectors
  * matching Halo 2's +X forward / +Y left / +Z up convention.
@@ -130,6 +189,30 @@ oh2_interp_vec3 oh2_frame_interp_apply_pivot_delta(
 	oh2_interp_vec3 const &prev_pivot,
 	oh2_interp_vec3 const &curr_pivot,
 	float alpha);
+
+/* Smoothly interpolates a 3rd-person / vehicle camera across a 30 Hz tick:
+ * - Linearly interpolates focus pivot
+ * - Shortest-path quaternion-interpolates view basis (forward/left/up)
+ * - Polar/spherical-interpolates orbit offset around the pivot so vehicle turns
+ *   follow a smooth arc instead of chord-cutting or stepping rotation at 30 Hz.
+ * Returns false if inputs are non-finite (caller should keep live camera).
+ */
+bool oh2_frame_interp_blend_third_person_camera(
+	oh2_interp_vec3 const &prev_pos,
+	oh2_interp_vec3 const &prev_pivot,
+	float const prev_fwd[3],
+	float const prev_left[3],
+	float const prev_up[3],
+	oh2_interp_vec3 const &curr_pos,
+	oh2_interp_vec3 const &curr_pivot,
+	float const curr_fwd[3],
+	float const curr_left[3],
+	float const curr_up[3],
+	float alpha,
+	oh2_interp_vec3 *out_pos,
+	float out_fwd[3],
+	float out_left[3],
+	float out_up[3]);
 
 /* Builds a column-major camera-relative view-projection matrix directly from
  * Halo 2's real_matrix4x3 basis in double precision (avoiding float32

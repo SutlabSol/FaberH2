@@ -71,6 +71,10 @@ struct port_config
 	char vista_dir[512];
 	char ffmpeg_path[512];
 	char dump_trace_path[512];
+	char physics_trace_path[512];
+	bool has_fixed_seed;
+	uint32_t fixed_seed;
+	bool classic_superbounce;
 	int network_compat_mode; /* 0 = retail (type 4 default), 1 = profile (type 3 fallback) */
 	bool utility_drive_cache;
 	bool tu15_mp_balance; /* true = Bungie TU1.5 v1.1 MP tag/netpoint balance (default); false = stock Xbox v1.0 */
@@ -118,6 +122,13 @@ bool port_async_test_flag(bool volatile const *flag);
 /* High-precision frame timing hooks for >30 FPS / interpolated mode */
 bool port_use_high_precision_frame_time(void);
 double port_qpc_step_seconds(void);
+
+/* Batch 2 runtime frame interpolation hooks (implemented in rasterizer_native.cpp). */
+void port_interp_invalidate_object(long object_index);
+void port_interp_clear_all(void);
+bool port_interp_get_object_origin(long object_index, float out_origin[3]);
+bool port_interp_get_object_delta(long object_index, float out_delta[3]);
+bool port_interp_get_light_position(long light_index, float out_position[3]);
 void port_qpc_reset(void);
 
 /* halo07-modeled achievement telemetry hooks implemented in port/src/networking/halostats_telemetry.cpp */

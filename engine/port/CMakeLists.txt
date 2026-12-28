@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(FaberH2 VERSION 0.7.0 LANGUAGES C CXX)
+project(FaberH2 VERSION 0.15.0 LANGUAGES C CXX)
 
 if(NOT MSVC)
 	message(FATAL_ERROR "OpenH2 native port currently requires MSVC x86.")
@@ -186,17 +186,20 @@ add_executable(openh2_tests
 target_include_directories(openh2_tests PRIVATE
 	"${CMAKE_CURRENT_SOURCE_DIR}/include"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src"
+	"${CMAKE_CURRENT_SOURCE_DIR}/third_party/zlib"
 )
 target_compile_options(openh2_tests PRIVATE
 	/nologo
 	/std:c++14
 	/EHsc
 	/DOPENH2_UNIT_TEST
+	/DZ_PREFIX
 	/D_CRT_SECURE_NO_WARNINGS
 	/D_WINSOCK_DEPRECATED_NO_WARNINGS
 	/wd4244 /wd4267 /wd4996
 )
 target_link_libraries(openh2_tests PRIVATE
+	openh2_zlib
 	ws2_32
 	advapi32
 	bcrypt

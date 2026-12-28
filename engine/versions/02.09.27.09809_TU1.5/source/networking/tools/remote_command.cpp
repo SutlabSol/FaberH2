@@ -378,6 +378,9 @@ void remote_command_transport_shutdown(
 void remote_command_dispose(
 	void)
 {
+#if defined(OPENH2_NATIVE) && !defined(OPENH2_ENABLE_DEV_TOOLS)
+	return;
+#endif
 	remote_command_disconnect();
 	if (remote_command_globals.listen_endpoint != NULL)
 	{
@@ -644,6 +647,9 @@ static bool remote_command_send_encoded(
 	long payload_size,
 	void const *payload)
 {
+#if defined(OPENH2_NATIVE) && !defined(OPENH2_ENABLE_DEV_TOOLS)
+	return false;
+#endif
 	bool success = false;
 
 	match_assert(THIS_FILE, 721, (encoded_command_size > 0) && (encoded_command_size <= MAXIMUM_ENCODED_REMOTE_COMMAND_PACKET_SIZE));

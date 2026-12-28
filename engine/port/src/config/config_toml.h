@@ -50,6 +50,9 @@ struct oh2_user_settings
 	bool utility_drive_cache;
 	bool tu15_mp_balance;     /* true = Bungie TU1.5 v1.1 MP tag/netpoint balance (default) */
 
+	/* [physics] */
+	bool classic_superbounce; /* false = clean modern depenetration; true = opt-in H2 seam bounce */
+
 	/* [debug] */
 	bool debug_console;
 

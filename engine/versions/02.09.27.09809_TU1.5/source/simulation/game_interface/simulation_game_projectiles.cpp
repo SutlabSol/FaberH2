@@ -27,6 +27,9 @@
 #include "simulation/simulation_view_telemetry.h"
 #include "simulation/simulation_world.h"
 #include "tag_files/tag_group_tags.h"
+#ifdef OPENH2_NATIVE
+#include "port/cache_safety_helpers.h"
+#endif
 
 /* ---------- constants */
 
@@ -751,6 +754,12 @@ bool c_simulation_projectile_attached_event_definition::event_payload_decode(
 	match_assert(THIS_FILE, 985, payload_size==sizeof(struct s_simulation_projectile_attached_event_data));
 	match_assert(THIS_FILE, 986, payload);
 	match_assert(THIS_FILE, 987, packet);
+#ifdef OPENH2_NATIVE
+	if (!payload || !packet || payload_size != sizeof(struct s_simulation_projectile_attached_event_data))
+	{
+		return false;
+	}
+#endif
 
 	projectile_attached_data->attached_to_object = packet->read_bool("attached-to-object");
 	if (projectile_attached_data->attached_to_object)
@@ -764,6 +773,13 @@ bool c_simulation_projectile_attached_event_definition::event_payload_decode(
 	simulation_read_quantized_position(packet, &projectile_attached_data->position, 13);
 	packet->read_raw_data("location", &projectile_attached_data->location, SIZEOF_BITS(projectile_attached_data->location));
 
+#ifdef OPENH2_NATIVE
+	if (packet->error_occurred() ||
+		!oh2_safe_finite_vec3(projectile_attached_data->position.x, projectile_attached_data->position.y, projectile_attached_data->position.z, 1e6f))
+	{
+		return false;
+	}
+#endif
 	return true;
 }
 
@@ -943,6 +959,12 @@ bool c_simulation_projectile_effect_event_definition::event_payload_decode(
 	match_assert(THIS_FILE, 1267, payload_size==sizeof(struct s_simulation_projectile_effect_event_data));
 	match_assert(THIS_FILE, 1268, payload);
 	match_assert(THIS_FILE, 1269, packet);
+#ifdef OPENH2_NATIVE
+	if (!payload || !packet || payload_size != sizeof(struct s_simulation_projectile_effect_event_data))
+	{
+		return false;
+	}
+#endif
 
 	projectile_effect_data->projectile_effect_flags = packet->read_integer("projectile-effect-flag", k_simulation_projectile_effect_flag_bits);
 	projectile_effect_data->projectile_definition_index = simulation_read_definition_index("projectile-definition-index", packet);
@@ -959,6 +981,15 @@ bool c_simulation_projectile_effect_event_definition::event_payload_decode(
 		projectile_effect_data->material_normal = *global_up3d;
 	}
 
+#ifdef OPENH2_NATIVE
+	if (packet->error_occurred() ||
+		!oh2_safe_finite_vec3(projectile_effect_data->position.x, projectile_effect_data->position.y, projectile_effect_data->position.z, 1e6f) ||
+		!oh2_safe_finite_vec3(projectile_effect_data->forward.i, projectile_effect_data->forward.j, projectile_effect_data->forward.k, 1e6f) ||
+		!oh2_safe_finite_vec3(projectile_effect_data->material_normal.i, projectile_effect_data->material_normal.j, projectile_effect_data->material_normal.k, 1e6f))
+	{
+		return false;
+	}
+#endif
 	return true;
 }
 
@@ -997,7 +1028,16 @@ bool c_simulation_projectile_effect_event_definition::apply_game_event(
 
 		if (TEST_BIT(projectile_effect_data->projectile_effect_flags, _simulation_projectile_effect_material_response_bit))
 		{
+#ifdef OPENH2_NATIVE
+			c_global_material_type safe_mat = projectile_effect_data->material_type;
+			if (!global_get_material(safe_mat))
+			{
+				safe_mat = k_global_material_type_invalid;
+			}
+			projectile_material_detonation_effect(projectile_effect_data->projectile_definition_index, &projectile_effect_data->position, &projectile_effect_data->forward, NULL, safe_mat, &projectile_effect_data->material_normal);
+#else
 			projectile_material_detonation_effect(projectile_effect_data->projectile_definition_index, &projectile_effect_data->position, &projectile_effect_data->forward, NULL, projectile_effect_data->material_type, &projectile_effect_data->material_normal);
+#endif
 		}
 	}
 
@@ -1108,6 +1148,12 @@ bool c_simulation_projectile_impact_effect_event_definition::event_payload_decod
 	match_assert(THIS_FILE, 1532, payload_size==sizeof(struct s_simulation_projectile_impact_effect_event_data));
 	match_assert(THIS_FILE, 1533, payload);
 	match_assert(THIS_FILE, 1534, packet);
+#ifdef OPENH2_NATIVE
+	if (!payload || !packet || payload_size != sizeof(struct s_simulation_projectile_impact_effect_event_data))
+	{
+		return false;
+	}
+#endif
 
 	projectile_impact_effect_data->projectile_definition_index = simulation_read_definition_index("projectile-definition-index", packet);
 	projectile_impact_effect_data->material_effect_scale = packet->read_quantized_real("material-effect-scale", k_projectile_impact_effect_material_effect_min, k_projectile_impact_effect_material_effect_max, 7, true);
@@ -1117,6 +1163,17 @@ bool c_simulation_projectile_impact_effect_event_definition::event_payload_decod
 	packet->read_unit_vector("collision-plane-normal", &projectile_impact_effect_data->collision_plane_normal);
 	packet->read_raw_data("material-type", &projectile_impact_effect_data->material_type, SIZEOF_BITS(projectile_impact_effect_data->material_type));
 
+#ifdef OPENH2_NATIVE
+	if (packet->error_occurred() ||
+		!oh2_safe_finite_f(projectile_impact_effect_data->material_effect_scale) ||
+		!oh2_safe_finite_f(projectile_impact_effect_data->material_effect_error) ||
+		!oh2_safe_finite_vec3(projectile_impact_effect_data->collision_point.x, projectile_impact_effect_data->collision_point.y, projectile_impact_effect_data->collision_point.z, 1e6f) ||
+		!oh2_safe_finite_vec3(projectile_impact_effect_data->impact_direction_normal.i, projectile_impact_effect_data->impact_direction_normal.j, projectile_impact_effect_data->impact_direction_normal.k, 1e6f) ||
+		!oh2_safe_finite_vec3(projectile_impact_effect_data->collision_plane_normal.i, projectile_impact_effect_data->collision_plane_normal.j, projectile_impact_effect_data->collision_plane_normal.k, 1e6f))
+	{
+		return false;
+	}
+#endif
 	return true;
 }
 
@@ -1153,7 +1210,11 @@ bool c_simulation_projectile_impact_effect_event_definition::apply_game_event(
 			&projectile_impact_effect_data->impact_direction_normal,
 			&projectile_impact_effect_data->collision_point,
 			&projectile_impact_effect_data->collision_plane_normal,
+#ifdef OPENH2_NATIVE
+			global_get_material(projectile_impact_effect_data->material_type) ? projectile_impact_effect_data->material_type : k_global_material_type_invalid,
+#else
 			projectile_impact_effect_data->material_type,
+#endif
 			false,
 			NONE,
 			NONE,
@@ -1270,6 +1331,12 @@ bool c_simulation_projectile_object_impact_effect_event_definition::event_payloa
 	match_assert(THIS_FILE, 1778, payload_size==sizeof(struct s_simulation_projectile_object_impact_effect_event_data));
 	match_assert(THIS_FILE, 1779, payload);
 	match_assert(THIS_FILE, 1780, packet);
+#ifdef OPENH2_NATIVE
+	if (!payload || !packet || payload_size != sizeof(struct s_simulation_projectile_object_impact_effect_event_data))
+	{
+		return false;
+	}
+#endif
 
 	projectile_object_impact_effect_data->impact_effect_event_data.projectile_definition_index = simulation_read_definition_index("projectile-definition-index", packet);
 	projectile_object_impact_effect_data->impact_effect_event_data.material_effect_scale = packet->read_quantized_real("material-effect-scale", k_projectile_impact_effect_material_effect_min, k_projectile_impact_effect_material_effect_max, 7, true);
@@ -1281,6 +1348,17 @@ bool c_simulation_projectile_object_impact_effect_event_definition::event_payloa
 	projectile_object_impact_effect_data->collision_node_index = packet->read_integer("collision_node_index", 8);
 	projectile_object_impact_effect_data->detonation_timer_started = packet->read_bool("detonation-timer-started");
 
+#ifdef OPENH2_NATIVE
+	if (packet->error_occurred() ||
+		!oh2_safe_finite_f(projectile_object_impact_effect_data->impact_effect_event_data.material_effect_scale) ||
+		!oh2_safe_finite_f(projectile_object_impact_effect_data->impact_effect_event_data.material_effect_error) ||
+		!oh2_safe_finite_vec3(projectile_object_impact_effect_data->impact_effect_event_data.collision_point.x, projectile_object_impact_effect_data->impact_effect_event_data.collision_point.y, projectile_object_impact_effect_data->impact_effect_event_data.collision_point.z, 1e6f) ||
+		!oh2_safe_finite_vec3(projectile_object_impact_effect_data->impact_effect_event_data.impact_direction_normal.i, projectile_object_impact_effect_data->impact_effect_event_data.impact_direction_normal.j, projectile_object_impact_effect_data->impact_effect_event_data.impact_direction_normal.k, 1e6f) ||
+		!oh2_safe_finite_vec3(projectile_object_impact_effect_data->impact_effect_event_data.collision_plane_normal.i, projectile_object_impact_effect_data->impact_effect_event_data.collision_plane_normal.j, projectile_object_impact_effect_data->impact_effect_event_data.collision_plane_normal.k, 1e6f))
+	{
+		return false;
+	}
+#endif
 	return true;
 }
 
@@ -1324,10 +1402,24 @@ bool c_simulation_projectile_object_impact_effect_event_definition::apply_game_e
 			&projectile_object_impact_effect_data->impact_effect_event_data.impact_direction_normal,
 			&projectile_object_impact_effect_data->impact_effect_event_data.collision_point,
 			&projectile_object_impact_effect_data->impact_effect_event_data.collision_plane_normal,
+#ifdef OPENH2_NATIVE
+			global_get_material(projectile_object_impact_effect_data->impact_effect_event_data.material_type) ? projectile_object_impact_effect_data->impact_effect_event_data.material_type : k_global_material_type_invalid,
+#else
 			projectile_object_impact_effect_data->impact_effect_event_data.material_type,
+#endif
 			true,
 			collision_object_index,
+#ifdef OPENH2_NATIVE
+			[&]() -> long {
+				long nc = 0;
+				object_get_node_matrices(collision_object_index, &nc);
+				return oh2_safe_index_in_count(projectile_object_impact_effect_data->collision_node_index, nc)
+					? projectile_object_impact_effect_data->collision_node_index
+					: (nc > 0 ? 0L : NONE);
+			}(),
+#else
 			projectile_object_impact_effect_data->collision_node_index,
+#endif
 			projectile_object_impact_effect_data->detonation_timer_started);
 	}
 

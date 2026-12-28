@@ -9,6 +9,14 @@
 #include "animations/codecs/quantized_data_types.h"
 #include "cache/animation_cache.h"
 #include "cache/cache_files.h"
+#ifdef OPENH2_NATIVE
+/* port: check the loaded block layout before exposing animation data. */
+#include "animations/codecs/animation_codecs.h"
+#include "cache/cache_file_tag_blocks.h"
+#include "port/mcc_content.h"
+#include "units/vehicles.h"
+#include <stdexcept>
+#endif
 #include "cseries/cseries_errors.h"
 #include "cseries/profile.h"
 #include "math/random_math.h"
@@ -342,6 +350,12 @@ c_model_animation const *c_model_animation_graph::get_local_animation(long index
 
 	if (index != NONE)
 	{
+#ifdef OPENH2_NATIVE
+		/* port: resolve local and inherited animations within the loaded map. */
+		if (index < 0 || index >= resources.animations.count ||
+			!cache_file_tag_block_valid<c_model_animation>(resources.animations))
+			throw std::runtime_error("Invalid local animation");
+#endif
 		match_assert(THIS_FILE, 3415, index >= 0);
 		match_assert(THIS_FILE, 3416, index < resources.animations.count);
 
@@ -445,6 +459,63 @@ c_model_animation_graph const *c_model_animation_graph::get_parent_graph() const
 
 	return graph;
 }
+
+#ifdef OPENH2_NATIVE
+/* port: both matrix builders walk a single tree rooted at node zero. */
+bool animation_graph_nodes_valid(c_model_animation_graph const *graph, long size)
+{
+	/* MCC's original tag instance size can be 0xAC (16B shorter than Xbox's 0xBC header),
+	 * even though mcc_content allocates a full zero-padded 0xBC header in the arena. */
+	if (!graph || (unsigned long)graph % alignof(c_model_animation_graph) ||
+		(!mcc_content_is_active() && size < (long)sizeof(*graph)))
+		return false;
+
+	tag_block const &nodes = graph->resources.node_list;
+	if (!nodes.count)
+		return true;
+	if (mcc_content_is_active())
+	{
+		if (nodes.count < 0 || nodes.count > MAXIMUM_NODES_PER_MODEL ||
+			!cache_file_tag_block_valid<animation_graph_node>(nodes))
+			return false;
+	}
+	else
+	{
+		unsigned long offset = (unsigned long)nodes.address - (unsigned long)graph;
+		if (nodes.count < 0 || nodes.count > MAXIMUM_NODES_PER_MODEL || !nodes.address ||
+			offset < sizeof(*graph) || offset % alignof(animation_graph_node) || offset >= (unsigned long)size ||
+			(unsigned long)nodes.count > (size - offset) / sizeof(animation_graph_node))
+			return false;
+	}
+
+	animation_graph_node const *root = graph->get_node(0);
+	if (root->parent_node_index != NONE || root->next_sibling_node_index != NONE)
+		return false;
+
+	bool visited[MAXIMUM_NODES_PER_MODEL] = {};
+	short node_stack[MAXIMUM_NODES_PER_MODEL];
+	node_stack[0] = 0;
+	visited[0] = true;
+	long write_index = 1;
+	for (long read_index = 0; read_index < write_index; read_index++)
+	{
+		short parent = node_stack[read_index];
+		short child = graph->get_node(parent)->first_child_node_index;
+		while (child != NONE)
+		{
+			if (child < 0 || child >= nodes.count || visited[child] || write_index >= nodes.count)
+				return false;
+			animation_graph_node const *node = graph->get_node(child);
+			if (node->parent_node_index != parent)
+				return false;
+			node_stack[write_index++] = child;
+			visited[child] = true;
+			child = node->next_sibling_node_index;
+		}
+	}
+	return write_index == nodes.count;
+}
+#endif
 
 animation_graph_node *c_model_animation_graph::get_node(long index) const
 {
@@ -935,6 +1006,12 @@ bool c_model_animation_graph::find_next_vehicle_suspension(suspension_animation_
 {
 	short next_index = iterator->index + 1;
 
+#ifdef OPENH2_NATIVE
+	/* port: the vehicle stores one measurement per suspension animation. */
+	if (next_index < 0 || contents.suspensions.count > MAXIMUM_NUMBER_OF_SUSPENSION_ANIMATIONS ||
+		!cache_file_tag_block_valid<c_vehicle_suspension>(contents.suspensions))
+		throw std::runtime_error("Invalid vehicle suspension animations");
+#endif
 	match_assert(THIS_FILE, 4033, next_index>=0);
 
 	if (next_index < contents.suspensions.count)
@@ -1573,33 +1650,108 @@ byte const *c_model_animation_graph::get_animation_data_address(c_animation_id a
 	return parent_graph->get_animation_data_address_from_local_animation(animation_id.index());
 }
 
+#ifdef OPENH2_NATIVE
+/* port: validate the layout before computing offsets into the animation block. */
+static bool animation_data_sizes_valid(c_model_animation const *animation, long available)
+{
+	c_animation_data_sizes const &sizes = animation->data_sizes;
+	long default_size = sizes.get_default_data_size();
+	long compressed_size = sizes.get_compressed_data_size();
+	long flag_size = BIT_VECTOR_SIZE_IN_LONGS(animation->node_count) * sizeof(unsigned long) * k_total_orientation_components;
+	if (!animation->node_count || animation->node_count >= k_max_nodes_per_animation ||
+		sizes.get_static_node_flags_data_size() != (default_size ? flag_size : 0) ||
+		sizes.get_animated_node_flags_data_size() != (compressed_size ? flag_size : 0) ||
+		(default_size && default_size < (long)sizeof(s_animation_codec_header)) ||
+		(compressed_size && compressed_size < (long)sizeof(s_animation_codec_header)))
+		return false;
+
+	long parts[] = {default_size, compressed_size, sizes.get_static_node_flags_data_size(),
+		sizes.get_animated_node_flags_data_size(), sizes.get_movement_data_size(),
+		sizes.get_pill_offset_data_size(), sizes.get_uncompressed_data_size()};
+	for (long size : parts)
+	{
+		if (size < 0 || size > available)
+			return false;
+		available -= size;
+	}
+	return default_size || compressed_size;
+}
+
+/* port: codec zero has no decompression functions. */
+static bool animation_codec_header_valid(byte const *data, long node_count)
+{
+	if (!data || (unsigned long)data % alignof(s_animation_codec_header))
+		return false;
+	s_animation_codec_header const *header = (s_animation_codec_header const *)data;
+	return header->compression_type > _no_compression_codec && header->compression_type < k_total_animation_codecs &&
+		header->total_rotated_nodes <= node_count && header->total_translated_nodes <= node_count &&
+		header->total_scaled_nodes <= node_count;
+}
+#endif
+
 byte const *c_model_animation_graph::get_animation_data_address_from_local_animation(long local_index) const
 {
 	byte const *result = NULL;
 	c_model_animation const *animation = get_local_animation(local_index);
+#ifdef OPENH2_NATIVE
+	/* port: data retrieval requires a concrete animation. */
+	if (!animation)
+		throw std::runtime_error("Missing local animation");
+#endif
 
 	if (TEST_FLAG(animation->internal_flags, _animation_written_to_cache_bit))
 	{
+#ifdef OPENH2_NATIVE
+		/* port: resolve the containing block before doing offset arithmetic. */
+		if (animation->parent_graph_block_index < 0 || animation->parent_graph_block_index >= animation_cache_blocks.count ||
+			!cache_file_tag_block_valid<s_animation_block_info>(animation_cache_blocks))
+			throw std::runtime_error("Invalid animation block");
+#endif
 		match_assert(THIS_FILE, 7317, animation->animation_tag_data.size == 0);
 		match_assert(THIS_FILE, 7318, animation->parent_graph_block_index != NONE);
 		match_assert(THIS_FILE, 7319, animation->parent_graph_block_index < animation_cache_blocks.count);
 
 		s_animation_block_info *subblock_info = TAG_BLOCK_GET_ELEMENT(&animation_cache_blocks, animation->parent_graph_block_index, s_animation_block_info);
 
+#ifdef OPENH2_NATIVE
+		/* port: keep the complete animation within the cache block. */
+		long offset = animation->parent_graph_block_offset;
+		if (!subblock_info->written_to_cache || offset < 0 || offset > subblock_info->animation_block_size ||
+			!animation_data_sizes_valid(animation, subblock_info->animation_block_size - offset))
+			throw std::runtime_error("Invalid animation size");
+#endif
 		match_assert(THIS_FILE, 7323, subblock_info->written_to_cache== true);
 		match_assert(THIS_FILE, 7324, animation->parent_graph_block_offset>=0);
 		match_assert(THIS_FILE, 7325, animation->parent_graph_block_offset + animation->data_sizes.total_size() <= subblock_info->animation_block_size);
 
 		result = (byte const *)animation_cache_retrieve_data(subblock_info, animation->name);
+#ifdef OPENH2_NATIVE
+		/* port: no data is available after a failed cache read. */
+		if (!result)
+			throw std::runtime_error("Animation block unavailable");
+#endif
 		result += animation->parent_graph_block_offset;
 	}
 	else
 	{
+#ifdef OPENH2_NATIVE
+		/* port: inline animations use the same layout within tag storage. */
+		tag_block data = { animation->animation_tag_data.size, animation->animation_tag_data.address };
+		if (!cache_file_tag_block_valid<byte>(data) || !animation_data_sizes_valid(animation, data.count))
+			throw std::runtime_error("Invalid inline animation");
+#endif
 		match_assert(THIS_FILE, 7332, animation->animation_tag_data.size != 0);
 
 		result = (byte const *)tag_data_get_pointer(&animation->animation_tag_data, 0, 0);
 	}
 
+#ifdef OPENH2_NATIVE
+	/* port: validate both parts before any component is decompressed. */
+	c_animation_data_sizes const &sizes = animation->data_sizes;
+	if (!result || (sizes.contains_default_data() && !animation_codec_header_valid(result, animation->node_count)) ||
+		(sizes.contains_compressed_data() && !animation_codec_header_valid(result + sizes.get_compressed_data_offset(), animation->node_count)))
+		throw std::runtime_error("Invalid animation codec");
+#endif
 	match_assert(THIS_FILE, 7336, result!=NULL);
 
 	return result;

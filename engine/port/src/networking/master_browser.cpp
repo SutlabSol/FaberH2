@@ -14,7 +14,9 @@
 #include "http_client.h"
 #include "mp_sync.h"
 #include "port/port_runtime.h"
+#include "port/mcc_content.h"
 #include "port_version.h"
+#include "../platform/faberlive_profile.h"
 #include "../rasterizer/vulkan/vk_renderer.h"
 
 #include <ctype.h>
@@ -24,6 +26,7 @@
 #include <time.h>
 #include <algorithm>
 #include <map>
+#include <math.h>
 #include <memory>
 #include <string>
 #include <vector>
@@ -1109,10 +1112,21 @@ struct s_browser_ui_state
 	bool visible = false;
 	bool loaded = false;
 	bool ares_loaded = false;
-	int active_tab = 0; /* 0=Dedicated, 1=Ares Matchmaking, 2=Stats & Signalling */
+	int view_mode = 0;    /* 0=Server Browser (6-tab), 1=Matchmaking (Ares), 2=Service Record & Stats */
+	int browser_tab = 0;  /* 0=ALL, 1=DEDICATED, 2=MULTIPLAYER, 3=CO-OP, 4=FORGE, 5=LAN */
 	int selected = 0;
 	int ares_selected = 0;
 	int font_tex = 0;
+	bool font_is_ttf = false;
+	float font_adv[96] = {};
+	int font_atlas_w = 512;
+	int font_atlas_h = 192;
+	int font_cell_w = 32;
+	int font_cell_h = 32;
+	bool hide_full = false;
+	bool hide_empty = false;
+	bool quit_prompt_open = false;
+	int quit_choice = 0; /* 0 = Quit, 1 = Cancel */
 	std::vector<oh2_server_entry> servers;
 	oh2_browser_stats stats;
 	std::vector<s_ares_ui_entry> ares_sessions;
@@ -1123,7 +1137,93 @@ struct s_browser_ui_state
 	std::string ares_stats_error;
 };
 
+struct h2_ui_chrome
+{
+	bool tried = false;
+	int browser_frame = 0;
+	int backdrop = 0;
+	int header_bar = 0;
+	int tab_pill = 0;
+	int tab_pill_active = 0;
+	int row_select = 0;
+	int info_card = 0;
+	int footer_bar = 0;
+	int dialog_frame = 0;
+	int world_map = 0;
+	int dot_glow = 0;
+};
+
 static s_browser_ui_state g_ui;
+static h2_ui_chrome g_chrome;
+
+static int load_chrome_png(char const *exe_dir, char const *filename)
+{
+	char paths[2][1024];
+	snprintf(paths[0], sizeof(paths[0]), "%s\\ui\\%s", exe_dir, filename);
+	snprintf(paths[1], sizeof(paths[1]), "%s\\assets\\ui\\%s", exe_dir, filename);
+	for (int i = 0; i < 2; i++)
+	{
+		FILE *fp = fopen(paths[i], "rb");
+		if (!fp) continue;
+		if (fseek(fp, 0, SEEK_END) != 0) { fclose(fp); continue; }
+		long sz = ftell(fp);
+		if (sz <= 0 || sz > 8 * 1024 * 1024 || fseek(fp, 0, SEEK_SET) != 0) { fclose(fp); continue; }
+		std::vector<uint8_t> raw((size_t)sz);
+		size_t rd = fread(raw.data(), 1, (size_t)sz, fp);
+		fclose(fp);
+		if (rd != (size_t)sz) continue;
+		int w = 0, h = 0;
+		std::vector<uint8_t> rgba;
+		if (oh2_faberlive_decode_png_rgba(raw.data(), raw.size(), &w, &h, &rgba) && w > 0 && h > 0)
+		{
+			return vk_texture_create_or_update(0, w, h, rgba.data(), true, false);
+		}
+	}
+	return 0;
+}
+
+static void ensure_chrome_textures(void)
+{
+	if (g_chrome.tried) return;
+	g_chrome.tried = true;
+	char exe_path[640] = "";
+	DWORD n = GetModuleFileNameA(NULL, exe_path, (DWORD)sizeof(exe_path));
+	if (n == 0 || n >= sizeof(exe_path)) return;
+	char *sl = strrchr(exe_path, '\\');
+	if (sl) *sl = '\0';
+	g_chrome.browser_frame   = load_chrome_png(exe_path, "h2_browser_frame.png");
+	g_chrome.backdrop        = load_chrome_png(exe_path, "h2_backdrop.png");
+	g_chrome.header_bar      = load_chrome_png(exe_path, "h2_header_bar.png");
+	g_chrome.tab_pill        = load_chrome_png(exe_path, "h2_tab_pill.png");
+	g_chrome.tab_pill_active = load_chrome_png(exe_path, "h2_tab_pill_active.png");
+	g_chrome.row_select      = load_chrome_png(exe_path, "h2_row_select.png");
+	g_chrome.info_card       = load_chrome_png(exe_path, "h2_info_card.png");
+	g_chrome.footer_bar      = load_chrome_png(exe_path, "h2_footer_bar.png");
+	g_chrome.dialog_frame    = load_chrome_png(exe_path, "h2_dialog_frame.png");
+	g_chrome.world_map       = load_chrome_png(exe_path, "h2_world_map.png");
+	g_chrome.dot_glow        = load_chrome_png(exe_path, "h2_dot_glow.png");
+	port_log("browser: loaded H2 native UI chrome (frm=%d bg=%d hdr=%d pill=%d/%d row=%d card=%d ftr=%d dlg=%d wmap=%d dot=%d)",
+		g_chrome.browser_frame, g_chrome.backdrop, g_chrome.header_bar, g_chrome.tab_pill, g_chrome.tab_pill_active,
+		g_chrome.row_select, g_chrome.info_card, g_chrome.footer_bar, g_chrome.dialog_frame, g_chrome.world_map, g_chrome.dot_glow);
+}
+
+static void submit_textured_rect(float vw, float vh, float x, float y, float w, float h, int tex_handle, float r, float g, float b, float a)
+{
+	vk_ui_quad_cmd q = {};
+	q.verts[0] = { x,     y,     0, 0, 0, 0, r, g, b, a };
+	q.verts[1] = { x + w, y,     1, 0, 0, 0, r, g, b, a };
+	q.verts[2] = { x + w, y + h, 1, 1, 0, 0, r, g, b, a };
+	q.verts[3] = { x,     y + h, 0, 1, 0, 0, r, g, b, a };
+	q.tex0_handle = tex_handle;
+	q.tint0[0] = q.tint0[1] = q.tint0[2] = q.tint0[3] = 1.0f;
+	q.tint1[0] = q.tint1[1] = q.tint1[2] = q.tint1[3] = 1.0f;
+	q.viewport_w = vw;
+	q.viewport_h = vh;
+	q.flags = 1u;
+	q.blend_mode = VK_BLEND_ALPHA;
+	q.point_sampled = false;
+	vk_renderer_submit_2d_quad(&q);
+}
 
 /* Compact 5x7 ASCII glyph bitmap (printable 0x20..0x7E) rendered into a 16x6 cell atlas (128x64 RGBA8). */
 static uint8_t const *glyph_5x7(char c)
@@ -1131,6 +1231,12 @@ static uint8_t const *glyph_5x7(char c)
 	static uint8_t const k_blank[7] = { 0, 0, 0, 0, 0, 0, 0 };
 	static struct { char ch; uint8_t rows[7]; } const k_tbl[] = {
 		{' ',{0x00,0x00,0x00,0x00,0x00,0x00,0x00}}, {'!',{0x04,0x04,0x04,0x04,0x00,0x00,0x04}},
+		{'?',{0x0E,0x11,0x01,0x02,0x04,0x00,0x04}}, {'\'',{0x04,0x04,0x08,0x00,0x00,0x00,0x00}},
+		{'"',{0x0A,0x0A,0x00,0x00,0x00,0x00,0x00}}, {'%',{0x18,0x19,0x02,0x04,0x08,0x13,0x03}},
+		{'*',{0x00,0x04,0x15,0x0E,0x15,0x04,0x00}}, {'#',{0x0A,0x0A,0x1F,0x0A,0x1F,0x0A,0x0A}},
+		{'@',{0x0E,0x11,0x17,0x15,0x17,0x10,0x0E}}, {'<',{0x02,0x04,0x08,0x10,0x08,0x04,0x02}},
+		{'>',{0x08,0x04,0x02,0x01,0x02,0x04,0x08}}, {';',{0x00,0x04,0x04,0x00,0x04,0x04,0x08}},
+		{'&',{0x0C,0x12,0x14,0x08,0x15,0x12,0x0D}}, {'+',{0x00,0x04,0x04,0x1F,0x04,0x04,0x00}},
 		{'-',{0x00,0x00,0x00,0x1F,0x00,0x00,0x00}}, {'.',{0x00,0x00,0x00,0x00,0x00,0x00,0x04}},
 		{'/',{0x01,0x02,0x02,0x04,0x08,0x08,0x10}}, {':',{0x00,0x04,0x04,0x00,0x04,0x04,0x00}},
 		{'|',{0x04,0x04,0x04,0x04,0x04,0x04,0x04}}, {'(',{0x02,0x04,0x08,0x08,0x08,0x04,0x02}},
@@ -1167,6 +1273,93 @@ static uint8_t const *glyph_5x7(char c)
 static void ensure_font_tex(void)
 {
 	if (g_ui.font_tex > 0) return;
+
+	/* Try crisp Win32 GDI TrueType antialiased atlas (512x192, 16x6 grid of 32x32 cells) */
+	{
+		const int aw = 512, ah = 192, cw = 32, ch = 32;
+		HDC hdc = CreateCompatibleDC(NULL);
+		if (hdc)
+		{
+			BITMAPINFO bmi = {};
+			bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+			bmi.bmiHeader.biWidth = aw;
+			bmi.bmiHeader.biHeight = -ah; /* top-down */
+			bmi.bmiHeader.biPlanes = 1;
+			bmi.bmiHeader.biBitCount = 32;
+			bmi.bmiHeader.biCompression = BI_RGB;
+			void *bits = nullptr;
+			HBITMAP hbm = CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, &bits, NULL, 0);
+			HFONT hfont = CreateFontA(-22, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+				DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
+				DEFAULT_PITCH | FF_SWISS, "Conduit ITC");
+			if (!hfont)
+			{
+				hfont = CreateFontA(-22, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+					DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
+					DEFAULT_PITCH | FF_SWISS, "Bahnschrift SemiCondensed");
+			}
+			if (!hfont)
+			{
+				hfont = CreateFontA(-22, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+					DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
+					DEFAULT_PITCH | FF_SWISS, "Segoe UI");
+			}
+			if (!hfont)
+			{
+				hfont = CreateFontA(-22, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+					DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
+					DEFAULT_PITCH | FF_SWISS, "Arial");
+			}
+			if (hbm && bits && hfont)
+			{
+				memset(bits, 0, (size_t)aw * (size_t)ah * 4);
+				HGDIOBJ old_bm = SelectObject(hdc, hbm);
+				HGDIOBJ old_fn = SelectObject(hdc, hfont);
+				SetBkMode(hdc, TRANSPARENT);
+				SetTextColor(hdc, RGB(255, 255, 255));
+				for (int code = 0x20; code <= 0x7E; code++)
+				{
+					int idx = code - 0x20;
+					int cx = (idx % 16) * cw;
+					int cy = (idx / 16) * ch;
+					char sbuf[2] = { (char)code, '\0' };
+					SIZE sz = {};
+					GetTextExtentPoint32A(hdc, sbuf, 1, &sz);
+					int adv = sz.cx;
+					if (adv < 4) adv = (code == ' ') ? 7 : 8;
+					if (adv > cw - 4) adv = cw - 4;
+					g_ui.font_adv[idx] = (float)adv;
+					RECT rc = { cx + 2, cy + 2, cx + cw - 1, cy + ch - 1 };
+					DrawTextA(hdc, sbuf, 1, &rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+				}
+				GdiFlush();
+				std::vector<uint8_t> rgba((size_t)aw * (size_t)ah * 4, 0);
+				uint8_t const *src = (uint8_t const *)bits;
+				for (size_t p = 0; p < (size_t)aw * (size_t)ah; p++)
+				{
+					uint8_t cov = src[p * 4 + 1];
+					rgba[p * 4 + 0] = 255;
+					rgba[p * 4 + 1] = 255;
+					rgba[p * 4 + 2] = 255;
+					rgba[p * 4 + 3] = cov;
+				}
+				g_ui.font_tex = vk_texture_create_or_update(0, aw, ah, rgba.data(), true, false);
+				g_ui.font_is_ttf = (g_ui.font_tex > 0);
+				g_ui.font_atlas_w = aw;
+				g_ui.font_atlas_h = ah;
+				g_ui.font_cell_w = cw;
+				g_ui.font_cell_h = ch;
+				SelectObject(hdc, old_fn);
+				SelectObject(hdc, old_bm);
+			}
+			if (hfont) DeleteObject(hfont);
+			if (hbm) DeleteObject(hbm);
+			DeleteDC(hdc);
+			if (g_ui.font_tex > 0) return;
+		}
+	}
+
+	/* Fallback 5x7 ASCII bitmap if GDI is unavailable */
 	const int aw = 128, ah = 64; /* 16 cols x 6 rows of 8x8 cells */
 	std::vector<uint8_t> rgba(aw * ah * 4, 0);
 	for (int code = 0x20; code <= 0x7E; code++)
@@ -1174,6 +1367,7 @@ static void ensure_font_tex(void)
 		int idx = code - 0x20;
 		int cx = (idx % 16) * 8;
 		int cy = (idx / 16) * 8;
+		g_ui.font_adv[idx] = 6.0f;
 		uint8_t const *rows = glyph_5x7((char)code);
 		for (int ry = 0; ry < 7; ry++)
 		{
@@ -1191,6 +1385,11 @@ static void ensure_font_tex(void)
 		}
 	}
 	g_ui.font_tex = vk_texture_create_or_update(0, aw, ah, rgba.data(), false, false);
+	g_ui.font_is_ttf = false;
+	g_ui.font_atlas_w = aw;
+	g_ui.font_atlas_h = ah;
+	g_ui.font_cell_w = 8;
+	g_ui.font_cell_h = 8;
 }
 
 static void submit_rect(float vw, float vh, float x, float y, float w, float h, float r, float g, float b, float a)
@@ -1209,37 +1408,98 @@ static void submit_rect(float vw, float vh, float x, float y, float w, float h, 
 	vk_renderer_submit_2d_quad(&q);
 }
 
+/* 1:1 classic 2004 Xbox Halo 2 wireframe panel: translucent deep navy fill + thin cyan border + subtle corner ticks */
+static void draw_h2_classic_panel(float vw, float vh, float x, float y, float w, float h, float s, float bg_alpha, bool header_band)
+{
+	float t = std::max(1.0f, 1.25f * s);
+	float tick = 10.0f * s;
+	submit_rect(vw, vh, x, y, w, h, 0.02f, 0.07f, 0.16f, bg_alpha);
+	if (header_band)
+	{
+		submit_rect(vw, vh, x + t, y + t, w - t * 2.0f, std::min(h * 0.45f, 34.0f * s), 0.06f, 0.17f, 0.34f, std::min(0.95f, bg_alpha + 0.08f));
+		submit_rect(vw, vh, x + t, y + std::min(h * 0.45f, 34.0f * s), w - t * 2.0f, t, 0.34f, 0.72f, 0.98f, 0.55f);
+	}
+	/* Outer cyan wireframe */
+	submit_rect(vw, vh, x, y, w, t, 0.36f, 0.76f, 1.0f, 0.78f);
+	submit_rect(vw, vh, x, y + h - t, w, t, 0.36f, 0.76f, 1.0f, 0.78f);
+	submit_rect(vw, vh, x, y, t, h, 0.36f, 0.76f, 1.0f, 0.68f);
+	submit_rect(vw, vh, x + w - t, y, t, h, 0.36f, 0.76f, 1.0f, 0.68f);
+	/* Bright 2004 Xbox corner ticks */
+	float ct = std::max(1.5f, 2.0f * s);
+	submit_rect(vw, vh, x, y, tick, ct, 0.72f, 0.92f, 1.0f, 0.95f);
+	submit_rect(vw, vh, x, y, ct, tick, 0.72f, 0.92f, 1.0f, 0.95f);
+	submit_rect(vw, vh, x + w - tick, y, tick, ct, 0.72f, 0.92f, 1.0f, 0.95f);
+	submit_rect(vw, vh, x + w - ct, y, ct, tick, 0.72f, 0.92f, 1.0f, 0.95f);
+	submit_rect(vw, vh, x, y + h - ct, tick, ct, 0.72f, 0.92f, 1.0f, 0.95f);
+	submit_rect(vw, vh, x, y + h - tick, ct, tick, 0.72f, 0.92f, 1.0f, 0.95f);
+	submit_rect(vw, vh, x + w - tick, y + h - ct, tick, ct, 0.72f, 0.92f, 1.0f, 0.95f);
+	submit_rect(vw, vh, x + w - ct, y + h - tick, ct, tick, 0.72f, 0.92f, 1.0f, 0.95f);
+}
+
+static void draw_h2_classic_row_sel(float vw, float vh, float x, float y, float w, float h, float s)
+{
+	float t = std::max(1.0f, 1.1f * s);
+	submit_rect(vw, vh, x, y, w, h, 0.14f, 0.40f, 0.68f, 0.72f);
+	submit_rect(vw, vh, x, y, 4.0f * s, h, 0.68f, 0.92f, 1.0f, 0.96f);
+	submit_rect(vw, vh, x, y, w, t, 0.56f, 0.86f, 1.0f, 0.88f);
+	submit_rect(vw, vh, x, y + h - t, w, t, 0.36f, 0.72f, 0.96f, 0.65f);
+}
+
+static float measure_text_width(float scale, char const *text)
+{
+	if (!text) return 0.0f;
+	float w = 0.0f;
+	float k = g_ui.font_is_ttf ? (scale * 0.48f) : scale;
+	for (size_t i = 0; text[i]; i++)
+	{
+		unsigned char c = (unsigned char)text[i];
+		if (c < 0x20 || c > 0x7E) c = '?';
+		w += (g_ui.font_is_ttf ? g_ui.font_adv[c - 0x20] : 6.0f) * k;
+	}
+	return w;
+}
+
 static void submit_text(float vw, float vh, float x, float y, float scale, char const *text, float r, float g, float b, float a)
 {
 	if (!text || g_ui.font_tex <= 0) return;
-	float cw = 6.0f * scale;
-	float gh = 8.0f * scale;
-	float gw = 8.0f * scale;
+	float k = g_ui.font_is_ttf ? (scale * 0.48f) : scale;
+	float gw = (float)g_ui.font_cell_w * k;
+	float gh = (float)g_ui.font_cell_h * k;
+	float y_off = g_ui.font_is_ttf ? (-3.5f * k) : 0.0f;
+	float aw = (float)g_ui.font_atlas_w;
+	float ah = (float)g_ui.font_atlas_h;
+	float cw_f = (float)g_ui.font_cell_w;
+	float ch_f = (float)g_ui.font_cell_h;
+	float px = x;
 	for (size_t i = 0; text[i]; i++)
 	{
 		unsigned char c = (unsigned char)text[i];
 		if (c < 0x20 || c > 0x7E) c = '?';
 		int idx = c - 0x20;
-		float u0 = ((idx % 16) * 8) / 128.0f;
-		float v0 = ((idx / 16) * 8) / 64.0f;
-		float u1 = u0 + 8.0f / 128.0f;
-		float v1 = v0 + 8.0f / 64.0f;
-		float px = x + (float)i * cw;
-		vk_ui_quad_cmd q = {};
-		q.verts[0] = { px,      y,      u0, v0, 0, 0, r, g, b, a };
-		q.verts[1] = { px + gw, y,      u1, v0, 0, 0, r, g, b, a };
-		q.verts[2] = { px + gw, y + gh, u1, v1, 0, 0, r, g, b, a };
-		q.verts[3] = { px,      y + gh, u0, v1, 0, 0, r, g, b, a };
-		q.tex0_handle = g_ui.font_tex;
-		q.tint0[0] = q.tint0[1] = q.tint0[2] = q.tint0[3] = 1.0f;
-		q.tint1[0] = q.tint1[1] = q.tint1[2] = q.tint1[3] = 1.0f;
-		q.viewport_w = vw;
-		q.viewport_h = vh;
-		q.flags = 1u;
-		q.blend_mode = VK_BLEND_ALPHA;
-		q.point_sampled = true;
-		q.is_text = true;
-		vk_renderer_submit_2d_quad(&q);
+		float u0 = ((idx % 16) * cw_f) / aw;
+		float v0 = ((idx / 16) * ch_f) / ah;
+		float u1 = u0 + cw_f / aw;
+		float v1 = v0 + ch_f / ah;
+		if (c != ' ')
+		{
+			vk_ui_quad_cmd q = {};
+			float py = y + y_off;
+			q.verts[0] = { px,      py,      u0, v0, 0, 0, r, g, b, a };
+			q.verts[1] = { px + gw, py,      u1, v0, 0, 0, r, g, b, a };
+			q.verts[2] = { px + gw, py + gh, u1, v1, 0, 0, r, g, b, a };
+			q.verts[3] = { px,      py + gh, u0, v1, 0, 0, r, g, b, a };
+			q.tex0_handle = g_ui.font_tex;
+			q.tint0[0] = q.tint0[1] = q.tint0[2] = q.tint0[3] = 1.0f;
+			q.tint1[0] = q.tint1[1] = q.tint1[2] = q.tint1[3] = 1.0f;
+			q.viewport_w = vw;
+			q.viewport_h = vh;
+			q.flags = 1u;
+			q.blend_mode = VK_BLEND_ALPHA;
+			q.point_sampled = !g_ui.font_is_ttf;
+			q.is_text = true;
+			vk_renderer_submit_2d_quad(&q);
+		}
+		px += (g_ui.font_is_ttf ? g_ui.font_adv[idx] : 6.0f) * k;
 	}
 }
 
@@ -1252,6 +1512,52 @@ void oh2_overlay_draw_text(float vw, float vh, float x, float y, float scale, ch
 {
 	ensure_font_tex();
 	submit_text(vw, vh, x, y, scale, text, r, g, b, a);
+}
+
+void oh2_overlay_draw_text_gradient(float vw, float vh, float x, float y, float scale, char const *text,
+	float top_r, float top_g, float top_b, float bot_r, float bot_g, float bot_b, float a)
+{
+	ensure_font_tex();
+	if (!text || g_ui.font_tex <= 0) return;
+	float k = g_ui.font_is_ttf ? (scale * 0.48f) : scale;
+	float gw = (float)g_ui.font_cell_w * k;
+	float gh = (float)g_ui.font_cell_h * k;
+	float y_off = g_ui.font_is_ttf ? (-3.5f * k) : 0.0f;
+	float aw = (float)g_ui.font_atlas_w;
+	float ah = (float)g_ui.font_atlas_h;
+	float cw_f = (float)g_ui.font_cell_w;
+	float ch_f = (float)g_ui.font_cell_h;
+	float px = x;
+	for (size_t i = 0; text[i]; i++)
+	{
+		unsigned char c = (unsigned char)text[i];
+		if (c < 0x20 || c > 0x7E) c = '?';
+		int idx = c - 0x20;
+		float u0 = ((idx % 16) * cw_f) / aw;
+		float v0 = ((idx / 16) * ch_f) / ah;
+		float u1 = u0 + cw_f / aw;
+		float v1 = v0 + ch_f / ah;
+		if (c != ' ')
+		{
+			vk_ui_quad_cmd q = {};
+			float py = y + y_off;
+			q.verts[0] = { px,      py,      u0, v0, 0, 0, top_r, top_g, top_b, a };
+			q.verts[1] = { px + gw, py,      u1, v0, 0, 0, top_r, top_g, top_b, a };
+			q.verts[2] = { px + gw, py + gh, u1, v1, 0, 0, bot_r, bot_g, bot_b, a };
+			q.verts[3] = { px,      py + gh, u0, v1, 0, 0, bot_r, bot_g, bot_b, a };
+			q.tex0_handle = g_ui.font_tex;
+			q.tint0[0] = q.tint0[1] = q.tint0[2] = q.tint0[3] = 1.0f;
+			q.tint1[0] = q.tint1[1] = q.tint1[2] = q.tint1[3] = 1.0f;
+			q.viewport_w = vw;
+			q.viewport_h = vh;
+			q.flags = 1u;
+			q.blend_mode = VK_BLEND_ALPHA;
+			q.point_sampled = !g_ui.font_is_ttf;
+			q.is_text = true;
+			vk_renderer_submit_2d_quad(&q);
+		}
+		px += (g_ui.font_is_ttf ? g_ui.font_adv[idx] : 6.0f) * k;
+	}
 }
 
 static void refresh_ui_ares(void)
@@ -1332,6 +1638,45 @@ static void refresh_ui_ares_stats(void)
 	}
 }
 
+static std::string to_lower_copy(std::string const &s)
+{
+	std::string out = s;
+	for (char &c : out) c = (char)tolower((unsigned char)c);
+	return out;
+}
+
+static bool server_matches_tab(oh2_server_entry const &srv, int tab, bool hide_full, bool hide_empty)
+{
+	if (hide_full && srv.max_players > 0 && srv.players >= srv.max_players) return false;
+	if (hide_empty && srv.players <= 0) return false;
+	if (tab == 0) return true; /* ALL */
+	if (tab == 1) return srv.dedicated; /* DEDICATED */
+	std::string mode = to_lower_copy(srv.gametype + " " + srv.variant + " " + srv.name);
+	if (tab == 2) return (mode.find("coop") == std::string::npos && mode.find("co-op") == std::string::npos && mode.find("forge") == std::string::npos); /* MULTIPLAYER */
+	if (tab == 3) return (mode.find("coop") != std::string::npos || mode.find("co-op") != std::string::npos || mode.find("campaign") != std::string::npos); /* CO-OP */
+	if (tab == 4) return (mode.find("forge") != std::string::npos || mode.find("sandbox") != std::string::npos); /* FORGE */
+	if (tab == 5) return (srv.address.compare(0, 4, "127.") == 0 || srv.address.compare(0, 8, "192.168.") == 0 || srv.address.compare(0, 3, "10.") == 0); /* LAN */
+	return true;
+}
+
+static std::vector<oh2_server_entry const *> get_filtered_servers(int *out_total_players, int *out_dedi_count)
+{
+	std::vector<oh2_server_entry const *> out;
+	int tp = 0, dc = 0;
+	for (auto const &srv : g_ui.servers)
+	{
+		if (server_matches_tab(srv, g_ui.browser_tab, g_ui.hide_full, g_ui.hide_empty))
+		{
+			out.push_back(&srv);
+			tp += srv.players;
+			if (srv.dedicated) dc++;
+		}
+	}
+	if (out_total_players) *out_total_players = tp;
+	if (out_dedi_count) *out_dedi_count = dc;
+	return out;
+}
+
 static void refresh_ui_servers(void)
 {
 	port_config const *pcfg = port_get_config();
@@ -1351,8 +1696,28 @@ static void refresh_ui_servers(void)
 
 void oh2_browser_set_visible(bool visible)
 {
+	port_config const *pcfg = port_get_config();
+	if (visible && pcfg && pcfg->xbox_authentic) return;
 	g_ui.visible = visible;
-	if (visible && !g_ui.loaded) refresh_ui_servers();
+	if (!visible) g_ui.quit_prompt_open = false;
+	if (visible)
+	{
+		if (g_ui.view_mode == 0 && !g_ui.loaded) refresh_ui_servers();
+		if (g_ui.view_mode == 1 && !g_ui.ares_loaded) refresh_ui_ares();
+	}
+}
+
+void oh2_browser_open_mode(int mode)
+{
+	port_config const *pcfg = port_get_config();
+	if (pcfg && pcfg->xbox_authentic) return;
+	if (mode < 0 || mode > 2) mode = 0;
+	g_ui.view_mode = mode;
+	g_ui.visible = true;
+	g_ui.quit_prompt_open = false;
+	if (mode == 0 && !g_ui.loaded) refresh_ui_servers();
+	if (mode == 1 && !g_ui.ares_loaded) refresh_ui_ares();
+	if (mode == 2 && !g_ui.ares_stats_queried) refresh_ui_ares_stats();
 }
 
 bool oh2_browser_is_visible(void)
@@ -1388,48 +1753,103 @@ static void launch_joined_match(oh2_join_result const &jr, char const *addr)
 
 bool oh2_browser_on_key(int vk_code)
 {
+	port_config const *pcfg_chk = port_get_config();
+	if (pcfg_chk && pcfg_chk->xbox_authentic) return false;
 	if (vk_code == VK_F2)
 	{
 		oh2_browser_set_visible(!g_ui.visible);
 		return true;
 	}
 	if (!g_ui.visible) return false;
-	if (vk_code == '1') { g_ui.active_tab = 0; if (!g_ui.loaded) refresh_ui_servers(); return true; }
-	if (vk_code == '2') { g_ui.active_tab = 1; if (!g_ui.ares_loaded) refresh_ui_ares(); return true; }
-	if (vk_code == '3') { g_ui.active_tab = 2; return true; }
-	if (vk_code == VK_TAB)
+	if (g_ui.quit_prompt_open)
 	{
-		g_ui.active_tab = (g_ui.active_tab + 1) % 3;
-		if (g_ui.active_tab == 0 && !g_ui.loaded) refresh_ui_servers();
-		if (g_ui.active_tab == 1 && !g_ui.ares_loaded) refresh_ui_ares();
+		if (vk_code == VK_UP || vk_code == VK_DOWN || vk_code == VK_LEFT || vk_code == VK_RIGHT || vk_code == VK_TAB)
+		{
+			g_ui.quit_choice = g_ui.quit_choice ? 0 : 1;
+			return true;
+		}
+		if (vk_code == VK_ESCAPE || vk_code == VK_BACK)
+		{
+			g_ui.quit_prompt_open = false;
+			return true;
+		}
+		if (vk_code == VK_RETURN || vk_code == VK_SPACE)
+		{
+			if (g_ui.quit_choice == 0)
+			{
+				extern void main_exit_game(void);
+				port_log("quit: confirmed by user in server browser, exiting cleanly");
+				g_ui.quit_prompt_open = false;
+				g_ui.visible = false;
+				port_request_exit();
+				main_exit_game();
+			}
+			else
+			{
+				g_ui.quit_prompt_open = false;
+			}
+			return true;
+		}
 		return true;
 	}
-	if (vk_code == VK_F5)
+	if (vk_code == VK_F10 || vk_code == 'X')
 	{
-		if (g_ui.active_tab == 0) refresh_ui_servers();
-		else if (g_ui.active_tab == 1) refresh_ui_ares();
+		g_ui.quit_prompt_open = true;
+		g_ui.quit_choice = 0;
+		return true;
+	}
+	if (vk_code == VK_ESCAPE || vk_code == VK_BACK)
+	{
+		g_ui.visible = false;
+		return true;
+	}
+	if (vk_code == 'S') { g_ui.view_mode = (g_ui.view_mode == 2) ? 0 : 2; if (g_ui.view_mode == 2) refresh_ui_ares_stats(); return true; }
+	if (vk_code == 'M') { g_ui.view_mode = (g_ui.view_mode == 1) ? 0 : 1; if (g_ui.view_mode == 1 && !g_ui.ares_loaded) refresh_ui_ares(); return true; }
+	if (vk_code == 'F' && g_ui.view_mode == 0) { g_ui.hide_full = !g_ui.hide_full; g_ui.selected = 0; return true; }
+	if (vk_code == 'G' && g_ui.view_mode == 0) { g_ui.hide_empty = !g_ui.hide_empty; g_ui.selected = 0; return true; }
+	if (vk_code == '1') { g_ui.view_mode = 0; g_ui.browser_tab = 0; g_ui.selected = 0; return true; }
+	if (vk_code == '2') { g_ui.view_mode = 0; g_ui.browser_tab = 1; g_ui.selected = 0; return true; }
+	if (vk_code == '3') { g_ui.view_mode = 0; g_ui.browser_tab = 2; g_ui.selected = 0; return true; }
+	if (vk_code == '4') { g_ui.view_mode = 0; g_ui.browser_tab = 3; g_ui.selected = 0; return true; }
+	if (vk_code == '5') { g_ui.view_mode = 0; g_ui.browser_tab = 4; g_ui.selected = 0; return true; }
+	if (vk_code == '6') { g_ui.view_mode = 0; g_ui.browser_tab = 5; g_ui.selected = 0; return true; }
+	if (vk_code == 'Q') { g_ui.view_mode = 0; g_ui.browser_tab = (g_ui.browser_tab + 5) % 6; g_ui.selected = 0; return true; }
+	if (vk_code == 'E') { g_ui.view_mode = 0; g_ui.browser_tab = (g_ui.browser_tab + 1) % 6; g_ui.selected = 0; return true; }
+	if (vk_code == VK_TAB)
+	{
+		g_ui.view_mode = (g_ui.view_mode + 1) % 3;
+		if (g_ui.view_mode == 0 && !g_ui.loaded) refresh_ui_servers();
+		if (g_ui.view_mode == 1 && !g_ui.ares_loaded) refresh_ui_ares();
+		if (g_ui.view_mode == 2 && !g_ui.ares_stats_queried) refresh_ui_ares_stats();
+		return true;
+	}
+	if (vk_code == VK_F5 || vk_code == 'R')
+	{
+		if (g_ui.view_mode == 0) refresh_ui_servers();
+		else if (g_ui.view_mode == 1) refresh_ui_ares();
 		else refresh_ui_ares_stats();
 		return true;
 	}
-	if (g_ui.active_tab == 0)
+	if (g_ui.view_mode == 0)
 	{
+		auto filtered = get_filtered_servers(nullptr, nullptr);
 		if (vk_code == VK_UP && g_ui.selected > 0) { g_ui.selected--; return true; }
-		if (vk_code == VK_DOWN && g_ui.selected + 1 < (int)g_ui.servers.size()) { g_ui.selected++; return true; }
-		if (vk_code == VK_RETURN && g_ui.selected >= 0 && g_ui.selected < (int)g_ui.servers.size())
+		if (vk_code == VK_DOWN && g_ui.selected + 1 < (int)filtered.size()) { g_ui.selected++; return true; }
+		if (vk_code == VK_RETURN && g_ui.selected >= 0 && g_ui.selected < (int)filtered.size())
 		{
-			oh2_server_entry const &srv = g_ui.servers[g_ui.selected];
-			if (!srv.address.empty())
+			oh2_server_entry const *srv = filtered[g_ui.selected];
+			if (!srv->address.empty())
 			{
 				oh2_join_result jr;
-				if (oh2_client_connect_udp(srv.address.c_str(), "Spartan", &jr, srv.host_key_id.c_str()))
+				if (oh2_client_connect_udp(srv->address.c_str(), "Spartan", &jr, srv->host_key_id.c_str()))
 				{
-					launch_joined_match(jr, srv.address.c_str());
+					launch_joined_match(jr, srv->address.c_str());
 				}
 			}
 			return true;
 		}
 	}
-	else if (g_ui.active_tab == 1)
+	else if (g_ui.view_mode == 1)
 	{
 		if (vk_code == VK_UP && g_ui.ares_selected > 0) { g_ui.ares_selected--; return true; }
 		if (vk_code == VK_DOWN && g_ui.ares_selected + 1 < (int)g_ui.ares_sessions.size()) { g_ui.ares_selected++; return true; }
@@ -1470,114 +1890,256 @@ bool oh2_browser_on_key(int vk_code)
 
 void oh2_browser_render_overlay(float viewport_w, float viewport_h)
 {
+	port_config const *pcfg_r = port_get_config();
+	if (pcfg_r && pcfg_r->xbox_authentic) return;
 	if (!g_ui.visible || !vk_renderer_is_initialized()) return;
-	if (!g_ui.loaded && g_ui.active_tab == 0) refresh_ui_servers();
-	if (!g_ui.ares_loaded && g_ui.active_tab == 1) refresh_ui_ares();
+	if (!g_ui.loaded && g_ui.view_mode == 0) refresh_ui_servers();
+	if (!g_ui.ares_loaded && g_ui.view_mode == 1) refresh_ui_ares();
 	ensure_font_tex();
+	ensure_chrome_textures();
 
-	float px = 60.0f;
-	float py = 60.0f;
-	float pw = std::max(460.0f, viewport_w - 120.0f);
-	float ph = std::max(280.0f, viewport_h - 120.0f);
+	float s = viewport_h / 640.0f;
+	if (s < 0.70f) s = 0.70f;
+	if (s > 2.25f) s = 2.25f;
 
-	/* Outer border + dark translucent panel */
-	submit_rect(viewport_w, viewport_h, px - 2, py - 2, pw + 4, ph + 4, 0.25f, 0.55f, 0.85f, 0.90f);
-	submit_rect(viewport_w, viewport_h, px, py, pw, ph, 0.04f, 0.07f, 0.12f, 0.92f);
-	submit_rect(viewport_w, viewport_h, px, py, pw, 42.0f, 0.08f, 0.18f, 0.30f, 0.96f);
+	/* Classic 2004 Xbox Halo 2 wireframe frame + translucent navy fill (no clashing high-res PNG chrome) */
+	submit_rect(viewport_w, viewport_h, 0.0f, 0.0f, viewport_w, viewport_h, 0.01f, 0.03f, 0.08f, 0.76f);
 
-	submit_text(viewport_w, viewport_h, px + 16.0f, py + 12.0f, 2.0f,
-		"FABERH2 MULTIPLAYER & ARES LIVE BROWSER", 0.72f, 0.90f, 1.0f, 1.0f);
+	float px = 32.0f * s;
+	float py = 40.0f * s;
+	float pw = viewport_w - px * 2.0f;
+	float ph = viewport_h - py - 20.0f * s;
+	draw_h2_classic_panel(viewport_w, viewport_h, px, py, pw, ph, s, 0.84f, false);
 
-	/* 3-tab selector bar */
-	char const *tab_labels[3] = {
-		"[1] DEDICATED SERVERS",
-		"[2] ARES MATCHMAKING",
-		"[3] STATS & SIGNALLING"
-	};
-	float tw = (pw - 32.0f) / 3.0f;
-	for (int t = 0; t < 3; t++)
+	/* Classic thin-lined Halo 2 header bar */
+	float hdr_x = px + 24.0f * s;
+	float hdr_y = py + 14.0f * s;
+	float hdr_w = pw - 48.0f * s;
+	float hdr_h = 46.0f * s;
+	draw_h2_classic_panel(viewport_w, viewport_h, hdr_x, hdr_y, hdr_w, hdr_h, s, 0.90f, true);
+
+	char const *title = (g_ui.view_mode == 0) ? "SERVER BROWSER"
+		: (g_ui.view_mode == 1) ? "MATCHMAKING"
+		: "SERVICE RECORD";
+	submit_text(viewport_w, viewport_h, hdr_x + 21.0f * s, hdr_y + 13.0f * s, 2.2f * s, title, 0.02f, 0.05f, 0.10f, 0.90f);
+	submit_text(viewport_w, viewport_h, hdr_x + 20.0f * s, hdr_y + 12.0f * s, 2.2f * s, title, 0.92f, 0.97f, 1.0f, 1.0f);
+
+	int total_players = 0, dedi_count = 0;
+	auto filtered = get_filtered_servers(&total_players, &dedi_count);
+	if (g_ui.view_mode == 0)
 	{
-		bool act = (g_ui.active_tab == t);
-		submit_rect(viewport_w, viewport_h, px + 12.0f + t * (tw + 4.0f), py + 48.0f, tw, 24.0f,
-			act ? 0.18f : 0.08f, act ? 0.42f : 0.12f, act ? 0.68f : 0.20f, 0.92f);
-		submit_text(viewport_w, viewport_h, px + 20.0f + t * (tw + 4.0f), py + 54.0f, 1.4f,
-			tab_labels[t], act ? 1.0f : 0.65f, act ? 1.0f : 0.76f, act ? 1.0f : 0.86f, 1.0f);
+		char counts[128];
+		_snprintf_s(counts, sizeof(counts), _TRUNCATE, "%d SERVERS  |  %d PLAYERS  |  %d DEDICATED",
+			(int)filtered.size(), total_players, dedi_count);
+		submit_text(viewport_w, viewport_h, hdr_x + hdr_w - 365.0f * s, hdr_y + 16.0f * s, 1.25f * s, counts, 0.62f, 0.88f, 1.0f, 0.95f);
+	}
+	else
+	{
+		submit_text(viewport_w, viewport_h, hdr_x + hdr_w - 200.0f * s, hdr_y + 16.0f * s, 1.3f * s, "HALO 2 // LIVE", 0.62f, 0.88f, 1.0f, 0.95f);
 	}
 
-	submit_text(viewport_w, viewport_h, px + 16.0f, py + 80.0f, 1.4f,
-		"F2: CLOSE | 1/2/3/TAB: TABS | F5: REFRESH | UP/DOWN: SELECT | ENTER: JOIN", 0.60f, 0.72f, 0.85f, 1.0f);
-
-	float content_y = py + 106.0f;
-	if (g_ui.active_tab == 0)
+	/* 6 Rounded-chamfer Halo 2 pill tabs */
+	float bar_y = hdr_y + hdr_h + 6.0f * s;
+	float bar_h = 30.0f * s;
+	if (g_ui.view_mode == 0)
 	{
-		char status_line[256];
-		_snprintf_s(status_line, sizeof(status_line), _TRUNCATE,
-			"LISTED=%d  REJECTED_P2P=%d  SIG=%s  (NO P2P)",
-			g_ui.stats.accepted, g_ui.stats.rejected_p2p,
-			g_ui.stats.master_sig_verified ? "VERIFIED" : "UNVERIFIED");
-		submit_text(viewport_w, viewport_h, px + 16.0f, content_y, 1.4f, status_line,
-			g_ui.stats.master_sig_verified ? 0.40f : 1.0f,
-			g_ui.stats.master_sig_verified ? 0.95f : 0.45f,
-			0.45f, 1.0f);
-
-		float row_y = content_y + 24.0f;
-		submit_rect(viewport_w, viewport_h, px + 12.0f, row_y - 4.0f, pw - 24.0f, 22.0f, 0.12f, 0.22f, 0.36f, 0.85f);
-		submit_text(viewport_w, viewport_h, px + 20.0f, row_y, 1.4f,
-			"SERVER NAME                  MAP        MODE     PLY   ADDRESS", 0.85f, 0.92f, 1.0f, 1.0f);
-		row_y += 28.0f;
-
-		if (g_ui.servers.empty())
+		static char const *k_tabs[6] = { "ALL", "DEDICATED", "MULTIPLAYER", "CO-OP", "FORGE", "LAN" };
+		submit_text(viewport_w, viewport_h, hdr_x + 6.0f * s, bar_y + 9.0f * s, 1.2f * s, "[Q]", 0.68f, 0.88f, 1.0f, 0.90f);
+		submit_text(viewport_w, viewport_h, hdr_x + hdr_w - 32.0f * s, bar_y + 9.0f * s, 1.2f * s, "[E]", 0.68f, 0.88f, 1.0f, 0.90f);
+		float tx0 = hdr_x + 40.0f * s;
+		float avail_tw = hdr_w - 80.0f * s;
+		float tw = avail_tw / 6.0f;
+		for (int t = 0; t < 6; t++)
 		{
-			submit_text(viewport_w, viewport_h, px + 20.0f, row_y + 10.0f, 1.5f,
-				g_ui.stats.error.empty() ? "NO VERIFIED DEDICATED SERVERS ONLINE" : g_ui.stats.error.c_str(),
-				0.90f, 0.75f, 0.35f, 1.0f);
-			return;
-		}
-
-		for (size_t i = 0; i < g_ui.servers.size() && row_y + 24.0f < py + ph; i++)
-		{
-			oh2_server_entry const &srv = g_ui.servers[i];
-			if ((int)i == g_ui.selected)
+			bool act = (g_ui.browser_tab == t);
+			float tx = tx0 + (float)t * tw + 2.0f * s;
+			float pill_w = tw - 4.0f * s;
+			if (act)
 			{
-				submit_rect(viewport_w, viewport_h, px + 12.0f, row_y - 3.0f, pw - 24.0f, 22.0f, 0.18f, 0.42f, 0.68f, 0.75f);
+				draw_h2_classic_row_sel(viewport_w, viewport_h, tx, bar_y + 2.0f * s, pill_w, bar_h - 4.0f * s, s);
 			}
-			char line[256];
-			_snprintf_s(line, sizeof(line), _TRUNCATE, "%-28.28s %-10.10s %-8.8s %2d/%-2d %s",
-				srv.name.c_str(), srv.map.c_str(), srv.variant.c_str(),
-				srv.players, srv.max_players, srv.address.c_str());
-			submit_text(viewport_w, viewport_h, px + 20.0f, row_y, 1.4f, line, 0.92f, 0.96f, 1.0f, 1.0f);
-			row_y += 26.0f;
+			else
+			{
+				submit_rect(viewport_w, viewport_h, tx, bar_y + 2.0f * s, pill_w, bar_h - 4.0f * s, 0.03f, 0.09f, 0.18f, 0.72f);
+				submit_rect(viewport_w, viewport_h, tx, bar_y + 2.0f * s, pill_w, 1.0f * s, 0.26f, 0.56f, 0.84f, 0.42f);
+				submit_rect(viewport_w, viewport_h, tx, bar_y + bar_h - 3.0f * s, pill_w, 1.0f * s, 0.26f, 0.56f, 0.84f, 0.32f);
+			}
+			float lbl_len = measure_text_width(1.15f * s, k_tabs[t]);
+			float lbl_x = tx + (pill_w - lbl_len) * 0.5f;
+			if (lbl_x < tx + 6.0f * s) lbl_x = tx + 6.0f * s;
+			submit_text(viewport_w, viewport_h, lbl_x, bar_y + 10.0f * s, 1.15f * s, k_tabs[t],
+				act ? 1.0f : 0.72f, act ? 1.0f : 0.84f, act ? 1.0f : 0.95f, 1.0f);
 		}
 	}
-	else if (g_ui.active_tab == 1)
+	else
 	{
-		float row_y = content_y + 10.0f;
-		submit_rect(viewport_w, viewport_h, px + 12.0f, row_y - 4.0f, pw - 24.0f, 22.0f, 0.12f, 0.22f, 0.36f, 0.85f);
-		submit_text(viewport_w, viewport_h, px + 20.0f, row_y, 1.4f,
-			"SESSION NAME                 MAP        MODE     OPEN  ADDRESS", 0.85f, 0.92f, 1.0f, 1.0f);
-		row_y += 28.0f;
+		submit_rect(viewport_w, viewport_h, hdr_x, bar_y, hdr_w, bar_h, 0.03f, 0.08f, 0.16f, 0.78f);
+		char const *hint = (g_ui.view_mode == 1)
+			? "[TAB] VIEW  |  [1-6] SERVER BROWSER  |  [S] SERVICE RECORD  |  [R/F5] REFRESH"
+			: "[TAB] VIEW  |  [1-6] SERVER BROWSER  |  [M] MATCHMAKING  |  [R/F5] REFRESH STATS";
+		submit_text(viewport_w, viewport_h, hdr_x + 14.0f * s, bar_y + 10.0f * s, 1.15f * s, hint, 0.68f, 0.86f, 1.0f, 0.95f);
+	}
 
+	/* 2-Column Halo 2 body: Left list (~64%) + Right beveled info card (~34%) */
+	float content_y = bar_y + bar_h + 10.0f * s;
+	float footer_h = 40.0f * s;
+	float footer_y = py + ph - footer_h - 8.0f * s;
+	float body_h = footer_y - content_y - 10.0f * s;
+	float left_x = hdr_x;
+	float left_w = hdr_w * 0.635f;
+	float card_x = left_x + left_w + hdr_w * 0.02f;
+	float card_w = hdr_x + hdr_w - card_x;
+
+	draw_h2_classic_panel(viewport_w, viewport_h, card_x, content_y, card_w, body_h, s, 0.84f, true);
+
+	if (g_ui.view_mode == 0)
+	{
+		float col_h = 26.0f * s;
+		float col0_x = left_x + 14.0f * s;
+		float col1_x = left_x + left_w * 0.48f;
+		float col2_x = left_x + left_w * 0.70f;
+		float col3_x = left_x + left_w * 0.88f;
+		submit_rect(viewport_w, viewport_h, left_x, content_y, left_w, col_h, 0.08f, 0.18f, 0.32f, 0.88f);
+		submit_text(viewport_w, viewport_h, col0_x, content_y + 7.0f * s, 1.12f * s, "SERVER NAME", 0.78f, 0.92f, 1.0f, 1.0f);
+		submit_text(viewport_w, viewport_h, col1_x, content_y + 7.0f * s, 1.12f * s, "MAP",         0.78f, 0.92f, 1.0f, 1.0f);
+		submit_text(viewport_w, viewport_h, col2_x, content_y + 7.0f * s, 1.12f * s, "MODE",        0.78f, 0.92f, 1.0f, 1.0f);
+		submit_text(viewport_w, viewport_h, col3_x, content_y + 7.0f * s, 1.12f * s, "PLY",         0.78f, 0.92f, 1.0f, 1.0f);
+
+		float row_y = content_y + col_h + 6.0f * s;
+		if (filtered.empty())
+		{
+			char const *msg = g_ui.stats.error.empty()
+				? "NO MATCHING SERVERS ONLINE."
+				: g_ui.stats.error.c_str();
+			submit_text(viewport_w, viewport_h, left_x + 18.0f * s, row_y + 28.0f * s, 1.25f * s, msg, 0.96f, 0.80f, 0.36f, 1.0f);
+			submit_text(viewport_w, viewport_h, left_x + 18.0f * s, row_y + 52.0f * s, 1.1f * s,
+				"PRESS [R/F5] TO REFRESH OR [M] MATCHMAKING.", 0.72f, 0.86f, 0.98f, 0.90f);
+		}
+		else
+		{
+			float row_h = 28.0f * s;
+			for (size_t i = 0; i < filtered.size() && row_y + row_h < footer_y - 36.0f * s; i++)
+			{
+				oh2_server_entry const &srv = *filtered[i];
+				bool sel = ((int)i == g_ui.selected);
+				if (sel)
+				{
+					draw_h2_classic_row_sel(viewport_w, viewport_h, left_x, row_y - 2.0f * s, left_w, row_h, s);
+				}
+				else if (i & 1)
+				{
+					submit_rect(viewport_w, viewport_h, left_x, row_y - 2.0f * s, left_w, row_h, 0.05f, 0.12f, 0.22f, 0.42f);
+				}
+
+				char c_name[32], c_map[20], c_mode[16], c_ply[16];
+				_snprintf_s(c_name, sizeof(c_name), _TRUNCATE, "%.24s", srv.name.c_str());
+				_snprintf_s(c_map, sizeof(c_map), _TRUNCATE, "%.13s", srv.map.c_str());
+				_snprintf_s(c_mode, sizeof(c_mode), _TRUNCATE, "%.11s", srv.variant.c_str());
+				_snprintf_s(c_ply, sizeof(c_ply), _TRUNCATE, "%d/%d", srv.players, srv.max_players);
+				float tr_r = sel ? 1.0f : 0.86f, tr_g = sel ? 1.0f : 0.92f, tr_b = sel ? 1.0f : 0.98f;
+				submit_text(viewport_w, viewport_h, col0_x, row_y + 6.0f * s, 1.08f * s, c_name, tr_r, tr_g, tr_b, 1.0f);
+				submit_text(viewport_w, viewport_h, col1_x, row_y + 6.0f * s, 1.08f * s, c_map,  tr_r, tr_g, tr_b, 1.0f);
+				submit_text(viewport_w, viewport_h, col2_x, row_y + 6.0f * s, 1.08f * s, c_mode, tr_r, tr_g, tr_b, 1.0f);
+				submit_text(viewport_w, viewport_h, col3_x, row_y + 6.0f * s, 1.08f * s, c_ply,  tr_r, tr_g, tr_b, 1.0f);
+				row_y += row_h + 2.0f * s;
+			}
+		}
+
+		/* Right Info Card content inset safely inside h2_info_card.png inner border */
+		float ic_x = card_x + 24.0f * s;
+		float ic_w = card_w - 48.0f * s;
+		submit_text(viewport_w, viewport_h, ic_x, content_y + 24.0f * s, 1.25f * s, "GAME DETAILS", 0.90f, 0.96f, 1.0f, 1.0f);
+		submit_rect(viewport_w, viewport_h, ic_x, content_y + 46.0f * s, ic_w, 1.0f * s, 0.30f, 0.72f, 0.98f, 0.48f);
+		float cy = content_y + 62.0f * s;
+		if (!filtered.empty() && g_ui.selected >= 0 && g_ui.selected < (int)filtered.size())
+		{
+			oh2_server_entry const &srv = *filtered[g_ui.selected];
+			char cb[128];
+			submit_text(viewport_w, viewport_h, ic_x, cy, 1.25f * s, srv.name.c_str(), 1.0f, 1.0f, 1.0f, 1.0f); cy += 28.0f * s;
+			_snprintf_s(cb, sizeof(cb), _TRUNCATE, "MAP: %s", srv.map.c_str());
+			submit_text(viewport_w, viewport_h, ic_x, cy, 1.12f * s, cb, 0.66f, 0.88f, 1.0f, 1.0f); cy += 22.0f * s;
+			_snprintf_s(cb, sizeof(cb), _TRUNCATE, "MODE: %s", srv.variant.c_str());
+			submit_text(viewport_w, viewport_h, ic_x, cy, 1.12f * s, cb, 0.86f, 0.93f, 1.0f, 1.0f); cy += 22.0f * s;
+			_snprintf_s(cb, sizeof(cb), _TRUNCATE, "PLAYERS: %d / %d", srv.players, srv.max_players);
+			submit_text(viewport_w, viewport_h, ic_x, cy, 1.12f * s, cb, 0.86f, 0.93f, 1.0f, 1.0f); cy += 22.0f * s;
+			_snprintf_s(cb, sizeof(cb), _TRUNCATE, "TYPE: %s", srv.dedicated ? "DEDICATED" : "LOBBY HOST");
+			submit_text(viewport_w, viewport_h, ic_x, cy, 1.12f * s, cb, 0.98f, 0.82f, 0.34f, 1.0f); cy += 22.0f * s;
+			_snprintf_s(cb, sizeof(cb), _TRUNCATE, "ADDR: %s", srv.address.c_str());
+			submit_text(viewport_w, viewport_h, ic_x, cy, 1.02f * s, cb, 0.72f, 0.84f, 0.95f, 0.95f); cy += 30.0f * s;
+			submit_rect(viewport_w, viewport_h, ic_x, cy, ic_w, 28.0f * s, 0.14f, 0.42f, 0.72f, 0.88f);
+			submit_text(viewport_w, viewport_h, ic_x + 18.0f * s, cy + 8.0f * s, 1.15f * s, "[ENTER] JOIN GAME", 1.0f, 1.0f, 1.0f, 1.0f);
+		}
+		else
+		{
+			submit_text(viewport_w, viewport_h, ic_x, cy, 1.12f * s, "MASTER STATUS:", 0.72f, 0.86f, 0.98f, 1.0f); cy += 22.0f * s;
+			submit_text(viewport_w, viewport_h, ic_x, cy, 1.18f * s,
+				g_ui.stats.master_sig_verified ? "ED25519 VERIFIED" : "STANDBY",
+				g_ui.stats.master_sig_verified ? 0.42f : 0.95f,
+				g_ui.stats.master_sig_verified ? 0.95f : 0.80f,
+				g_ui.stats.master_sig_verified ? 0.56f : 0.42f, 1.0f); cy += 30.0f * s;
+			submit_text(viewport_w, viewport_h, ic_x, cy, 1.08f * s, "SELECT A TAB [1-6]", 0.76f, 0.88f, 0.98f, 0.90f); cy += 20.0f * s;
+			submit_text(viewport_w, viewport_h, ic_x, cy, 1.08f * s, "OR PRESS [R] TO SCAN.", 0.76f, 0.88f, 0.98f, 0.90f);
+		}
+		/* Recessed filter strip clearly separated above footer */
+		float flt_y = footer_y - 30.0f * s;
+		submit_rect(viewport_w, viewport_h, left_x, flt_y, left_w, 22.0f * s, 0.03f, 0.07f, 0.14f, 0.82f);
+		submit_rect(viewport_w, viewport_h, left_x, flt_y, left_w, 1.0f * s, 0.24f, 0.54f, 0.82f, 0.42f);
+		char flt_line[128];
+		_snprintf_s(flt_line, sizeof(flt_line), _TRUNCATE, "SIG: %s   |   HIDE FULL [F]: %s   |   HIDE EMPTY [G]: %s",
+			g_ui.stats.master_sig_verified ? "VERIFIED" : "STANDBY",
+			g_ui.hide_full ? "ON" : "OFF", g_ui.hide_empty ? "ON" : "OFF");
+		submit_text(viewport_w, viewport_h, left_x + 12.0f * s, flt_y + 5.0f * s, 1.02f * s, flt_line, 0.68f, 0.88f, 1.0f, 0.95f);
+	}
+	else if (g_ui.view_mode == 1)
+	{
+		float col_h = 26.0f * s;
+		float col0_x = left_x + 14.0f * s;
+		float col1_x = left_x + left_w * 0.48f;
+		float col2_x = left_x + left_w * 0.70f;
+		float col3_x = left_x + left_w * 0.88f;
+		submit_rect(viewport_w, viewport_h, left_x, content_y, left_w, col_h, 0.08f, 0.18f, 0.32f, 0.88f);
+		submit_text(viewport_w, viewport_h, col0_x, content_y + 7.0f * s, 1.12f * s, "SESSION NAME", 0.78f, 0.92f, 1.0f, 1.0f);
+		submit_text(viewport_w, viewport_h, col1_x, content_y + 7.0f * s, 1.12f * s, "MAP",          0.78f, 0.92f, 1.0f, 1.0f);
+		submit_text(viewport_w, viewport_h, col2_x, content_y + 7.0f * s, 1.12f * s, "MODE",         0.78f, 0.92f, 1.0f, 1.0f);
+		submit_text(viewport_w, viewport_h, col3_x, content_y + 7.0f * s, 1.12f * s, "SLOTS",        0.78f, 0.92f, 1.0f, 1.0f);
+		float row_y = content_y + col_h + 6.0f * s;
 		if (g_ui.ares_sessions.empty())
 		{
-			submit_text(viewport_w, viewport_h, px + 20.0f, row_y + 10.0f, 1.5f,
-				g_ui.ares_error.empty() ? "NO ARES MATCHMAKING SESSIONS FOUND" : g_ui.ares_error.c_str(),
-				0.90f, 0.75f, 0.35f, 1.0f);
-			return;
+			submit_text(viewport_w, viewport_h, left_x + 18.0f * s, row_y + 28.0f * s, 1.2f * s,
+				g_ui.ares_error.empty() ? "NO BLAM LIVE SESSIONS FOUND." : g_ui.ares_error.c_str(),
+				0.96f, 0.80f, 0.36f, 1.0f);
 		}
-		for (size_t i = 0; i < g_ui.ares_sessions.size() && row_y + 24.0f < py + ph; i++)
+		else
 		{
-			s_ares_ui_entry const &ent = g_ui.ares_sessions[i];
-			if ((int)i == g_ui.ares_selected)
+			float row_h = 28.0f * s;
+			for (size_t i = 0; i < g_ui.ares_sessions.size() && row_y + row_h < footer_y - 12.0f * s; i++)
 			{
-				submit_rect(viewport_w, viewport_h, px + 12.0f, row_y - 3.0f, pw - 24.0f, 22.0f, 0.18f, 0.42f, 0.68f, 0.75f);
+				s_ares_ui_entry const &ent = g_ui.ares_sessions[i];
+				bool sel = ((int)i == g_ui.ares_selected);
+				if (sel)
+				{
+					draw_h2_classic_row_sel(viewport_w, viewport_h, left_x, row_y - 2.0f * s, left_w, row_h, s);
+				}
+				char c_name[32], c_map[20], c_mode[16], c_sl[16];
+				_snprintf_s(c_name, sizeof(c_name), _TRUNCATE, "%.24s", ent.name.c_str());
+				_snprintf_s(c_map, sizeof(c_map), _TRUNCATE, "%.13s", ent.map.c_str());
+				_snprintf_s(c_mode, sizeof(c_mode), _TRUNCATE, "%.11s", ent.variant.c_str());
+				_snprintf_s(c_sl, sizeof(c_sl), _TRUNCATE, "%u/%u",
+					(unsigned)ent.filled_slots, (unsigned)(ent.filled_slots + ent.open_slots));
+				float tr_r = sel ? 1.0f : 0.86f, tr_g = sel ? 1.0f : 0.92f, tr_b = sel ? 1.0f : 0.98f;
+				submit_text(viewport_w, viewport_h, col0_x, row_y + 6.0f * s, 1.08f * s, c_name, tr_r, tr_g, tr_b, 1.0f);
+				submit_text(viewport_w, viewport_h, col1_x, row_y + 6.0f * s, 1.08f * s, c_map,  tr_r, tr_g, tr_b, 1.0f);
+				submit_text(viewport_w, viewport_h, col2_x, row_y + 6.0f * s, 1.08f * s, c_mode, tr_r, tr_g, tr_b, 1.0f);
+				submit_text(viewport_w, viewport_h, col3_x, row_y + 6.0f * s, 1.08f * s, c_sl,   tr_r, tr_g, tr_b, 1.0f);
+				row_y += row_h + 2.0f * s;
 			}
-			char line[256];
-			_snprintf_s(line, sizeof(line), _TRUNCATE, "%-28.28s %-10.10s %-8.8s %2u/%-2u %s",
-				ent.name.c_str(), ent.map.c_str(), ent.variant.c_str(),
-				(unsigned)ent.filled_slots, (unsigned)(ent.filled_slots + ent.open_slots), ent.address.c_str());
-			submit_text(viewport_w, viewport_h, px + 20.0f, row_y, 1.4f, line, 0.92f, 0.96f, 1.0f, 1.0f);
-			row_y += 26.0f;
 		}
+		float ic_x = card_x + 24.0f * s;
+		float ic_w = card_w - 48.0f * s;
+		submit_text(viewport_w, viewport_h, ic_x, content_y + 24.0f * s, 1.25f * s, "MATCHMAKING", 0.90f, 0.96f, 1.0f, 1.0f);
+		submit_rect(viewport_w, viewport_h, ic_x, content_y + 46.0f * s, ic_w, 1.0f * s, 0.30f, 0.72f, 0.98f, 0.48f);
+		submit_text(viewport_w, viewport_h, ic_x, content_y + 62.0f * s, 1.12f * s, "BLAM LIVE LOBBIES", 0.62f, 0.88f, 1.0f, 1.0f);
+		submit_text(viewport_w, viewport_h, ic_x, content_y + 86.0f * s, 1.08f * s, "LIVE.HALOSTATS.CC", 0.86f, 0.93f, 1.0f, 0.95f);
 	}
 	else
 	{
@@ -1585,49 +2147,292 @@ void oh2_browser_render_overlay(float viewport_w, float viewport_h)
 		char peer_id[128] = "-", sid_str[64] = "-", sig_state[32] = "IDLE";
 		uint32_t sig_count = 0;
 		oh2_ares_get_runtime_summary(&ws_ok, peer_id, sizeof(peer_id), sid_str, sizeof(sid_str), sig_state, sizeof(sig_state), &sig_count);
-
 		oh2_mp_sync_stats cli_st = {}, srv_st = {};
 		oh2_mp_client_get_stats(&cli_st);
 		oh2_mp_server_get_stats(&srv_st);
 
-		float y = content_y + 12.0f;
+		float y = content_y + 14.0f * s;
 		char buf[256];
-		submit_text(viewport_w, viewport_h, px + 20.0f, y, 1.5f, "ARES LIVE SIGNALLING", 0.50f, 0.85f, 1.0f, 1.0f);
-		y += 24.0f;
-		_snprintf_s(buf, sizeof(buf), _TRUNCATE, "WS_CONNECTED=%s  SIG_STATE=%s  HANDLED=%u",
-			ws_ok ? "YES" : "NO", sig_state, (unsigned)sig_count);
-		submit_text(viewport_w, viewport_h, px + 20.0f, y, 1.4f, buf, 0.92f, 0.96f, 1.0f, 1.0f);
-		y += 22.0f;
-		_snprintf_s(buf, sizeof(buf), _TRUNCATE, "PEER_ID=%s  SESSION_ID=%s", peer_id, sid_str);
-		submit_text(viewport_w, viewport_h, px + 20.0f, y, 1.4f, buf, 0.92f, 0.96f, 1.0f, 1.0f);
-		y += 30.0f;
-
-		submit_text(viewport_w, viewport_h, px + 20.0f, y, 1.5f, "OH2S MULTIPLAYER SYNC", 0.50f, 0.85f, 1.0f, 1.0f);
-		y += 24.0f;
-		_snprintf_s(buf, sizeof(buf), _TRUNCATE, "CLIENT: SENT=%u  RECV=%u  REJ=%u  REMOTE=%u  TICK=%u",
-			cli_st.packets_sent, cli_st.packets_recv, cli_st.packets_rejected,
-			cli_st.remote_player_count, cli_st.last_server_tick);
-		submit_text(viewport_w, viewport_h, px + 20.0f, y, 1.4f, buf, 0.92f, 0.96f, 1.0f, 1.0f);
-		y += 22.0f;
-		_snprintf_s(buf, sizeof(buf), _TRUNCATE, "SERVER: SENT=%u  RECV=%u  REJ=%u  PEERS=%u  TICK=%u",
-			srv_st.packets_sent, srv_st.packets_recv, srv_st.packets_rejected,
-			srv_st.active_peers, srv_st.last_server_tick);
-		submit_text(viewport_w, viewport_h, px + 20.0f, y, 1.4f, buf, 0.92f, 0.96f, 1.0f, 1.0f);
-		y += 30.0f;
-
-		submit_text(viewport_w, viewport_h, px + 20.0f, y, 1.5f, "PLAYER STATS (PRESS F5 TO QUERY)", 0.50f, 0.85f, 1.0f, 1.0f);
-		y += 24.0f;
+		submit_text(viewport_w, viewport_h, left_x + 12.0f * s, y, 1.45f * s, "HALO 2 SERVICE RECORD", 0.62f, 0.88f, 1.0f, 1.0f); y += 28.0f * s;
 		if (g_ui.ares_stats_queried)
 		{
-			_snprintf_s(buf, sizeof(buf), _TRUNCATE, "KILLS=%llu  DEATHS=%llu",
+			_snprintf_s(buf, sizeof(buf), _TRUNCATE, "KILLS: %llu     DEATHS: %llu",
 				(unsigned long long)g_ui.ares_kills, (unsigned long long)g_ui.ares_deaths);
-			submit_text(viewport_w, viewport_h, px + 20.0f, y, 1.4f, buf, 0.40f, 0.95f, 0.45f, 1.0f);
+			submit_text(viewport_w, viewport_h, left_x + 12.0f * s, y, 1.5f * s, buf, 0.42f, 0.96f, 0.52f, 1.0f);
 		}
 		else
 		{
-			submit_text(viewport_w, viewport_h, px + 20.0f, y, 1.4f,
-				g_ui.ares_stats_error.empty() ? "NOT QUERIED YET" : g_ui.ares_stats_error.c_str(),
-				0.90f, 0.75f, 0.35f, 1.0f);
+			submit_text(viewport_w, viewport_h, left_x + 12.0f * s, y, 1.25f * s,
+				g_ui.ares_stats_error.empty() ? "PRESS [R/F5] TO QUERY LIVE STATS" : g_ui.ares_stats_error.c_str(),
+				0.94f, 0.78f, 0.36f, 1.0f);
+		}
+		y += 36.0f * s;
+		_snprintf_s(buf, sizeof(buf), _TRUNCATE, "WS: %s   SIG: %s   HANDLED: %u", ws_ok ? "YES" : "NO", sig_state, (unsigned)sig_count);
+		submit_text(viewport_w, viewport_h, left_x + 12.0f * s, y, 1.15f * s, buf, 0.90f, 0.95f, 1.0f, 1.0f); y += 24.0f * s;
+		_snprintf_s(buf, sizeof(buf), _TRUNCATE, "CLIENT: S=%u R=%u REJ=%u REM=%u", cli_st.packets_sent, cli_st.packets_recv, cli_st.packets_rejected, cli_st.remote_player_count);
+		submit_text(viewport_w, viewport_h, left_x + 12.0f * s, y, 1.15f * s, buf, 0.90f, 0.95f, 1.0f, 1.0f); y += 24.0f * s;
+		_snprintf_s(buf, sizeof(buf), _TRUNCATE, "SERVER: S=%u R=%u REJ=%u PEER=%u", srv_st.packets_sent, srv_st.packets_recv, srv_st.packets_rejected, srv_st.active_peers);
+		submit_text(viewport_w, viewport_h, left_x + 12.0f * s, y, 1.15f * s, buf, 0.90f, 0.95f, 1.0f, 1.0f);
+
+		float ic_x = card_x + 24.0f * s;
+		float ic_w = card_w - 48.0f * s;
+		submit_text(viewport_w, viewport_h, ic_x, content_y + 24.0f * s, 1.25f * s, "PROFILE SUMMARY", 0.90f, 0.96f, 1.0f, 1.0f);
+		submit_rect(viewport_w, viewport_h, ic_x, content_y + 46.0f * s, ic_w, 1.0f * s, 0.30f, 0.72f, 0.98f, 0.48f);
+		s_oh2_faberlive_profile const *flp = oh2_faberlive_get_cached_profile();
+		if (flp && flp->has_gamertag)
+		{
+			_snprintf_s(buf, sizeof(buf), _TRUNCATE, "%s", flp->gamertag);
+			submit_text(viewport_w, viewport_h, ic_x, content_y + 62.0f * s, 1.30f * s, buf, 1.0f, 1.0f, 1.0f, 1.0f);
+			_snprintf_s(buf, sizeof(buf), _TRUNCATE, "TOUR %d  RANK %d", flp->tour, flp->rank);
+			submit_text(viewport_w, viewport_h, ic_x, content_y + 90.0f * s, 1.12f * s, buf, 0.98f, 0.82f, 0.34f, 1.0f);
 		}
 	}
+
+	/* Classic 2004 Xbox Halo 2 Footer Bar */
+	draw_h2_classic_panel(viewport_w, viewport_h, hdr_x, footer_y, hdr_w, footer_h, s, 0.88f, false);
+	/* Circular Xbox button glyph dots spaced cleanly with measure_text_width */
+	struct { float r, g, b; char const *lbl; } const k_btns[] = {
+		{ 0.22f, 0.86f, 0.36f, "A/ENTER JOIN" },
+		{ 0.92f, 0.26f, 0.26f, "B/ESC BACK" },
+		{ 0.24f, 0.58f, 0.98f, "X/R REFRESH" },
+		{ 0.58f, 0.78f, 0.96f, "M MATCHMAKING" },
+		{ 0.96f, 0.52f, 0.26f, "F10 QUIT" }
+	};
+	float bx_cur = hdr_x + 18.0f * s;
+	for (size_t bi = 0; bi < sizeof(k_btns) / sizeof(k_btns[0]); bi++)
+	{
+		float dsz = 13.0f * s;
+		if (g_chrome.dot_glow >= VK_TEX_USER_FIRST)
+		{
+			submit_textured_rect(viewport_w, viewport_h, bx_cur, footer_y + (footer_h - dsz) * 0.5f, dsz, dsz,
+				g_chrome.dot_glow, k_btns[bi].r, k_btns[bi].g, k_btns[bi].b, 1.0f);
+		}
+		else
+		{
+			submit_rect(viewport_w, viewport_h, bx_cur + 2.0f * s, footer_y + (footer_h - 9.0f * s) * 0.5f,
+				9.0f * s, 9.0f * s, k_btns[bi].r, k_btns[bi].g, k_btns[bi].b, 1.0f);
+		}
+		submit_text(viewport_w, viewport_h, bx_cur + dsz + 4.0f * s, footer_y + (footer_h - 11.0f * s) * 0.5f,
+			1.08f * s, k_btns[bi].lbl, 0.90f, 0.96f, 1.0f, 1.0f);
+		bx_cur += dsz + 4.0f * s + measure_text_width(1.08f * s, k_btns[bi].lbl) + 26.0f * s;
+	}
+
+	/* Native Halo 2 QUIT confirmation dialog modal */
+	if (g_ui.quit_prompt_open)
+	{
+		submit_rect(viewport_w, viewport_h, 0.0f, 0.0f, viewport_w, viewport_h, 0.0f, 0.0f, 0.0f, 0.58f);
+		float dw = 460.0f * s;
+		float dh = 196.0f * s;
+		float dx = (viewport_w - dw) * 0.5f;
+		float dy = (viewport_h - dh) * 0.5f;
+		draw_h2_classic_panel(viewport_w, viewport_h, dx, dy, dw, dh, s, 0.95f, true);
+		submit_text(viewport_w, viewport_h, dx + 20.0f * s, dy + 12.0f * s, 2.0f * s, "QUIT", 1.0f, 1.0f, 1.0f, 1.0f);
+		submit_text(viewport_w, viewport_h, dx + 22.0f * s, dy + 62.0f * s, 1.35f * s, "ARE YOU SURE YOU WANT TO QUIT HALO 2?", 0.86f, 0.94f, 1.0f, 1.0f);
+
+		float by = dy + 102.0f * s;
+		for (int opt = 0; opt < 2; opt++)
+		{
+			bool sel = (g_ui.quit_choice == opt);
+			if (sel)
+			{
+				draw_h2_classic_row_sel(viewport_w, viewport_h, dx + 24.0f * s, by, dw - 48.0f * s, 28.0f * s, s);
+			}
+			submit_text(viewport_w, viewport_h, dx + 42.0f * s, by + 9.0f * s, 1.3f * s, opt == 0 ? "QUIT" : "CANCEL",
+				sel ? 1.0f : 0.76f, sel ? 1.0f : 0.84f, sel ? 1.0f : 0.94f, 1.0f);
+			by += 32.0f * s;
+		}
+		submit_text(viewport_w, viewport_h, dx + 22.0f * s, dy + dh - 20.0f * s, 1.05f * s, "ENTER CONFIRM   ESC CANCEL", 0.68f, 0.86f, 1.0f, 0.90f);
+	}
+}
+
+/* ---------- Halo 2 Live World Population Map Overlay ---------- */
+
+namespace {
+
+struct s_pop_state
+{
+	CRITICAL_SECTION lock;
+	bool lock_init = false;
+	volatile long fetching = 0;
+	bool online_ok = false;
+	int total_online = 0;
+	std::vector<oh2_pop_dot> dots;
+	ULONGLONG last_fetch_ms = 0;
+	bool mp_menu_active_frame = false;
+	char session_id[48] = "";
+};
+
+static s_pop_state g_pop;
+
+static void pop_ensure_init(void)
+{
+	if (g_pop.lock_init) return;
+	InitializeCriticalSection(&g_pop.lock);
+	g_pop.lock_init = true;
+	_snprintf_s(g_pop.session_id, sizeof(g_pop.session_id), _TRUNCATE,
+		"h2_%lu_%lu", (unsigned long)GetCurrentProcessId(), (unsigned long)GetTickCount());
+}
+
+static DWORD WINAPI pop_fetch_thread(LPVOID)
+{
+	std::string body = std::string("{\"game_id\":\"halo2\",\"session_id\":\"") + g_pop.session_id + "\"}";
+	oh2_http_response post_resp = {};
+	oh2_http_request("POST", "https://halostats.cc/api/population",
+		"Content-Type: application/json\r\n", body.data(), body.size(), &post_resp, 4500);
+
+	oh2_http_response get_resp = {};
+	bool ok = oh2_http_request("GET", "https://halostats.cc/api/population?game=halo2",
+		nullptr, nullptr, 0, &get_resp, 4500) && get_resp.status_code >= 200 && get_resp.status_code < 300;
+	int total = 0;
+	std::vector<oh2_pop_dot> parsed;
+	if (ok)
+	{
+		ok = oh2_parse_population_json(get_resp.body, &total, &parsed);
+	}
+	pop_ensure_init();
+	EnterCriticalSection(&g_pop.lock);
+	g_pop.online_ok = ok;
+	if (ok)
+	{
+		g_pop.total_online = total;
+		g_pop.dots = std::move(parsed);
+	}
+	LeaveCriticalSection(&g_pop.lock);
+	InterlockedExchange(&g_pop.fetching, 0L);
+	return 0;
+}
+
+static void pop_maybe_refresh(ULONGLONG now_ms)
+{
+	if (g_pop.last_fetch_ms != 0 && (now_ms - g_pop.last_fetch_ms) < 45000ULL) return;
+	if (InterlockedCompareExchange(&g_pop.fetching, 1L, 0L) != 0L) return;
+	g_pop.last_fetch_ms = now_ms;
+	HANDLE th = CreateThread(NULL, 0, pop_fetch_thread, NULL, 0, NULL);
+	if (th) CloseHandle(th);
+	else InterlockedExchange(&g_pop.fetching, 0L);
+}
+
+} // namespace
+
+bool oh2_parse_population_json(std::string const &json, int *out_total, std::vector<oh2_pop_dot> *out_dots)
+{
+	if (out_total) *out_total = 0;
+	if (out_dots) out_dots->clear();
+	jval root;
+	json_parser p(json);
+	if (!p.parse(root) || root.kind != jval::J_OBJ) return false;
+	if (jval const *okv = root.get("ok"))
+	{
+		if (okv->kind == jval::J_BOOL && !okv->b) return false;
+	}
+	if (out_total)
+	{
+		if (jval const *tv = root.get("total_online"))
+			*out_total = tv->as_int(0);
+	}
+	if (out_dots)
+	{
+		jval const *dv = root.get("dots");
+		if (dv && dv->kind == jval::J_ARR)
+		{
+			for (jval const &item : dv->arr)
+			{
+				if (item.kind == jval::J_ARR && item.arr.size() >= 3)
+				{
+					oh2_pop_dot d;
+					d.lat = (float)item.arr[0].num;
+					d.lon = (float)item.arr[1].num;
+					d.count = item.arr[2].as_int(1);
+					if (d.lat >= -90.0f && d.lat <= 90.0f && d.lon >= -180.0f && d.lon <= 180.0f && d.count > 0)
+						out_dots->push_back(d);
+				}
+			}
+		}
+	}
+	return true;
+}
+
+void oh2_ui_set_mp_menu_active(bool active)
+{
+	pop_ensure_init();
+	g_pop.mp_menu_active_frame = active;
+}
+
+void oh2_mp_and_map_render_overlays(float viewport_w, float viewport_h)
+{
+	port_config const *pcfg = port_get_config();
+	if (pcfg && pcfg->xbox_authentic) return;
+	if (g_ui.visible || !vk_renderer_is_initialized()) return;
+	if (!g_pop.lock_init) return;
+
+	bool draw_mp_map = g_pop.mp_menu_active_frame;
+	g_pop.mp_menu_active_frame = false; /* strict per-frame flag: zero linger on back-out */
+	if (!draw_mp_map) return;
+
+	ULONGLONG now = GetTickCount64();
+	float s = viewport_h / 640.0f;
+	if (s < 0.70f) s = 0.70f;
+	if (s > 2.25f) s = 2.25f;
+
+	/* Halo 2 Live World Population Map fitted snugly inside the native Latest news bracket */
+	ensure_font_tex();
+	ensure_chrome_textures();
+	pop_maybe_refresh(now);
+
+	float px = viewport_w * 0.494f;
+	float py = viewport_h * 0.594f;
+	float pw = viewport_w * 0.404f;
+	float ph = viewport_h * 0.266f;
+
+	draw_h2_classic_panel(viewport_w, viewport_h, px, py, pw, ph, s, 0.86f, false);
+	if (g_chrome.world_map >= VK_TEX_USER_FIRST)
+		submit_textured_rect(viewport_w, viewport_h, px + 2.0f * s, py + 2.0f * s, pw - 4.0f * s, ph - 4.0f * s, g_chrome.world_map, 0.65f, 0.88f, 1.0f, 0.82f);
+
+	/* Dedicated smoked-glass footer bar for legible status text */
+	float ftr_h = 24.0f * s;
+	float ftr_y = py + ph - ftr_h - 3.0f * s;
+	submit_rect(viewport_w, viewport_h, px + 3.0f * s, ftr_y, pw - 6.0f * s, ftr_h, 0.02f, 0.05f, 0.11f, 0.88f);
+	submit_rect(viewport_w, viewport_h, px + 3.0f * s, ftr_y, pw - 6.0f * s, 1.0f * s, 0.25f, 0.82f, 1.0f, 0.72f);
+
+	/* Map plot area inset cleanly above the footer bar */
+	float mx = px + pw * 0.035f;
+	float my = py + ph * 0.06f;
+	float mw = pw * 0.93f;
+	float mh = (ftr_y - my) - 4.0f * s;
+
+	bool ok = false;
+	int total = 0;
+	std::vector<oh2_pop_dot> dots;
+	EnterCriticalSection(&g_pop.lock);
+	ok = g_pop.online_ok;
+	total = g_pop.total_online;
+	dots = g_pop.dots;
+	LeaveCriticalSection(&g_pop.lock);
+
+	float pulse = 0.72f + 0.28f * sinf((float)(now % 2000ULL) * 0.00314159f);
+	for (oh2_pop_dot const &d : dots)
+	{
+		float u = (d.lon + 180.0f) / 360.0f;
+		float v = (90.0f - d.lat) / 180.0f;
+		float dx = mx + u * mw;
+		float dy = my + v * mh;
+		float sz = (6.0f + std::min(5.0f, sqrtf((float)d.count) * 1.4f)) * s;
+		float halo = sz * 1.9f;
+		if (g_chrome.dot_glow >= VK_TEX_USER_FIRST)
+		{
+			submit_textured_rect(viewport_w, viewport_h, dx - halo * 0.5f, dy - halo * 0.5f, halo, halo, g_chrome.dot_glow, 0.35f, 0.86f, 1.0f, 0.42f * pulse);
+			submit_textured_rect(viewport_w, viewport_h, dx - sz * 0.5f, dy - sz * 0.5f, sz, sz, g_chrome.dot_glow, 0.85f, 0.98f, 1.0f, 0.98f);
+		}
+	}
+
+	float txt_y = ftr_y + (ftr_h - 10.0f * s) * 0.5f;
+	submit_text(viewport_w, viewport_h, px + 14.0f * s, txt_y, 0.96f * s, "LIVE POPULATION", 0.74f, 0.93f, 1.0f, 0.96f);
+	char status_line[48];
+	if (ok)
+		_snprintf_s(status_line, sizeof(status_line), _TRUNCATE, "%d ONLINE", total);
+	else
+		_snprintf_s(status_line, sizeof(status_line), _TRUNCATE, "OFFLINE");
+	float st_w = measure_text_width(0.96f * s, status_line);
+	submit_text(viewport_w, viewport_h, px + pw - st_w - 14.0f * s, txt_y, 0.96f * s, status_line,
+		ok ? 0.48f : 0.96f, ok ? 0.96f : 0.78f, ok ? 0.72f : 0.38f, 0.98f);
 }

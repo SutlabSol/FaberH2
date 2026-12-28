@@ -11,7 +11,7 @@ import sys
 import zipfile
 from pathlib import Path
 
-VERSION = "0.8.0"
+VERSION = "0.15.0"
 ROOT = Path(__file__).resolve().parent
 OUT = ROOT / "build" / "windows"
 DIST = ROOT / "dist"
@@ -70,6 +70,14 @@ def build_launcher() -> None:
     if engine_src.is_file():
         shutil.copy2(engine_src, OUT / "faberh2_engine.exe")
         print("Staged engine:", OUT / "faberh2_engine.exe")
+
+    ui_src = ROOT / "assets" / "ui"
+    if ui_src.is_dir():
+        ui_dst = OUT / "assets" / "ui"
+        ui_dst.mkdir(parents=True, exist_ok=True)
+        for png in ui_src.glob("*.png"):
+            shutil.copy2(png, ui_dst / png.name)
+        print("Staged UI assets:", ui_dst)
 
     print("OK:", exe, f"v{VERSION}")
 

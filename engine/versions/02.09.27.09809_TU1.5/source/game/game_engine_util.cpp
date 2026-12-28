@@ -960,7 +960,12 @@ static long parse_multiplayer_string_token(wchar_t const *token, long token_leng
 			characters_written = available_characters_to_write;
 		}
 	}
+#ifdef OPENH2_NATIVE
+	/* port: status text can be formatted without an event. */
+	else if (ustrncmp(L"#cause_team_opponent_score", token, token_length) == 0 && event_data && game_engine_has_teams())
+#else
 	else if (ustrncmp(L"#cause_team_opponent_score", token, token_length) == 0 && game_engine_has_teams())
+#endif
 	{
 		c_static_wchar_string<256> score_buffer;
 		long best_enemy_team_score = LONG_MIN;

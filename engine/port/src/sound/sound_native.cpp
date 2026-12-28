@@ -15,6 +15,7 @@
 #include "cseries/cseries_windows.h"
 #include "cache/cache_files.h"
 #include "cache/sound_cache.h"
+#include "port/cache_safety_helpers.h"
 #include "port/mcc_content.h"
 #include "port/port_runtime.h"
 #include "sound/game_sound_definitions.h"
@@ -37,6 +38,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <algorithm>
+#include <exception>
 #include <vector>
 
 /* Native Win32 audio backend replacing the 8 Xbox DirectSound files.
@@ -1515,8 +1517,10 @@ static void decode_chunk_into_slot(
 	out_slot.channels = (encoding == _sound_encoding_stereo) ? 2u : 1u;
 	out_slot.frame_pos = 0.0;
 
-	if (!raw_data || byte_size == 0) return;
+	if (!raw_data || !oh2_safe_audio_chunk_bytes(byte_size)) return;
 
+	try
+	{
 	uint8_t const *bytes = (uint8_t const *)raw_data;
 
 	if (mcc_info && mcc_info->mcc_compression != 0u)
@@ -1711,6 +1715,13 @@ static void decode_chunk_into_slot(
 			out_slot.pcm[i] = (int16_t)be;
 		}
 		out_slot.frame_count = frames;
+	}
+	}
+	catch (std::exception const &ex)
+	{
+		port_log("audio: caught C++ exception decoding chunk (%u bytes): %s", byte_size, ex.what());
+		out_slot.pcm.clear();
+		out_slot.frame_count = 0;
 	}
 }
 

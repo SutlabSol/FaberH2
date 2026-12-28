@@ -141,6 +141,7 @@ void oh2_config_defaults(oh2_user_settings *out)
 	out->listen_port = 0;
 	out->utility_drive_cache = true;
 	out->tu15_mp_balance = true;
+	out->classic_superbounce = false;
 	out->debug_console = false;
 	oh2_kbm_bindings_defaults(&out->kbm_bindings);
 	for (int i = 0; i < k_oh2_controller_slot_count; i++)
@@ -235,6 +236,10 @@ bool oh2_config_parse_string(char const *toml_text, oh2_user_settings *io_settin
 			else if (key == "utility_drive_cache") parse_bool(val, &io_settings->utility_drive_cache);
 			else if (key == "tu15_mp_balance") parse_bool(val, &io_settings->tu15_mp_balance);
 		}
+		else if (section == "physics")
+		{
+			if (key == "classic_superbounce") parse_bool(val, &io_settings->classic_superbounce);
+		}
 		else if (section == "debug")
 		{
 			if (key == "debug_console") parse_bool(val, &io_settings->debug_console);
@@ -311,6 +316,8 @@ std::string oh2_config_serialize(oh2_user_settings const &in)
 		"ffmpeg_path = \"%s\"\n"
 		"utility_drive_cache = %s\n"
 		"tu15_mp_balance = %s\n\n"
+		"[physics]\n"
+		"classic_superbounce = %s\n\n"
 		"[debug]\n"
 		"debug_console = %s\n",
 		s.width, s.height,
@@ -339,6 +346,7 @@ std::string oh2_config_serialize(oh2_user_settings const &in)
 		escape_toml(s.ffmpeg_path).c_str(),
 		s.utility_drive_cache ? "true" : "false",
 		s.tu15_mp_balance ? "true" : "false",
+		s.classic_superbounce ? "true" : "false",
 		s.debug_console ? "true" : "false");
 
 	std::string out(buf);
@@ -441,6 +449,7 @@ void oh2_config_apply_to_port_config(oh2_user_settings const &s, port_config *cf
 	if (!cfg->ffmpeg_path[0] && s.ffmpeg_path[0]) copy_str(cfg->ffmpeg_path, sizeof(cfg->ffmpeg_path), s.ffmpeg_path);
 	cfg->utility_drive_cache = s.utility_drive_cache;
 	cfg->tu15_mp_balance = s.tu15_mp_balance;
+	cfg->classic_superbounce = s.classic_superbounce;
 	cfg->kbm_bindings = s.kbm_bindings;
 	for (int i = 0; i < k_oh2_controller_slot_count; i++)
 	{
@@ -480,6 +489,7 @@ void oh2_config_capture_from_port_config(port_config const *cfg, oh2_user_settin
 	copy_str(out->ffmpeg_path, sizeof(out->ffmpeg_path), cfg->ffmpeg_path);
 	out->utility_drive_cache = cfg->utility_drive_cache;
 	out->tu15_mp_balance = cfg->tu15_mp_balance;
+	out->classic_superbounce = cfg->classic_superbounce;
 	out->kbm_bindings = cfg->kbm_bindings;
 	for (int i = 0; i < k_oh2_controller_slot_count; i++)
 	{

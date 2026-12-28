@@ -62,6 +62,9 @@ class c_screen_gamertag_select : public c_screen_with_menu
 {
 public:
 	c_screen_gamertag_select(e_user_interface_channel channel, e_window_index window_index, short controller_mask);
+#ifdef OPENH2_NATIVE
+	virtual void post_initialize();
+#endif
 	virtual void update();
 	virtual bool handle_event(s_event_record *event);
 	virtual c_screen_widget *(*get_load_function())(c_screen_widget_setup_parameters *)

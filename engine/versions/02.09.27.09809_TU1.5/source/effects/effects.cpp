@@ -58,6 +58,9 @@
 #include "tag_files/tag_group_tags.h"
 #include "tag_files/tag_groups.h"
 #include "units/units.h"
+#ifdef OPENH2_NATIVE
+#include "port/cache_safety_helpers.h"
+#endif
 
 /* ---------- constants */
 
@@ -740,6 +743,16 @@ long effect_new_from_point_vector(long definition_index, real_point3d const *poi
 
 	if (definition_index != NONE && point)
 	{
+#ifdef OPENH2_NATIVE
+		/* port: reject invalid effect tag or non-finite input vectors before spawning effect */
+		if (!tag_try_and_get_unsafe(EFFECT_DEFINITION_TAG, definition_index) ||
+			!oh2_safe_finite_vec3(point->x, point->y, point->z, 1e6f) ||
+			(forward && !oh2_safe_finite_vec3(forward->i, forward->j, forward->k, 1e6f)) ||
+			(normal && !oh2_safe_finite_vec3(normal->i, normal->j, normal->k, 1e6f)))
+		{
+			return effect_index;
+		}
+#endif
 		long effect_vector_count = k_common_effect_vector_count;
 		s_effect_vector effect_vectors[k_common_effect_vector_count + 1];
 
@@ -748,7 +761,11 @@ long effect_new_from_point_vector(long definition_index, real_point3d const *poi
 		if (match_all_markers == _match_all_markers)
 		{
 			effect_vectors[k_common_effect_vector_count].position = *point;
+#ifdef OPENH2_NATIVE
+			effect_vectors[k_common_effect_vector_count].forward = forward ? *forward : *global_forward3d;
+#else
 			effect_vectors[k_common_effect_vector_count].forward = *forward;
+#endif
 			effect_vectors[k_common_effect_vector_count].name = _string_id_any;
 			effect_vector_count++;
 		}
@@ -2825,7 +2842,17 @@ static void effect_generate_part(effect_datum const *effect, effect_part_definit
 				part_definition->velocity_cone_angle,
 				part_definition->a_scales,
 				part_definition->b_scales);
+#ifdef OPENH2_NATIVE
+			/* port: guard invalid decal tag or non-finite cast vectors from effect parts */
+			if (part_definition->reference.index != NONE && world_point != NULL &&
+				oh2_safe_finite_vec3(world_point->x, world_point->y, world_point->z, 1e6f) &&
+				oh2_safe_finite_vec3(cast_vector.i, cast_vector.j, cast_vector.k, 1e6f))
+			{
+				decal_new(part_definition->reference.index, world_point, &cast_vector, _real_random_range(get_local_random_seed_address(), NULL, THIS_FILE, 3544, part_definition->radius_modifier_lower_bound, part_definition->radius_modifier_upper_bound), false, NONE, NULL, g_effect_creation_collision);
+			}
+#else
 			decal_new(part_definition->reference.index, world_point, &cast_vector, _real_random_range(get_local_random_seed_address(), NULL, THIS_FILE, 3544, part_definition->radius_modifier_lower_bound, part_definition->radius_modifier_upper_bound), false, NONE, NULL, g_effect_creation_collision);
+#endif
 		}
 		break;
 	case COLONY_DEFINITION_TAG:

@@ -9,6 +9,11 @@
 #include "physics/havok_vehicle_physics_definitions.h"
 #include "physics/physics_model_definitions.h"
 #include "tag_files/tag_groups.h"
+#ifdef OPENH2_NATIVE
+#include "cache/cache_files.h"
+#include "cache/cache_file_tag_blocks.h"
+#include "port/mcc_content.h"
+#endif
 
 /* ---------- constants */
 
@@ -97,6 +102,45 @@ bool havok_vehicle_physics_has_suspension(s_havok_vehicle_physics_definition con
 
 	return has_suspension;
 }
+
+#ifdef OPENH2_NATIVE
+/* port: check the point and phantom blocks while they still describe authored data. */
+bool havok_vehicle_physics_definition_valid(s_havok_vehicle_physics_definition const *physics, void const *base, long size)
+{
+	unsigned long first = (unsigned long)(physics + 1) - (unsigned long)base;
+	auto valid_block = [base, size, first](tag_block const &block, unsigned long element_size)
+	{
+		if (!block.count)
+			return true;
+		unsigned long offset = (unsigned long)block.address - (unsigned long)base;
+		return block.count > 0 && block.address && !(offset % sizeof(long)) &&
+			offset >= first && offset < (unsigned long)size &&
+			(unsigned long)block.count <= (size - offset) / element_size;
+	};
+
+	bool const mcc = mcc_content_is_active();
+	if (physics->anti_gravity_points.count > k_maximum_anti_gravity_points_per_vehicle_physics_definition ||
+		physics->friction_points.count > k_maximum_friction_points_per_vehicle_physics_definition ||
+		!(valid_block(physics->anti_gravity_points, sizeof(s_anti_gravity_point_definition)) ||
+			(mcc && cache_file_tag_block_valid<s_anti_gravity_point_definition>(physics->anti_gravity_points))) ||
+		!(valid_block(physics->friction_points, sizeof(s_friction_point_definition)) ||
+			(mcc && cache_file_tag_block_valid<s_friction_point_definition>(physics->friction_points))) ||
+		!(valid_block(physics->phantom_shapes, sizeof(s_vehicle_phantom_shape_definition)) ||
+			(mcc && cache_file_tag_block_valid<s_vehicle_phantom_shape_definition>(physics->phantom_shapes))))
+		return false;
+
+	if (physics->phantom_shapes.count)
+	{
+		if ((unsigned long)physics->phantom_shapes.address % alignof(s_vehicle_phantom_shape_definition))
+			return false;
+		s_vehicle_phantom_shape_definition const *shape =
+			TAG_BLOCK_GET_ELEMENT(&physics->phantom_shapes, 0, s_vehicle_phantom_shape_definition const);
+		if (shape->multisphere_count < 0 || shape->multisphere_count > k_maximum_multisphere_shapes_per_phantom_shape)
+			return false;
+	}
+	return true;
+}
+#endif
 
 void havok_vehicle_physics_definition_fixup(s_havok_vehicle_physics_definition *physics)
 {

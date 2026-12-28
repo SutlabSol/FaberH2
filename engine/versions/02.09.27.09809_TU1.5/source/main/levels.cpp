@@ -4,6 +4,12 @@
 #include "bitmaps/bitmap_group.h"
 #include "bitmaps/bitmaps.h"
 #include "cache/cache_files.h"
+#ifdef OPENH2_NATIVE
+/* port: verify level tables in loaded tag storage and enumerate installed MCC MP maps. */
+#include "cache/cache_file_tag_blocks.h"
+#include "port/mcc_content.h"
+#include <stdexcept>
+#endif
 #include "cache/texture_cache.h"
 #include "cseries/allocation.h"
 #include "cseries/cseries_errors.h"
@@ -166,6 +172,25 @@ bool levels_verify_downloaded_map_checksum(e_map_id id, unsigned long checksum)
 
 void levels_initialize_for_new_map(void)
 {
+#ifdef OPENH2_NATIVE
+	/* port: downloaded levels fill existing slots. Check both tables before
+	   patching slots or publishing either set of map handles. */
+	s_game_globals const *game_globals = scenario_get_game_globals();
+	if (!game_globals ||
+		!cache_file_tag_block_valid<s_runtime_levels_definition>(game_globals->runtime_levels) ||
+		!cache_file_tag_block_valid<s_ui_levels_definition>(game_globals->ui_levels))
+		throw std::runtime_error("Invalid level definitions");
+
+	s_runtime_levels_definition const *runtime = runtime_get_level_definitions();
+	if (runtime && (runtime->campaign_levels.count > k_maximum_campaign_levels ||
+		!cache_file_tag_block_valid<s_campaign_runtime_level_definition>(runtime->campaign_levels)))
+		throw std::runtime_error("Invalid campaign levels");
+
+	s_ui_levels_definition const *ui = ui_get_level_definitions();
+	if (ui && (ui->multiplayer_levels.count > k_maximum_multiplayer_levels ||
+		!cache_file_tag_block_valid<s_multiplayer_ui_level_definition>(ui->multiplayer_levels)))
+		throw std::runtime_error("Invalid multiplayer levels");
+#endif
 	data_make_valid(g_single_player_map_handles);
 	data_make_valid(g_multiplayer_map_handles);
 
@@ -595,8 +620,33 @@ e_map_id levels_get_default_multiplayer_map_id(void)
 	return map_id;
 }
 
+#ifdef OPENH2_NATIVE
+static s_multiplayer_ui_level_definition *mcc_synth_ui_level(e_map_id map_id)
+{
+	static s_multiplayer_ui_level_definition s_synth;
+	s_mcc_mp_map_info const *info = mcc_content_find_mp_map_by_id((int32_t)map_id);
+	if (!info) return NULL;
+	csmemset(&s_synth, 0, sizeof(s_synth));
+	s_synth.map_id = map_id;
+	s_synth.bitmap.group_tag = NONE;
+	s_synth.bitmap.index = NONE;
+	s_synth.sort_order = info->sort_order;
+	csstrnzcpy(s_synth.scenario_file, info->file_stem, sizeof(s_synth.scenario_file));
+	for (int lang = 0; lang < k_language_count; lang++)
+	{
+		mbstowcs(s_synth.name[lang], info->display_name, k_level_name_length - 1);
+		mbstowcs(s_synth.description[lang], info->description, k_level_description_length - 1);
+	}
+	return &s_synth;
+}
+#endif
+
 static s_multiplayer_ui_level_definition *levels_get_multiplayer_ui_level_internal(e_map_id map_id)
 {
+#ifdef OPENH2_NATIVE
+	if ((int32_t)map_id >= k_mcc_synthetic_map_id_base)
+		return mcc_synth_ui_level(map_id);
+#endif
 	s_ui_levels_definition *ui_level_definitions = ui_get_level_definitions();
 	s_multiplayer_ui_level_definition *result = NULL;
 

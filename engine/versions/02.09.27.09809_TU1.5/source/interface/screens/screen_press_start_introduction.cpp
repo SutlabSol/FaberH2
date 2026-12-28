@@ -25,6 +25,14 @@
 #include "networking/transport/transport.h"
 #include "saved_games/saved_game_files.h"
 #include "tag_files/tag_groups.h"
+#ifdef OPENH2_NATIVE
+#include "interface/user_interface_storage.h"
+#include "port/port_runtime.h"
+extern void oh2_faberlive_sync_profile_once(void);
+extern long oh2_faberlive_ensure_valid_profile_index(void);
+extern bool oh2_faberlive_has_account(void);
+static bool g_fl_auto_signin_attempted = false;
+#endif
 
 #include <xtl.h>
 
@@ -109,10 +117,31 @@ void c_screen_press_start_introduction::initialize(c_screen_widget_setup_paramet
 	user_interface_controller_sign_out_all();
 	attract_mode_reset_timer();
 	user_interface_dispose_all_active_ui_except_gameshell_and_game_error();
+#ifdef OPENH2_NATIVE
+	g_fl_auto_signin_attempted = false;
+#endif
 }
 
 void c_screen_press_start_introduction::update()
 {
+#ifdef OPENH2_NATIVE
+	if (!g_fl_auto_signin_attempted &&
+		!port_get_config()->xbox_authentic &&
+		!port_get_config()->test_menu &&
+		!get_current_animation_transitioning() &&
+		!user_interface_storage_io_in_progress() &&
+		!user_interface_active_on_channel_in_window(_user_interface_channel_gameshell_dialog, _console_window) &&
+		!user_interface_controller_is_player_profile_valid(_controller0))
+	{
+		oh2_faberlive_sync_profile_once();
+		if (oh2_faberlive_has_account() && oh2_faberlive_ensure_valid_profile_index() != NONE)
+		{
+			g_fl_auto_signin_attempted = true;
+			port_log("faberlive_profile: auto-signing in controller 0 from title screen");
+			user_interface_controller_sign_in(_controller0, false);
+		}
+	}
+#endif
 	if (!user_interface_active_on_channel_in_window(_user_interface_channel_gameshell_dialog, _console_window) &&
 		!get_current_animation_transitioning())
 	{

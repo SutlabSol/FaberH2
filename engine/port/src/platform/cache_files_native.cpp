@@ -289,9 +289,59 @@ void cache_files_dispose(void)
 
 bool cache_file_open(char const *scenario_name, void *void_header)
 {
-	if (mcc_content_is_active())
+	/* port: honor active map source selector (Standard / MCC / Custom) */
+	int src_mode = oh2_map_source_get();
+	if (src_mode == k_oh2_map_source_mcc && mcc_content_is_active())
+	{
+		/* port: keep full Xbox mainmenu.map for the UI shell when available instead of MCC's stripped stub. */
+		bool is_mainmenu = false;
+		if (scenario_name)
+		{
+			char const *tail = strrchr(scenario_name, '\\');
+			char const *ftail = strrchr(scenario_name, '/');
+			if (ftail > tail) tail = ftail;
+			tail = tail ? tail + 1 : scenario_name;
+			is_mainmenu = (_stricmp(tail, "mainmenu") == 0 || _stricmp(tail, "mainmenu.map") == 0);
+		}
+		if (is_mainmenu)
+		{
+			char xbox_mm_path[260] = "";
+			cache_file_get_path(scenario_name, xbox_mm_path, sizeof(xbox_mm_path));
+			bool have_xbox_mm = (xbox_mm_path[0] && GetFileAttributesA(xbox_mm_path) != INVALID_FILE_ATTRIBUTES);
+			if (!have_xbox_mm && xiso_is_mounted())
+			{
+				xiso_entry probe = {};
+				have_xbox_mm = xiso_find("d:\\maps\\mainmenu.map", &probe) && !probe.is_directory;
+			}
+			if (have_xbox_mm)
+			{
+				port_log("cache_file_open: keeping Xbox mainmenu.map shell instead of MCC stub");
+				src_mode = k_oh2_map_source_standard;
+			}
+		}
+	}
+	if (src_mode == k_oh2_map_source_mcc && mcc_content_is_active())
 	{
 		if (mcc_content_open_map(scenario_name, void_header))
+		{
+			_snprintf_s(g_load_display_name, sizeof(g_load_display_name), _TRUNCATE, "%s", scenario_name ? scenario_name : "");
+			g_load_bytes_read = 0;
+			g_load_est_bytes = 32ULL * 1024ULL * 1024ULL;
+			if (!vk_renderer_is_loading_active())
+				vk_renderer_loading_begin(g_load_display_name, "OPENING MCC MAP...");
+			else
+				vk_renderer_loading_update(g_load_display_name, 0.16f, "OPENING MCC MAP...");
+			return true;
+		}
+		port_log("cache_file_open: MCC loader failed for '%s'", scenario_name ? scenario_name : "<null>");
+		return false;
+	}
+	if (src_mode == k_oh2_map_source_standard && mcc_content_is_active())
+	{
+		/* Standard Xbox map path if present, otherwise fall back gracefully to active MCC pack. */
+		char test_path[260] = "";
+		cache_file_get_path(scenario_name, test_path, sizeof(test_path));
+		if (GetFileAttributesA(test_path) == INVALID_FILE_ATTRIBUTES && mcc_content_open_map(scenario_name, void_header))
 		{
 			_snprintf_s(g_load_display_name, sizeof(g_load_display_name), _TRUNCATE, "%s", scenario_name ? scenario_name : "");
 			g_load_bytes_read = 0;
@@ -302,8 +352,21 @@ bool cache_file_open(char const *scenario_name, void *void_header)
 				vk_renderer_loading_update(g_load_display_name, 0.16f, "OPENING MAP CACHE...");
 			return true;
 		}
-		port_log("cache_file_open: MCC loader failed for '%s'", scenario_name ? scenario_name : "<null>");
-		return false;
+	}
+	if (src_mode == k_oh2_map_source_custom)
+	{
+		oh2_custom_map_entry cm = {};
+		if (oh2_custom_map_manager_find_by_name(scenario_name, &cm) && cm.full_path[0])
+		{
+			s_cache_file_header *hdr = (s_cache_file_header *)void_header;
+			if (open_slot(&g_active_map, cm.full_path, hdr))
+			{
+				char const *dn = hdr ? hdr->name.get_string() : scenario_name;
+				port_set_current_map(dn);
+				_snprintf_s(g_load_display_name, sizeof(g_load_display_name), _TRUNCATE, "%s", dn ? dn : "");
+				return true;
+			}
+		}
 	}
 
 	char path[260] = "";

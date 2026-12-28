@@ -183,12 +183,22 @@ void hs_evaluate_begin_random(short function_index, long thread_index, bool init
 
 		for (*argument_count = 0; expression_index != NONE; (*argument_count)++)
 		{
+#ifdef OPENH2_NATIVE
+			/* port: the compiler permits one full word of arguments. */
+			if (*argument_count >= LONG_BITS)
+			{
+				hs_return(thread_index, 0);
+				return;
+			}
+#endif
 			expression_index = hs_syntax_get(expression_index)->next_node_index;
 		}
 
+#ifndef OPENH2_NATIVE
 		match_assert(HS_LIBRARY_INTERNAL_RUNTIME_H, 81, *argument_count<LONG_BITS);
+#endif
 #ifdef OPENH2_NATIVE
-		if (*argument_count <= 0 || *argument_count >= LONG_BITS)
+		if (*argument_count <= 0 || *argument_count > LONG_BITS)
 		{
 			hs_return(thread_index, 0);
 			return;
@@ -197,6 +207,14 @@ void hs_evaluate_begin_random(short function_index, long thread_index, bool init
 		csmemset(argument_evaluation_flags, 0, BIT_VECTOR_SIZE_IN_LONGS(*argument_count) * sizeof(unsigned long));
 	}
 
+#ifdef OPENH2_NATIVE
+	/* port: check the saved count on a resumed evaluation too. */
+	if (*argument_count < 1 || *argument_count > LONG_BITS)
+	{
+		hs_return(thread_index, 0);
+		return;
+	}
+#endif
 	random_argument_index = _random_range(get_random_seed_address(), "hs-begin-random", HS_LIBRARY_INTERNAL_RUNTIME_H, 86, 0, *argument_count);
 
 	for (argument_index = 0; argument_index < *argument_count; argument_index++)
