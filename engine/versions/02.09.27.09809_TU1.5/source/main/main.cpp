@@ -64,6 +64,10 @@
 #include "tag_files/tag_files_sync.h"
 #include "text/draw_string.h"
 #include "text/font_group.h"
+#ifdef OPENH2_NATIVE
+#include "game/players.h"
+#include "port/port_runtime.h"
+#endif
 
 /* ---------- constants */
 
@@ -301,8 +305,51 @@ static void main_loop_body(void)
 			game_update(game_ticks_elapsed, &game_seconds_elapsed);
 			network_send();
 			game_frame(game_seconds_elapsed);
+#ifdef OPENH2_NATIVE
+			{
+				port_config const *cfg = port_get_config();
+				bool const interp_on = (cfg && cfg->frame_interpolation && cfg->fps_cap != 30 && !cinematic_in_progress());
+				bool all_tp = interp_on;
+				long active_users = 0;
+				if (all_tp)
+				{
+					for (long u = 0; u < k_number_of_users; u++)
+					{
+						if (players_user_is_active(u))
+						{
+							active_users++;
+							if (director_get_perspective(u) != _director_perspective_third_person)
+							{
+								all_tp = false;
+								break;
+							}
+						}
+					}
+					if (active_users == 0) all_tp = false;
+				}
+				if (all_tp)
+				{
+					/* port: prevent 60+ FPS observer extrapolation from fighting 30Hz->60+Hz 3P vehicle interpolation */
+					if (game_ticks_elapsed > 0 || game_time_get() == 0)
+					{
+						/* port: pass accumulated tick time, not single render-frame dt, so 60-240 FPS 3P camera does not starve */
+						real const obs_dt = (game_ticks_elapsed > 0)
+							? ((real)game_ticks_elapsed * game_tick_length())
+							: world_seconds_elapsed;
+						director_update(obs_dt);
+						observer_update(obs_dt);
+					}
+				}
+				else
+				{
+					director_update(world_seconds_elapsed);
+					observer_update(world_seconds_elapsed);
+				}
+			}
+#else
 			director_update(world_seconds_elapsed);
 			observer_update(world_seconds_elapsed);
+#endif
 			rumble_update(world_seconds_elapsed);
 		}
 		else

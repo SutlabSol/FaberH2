@@ -84,6 +84,7 @@
 	X(vkCmdDraw) \
 	X(vkCmdDrawIndexed) \
 	X(vkCmdClearAttachments) \
+	X(vkCmdClearColorImage) \
 	X(vkCmdCopyBufferToImage) \
 	X(vkCmdCopyImageToBuffer) \
 	X(vkCmdBlitImage) \

@@ -28,6 +28,9 @@ struct port_config
 	bool test_walk;
 	bool test_grenade;
 	bool test_menu;
+	bool test_xbl;
+	bool test_browser;
+	bool test_browser_preview;
 	bool debug_console;
 	char game_mode[32];
 	long difficulty;
@@ -80,6 +83,7 @@ struct port_config
 	int network_compat_mode; /* 0 = retail (type 4 default), 1 = profile (type 3 fallback) */
 	bool utility_drive_cache;
 	bool tu15_mp_balance; /* true = Bungie TU1.5 v1.1 MP tag/netpoint balance (default); false = stock Xbox v1.0 */
+	bool live_population_share; /* true = send anonymous ~2 deg region ping; false = view-only */
 	bool xbox_authentic; /* true = authentic 2004 Xbox mode (keeps FaberLive profile sync isolated) */
 	bool show_options;
 	/* Per-player desktop bindings (outside Xbox profile saves) */

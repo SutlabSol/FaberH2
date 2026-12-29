@@ -100,8 +100,18 @@ void port_on_frame_presented(void)
 	static bool s_logged_halted_error = false;
 	static bool s_logged_map_loaded = false;
 	static bool s_launched_initial_map = false;
+	static bool s_test_browser_opened = false;
 
 	g_port_cfg.frames_presented++;
+	if (!s_test_browser_opened && g_port_cfg.test_browser && !g_port_cfg.xbox_authentic && g_port_cfg.frames_presented >= 28)
+	{
+		if (g_port_cfg.test_browser_preview)
+		{
+			oh2_browser_seed_test_preview_entries();
+		}
+		oh2_browser_set_visible(true);
+		s_test_browser_opened = true;
+	}
 	if (!g_port_cfg.debug_console)
 	{
 		extern bool g_terminal_render_enable;
@@ -508,7 +518,7 @@ bool port_translate_path_ex(char const *xbox_path, bool for_write, char *out_pat
 	{
 		while (*rest == '\\' || *rest == '/') rest++;
 		if (!is_safe_relative_subpath(rest)) return false;
-		if (!for_write && mcc_content_is_active())
+		if (!for_write && g_port_cfg.mcc_mode && mcc_content_is_active())
 		{
 			if (mcc_content_resolve_font_path(xbox_path, out_path, out_size))
 			{
@@ -543,6 +553,16 @@ bool port_translate_path_ex(char const *xbox_path, bool for_write, char *out_pat
 		if (nw < 0) { out_path[0] = '\0'; return false; }
 		for (char *p = out_path; *p; p++) { if (*p == '/') *p = '\\'; }
 		if (!path_is_within_root(out_path, root)) { out_path[0] = '\0'; return false; }
+		if (!for_write && !g_port_cfg.mcc_mode && mcc_content_is_active() &&
+			GetFileAttributesA(out_path) == INVALID_FILE_ATTRIBUTES)
+		{
+			char mcc_font[512] = "";
+			if (mcc_content_resolve_font_path(xbox_path, mcc_font, sizeof(mcc_font)))
+			{
+				_snprintf_s(out_path, out_size, _TRUNCATE, "%s", mcc_font);
+				if (out_is_game_volume) *out_is_game_volume = false;
+			}
+		}
 		return true;
 	}
 
@@ -1059,6 +1079,18 @@ int port_main(int argc, char **argv)
 		g_port_cfg.player_name[0] = '\0'; /* allow config.toml to override default before CLI */
 		oh2_config_apply_to_port_config(file_settings, &g_port_cfg);
 	}
+	else
+	{
+		g_port_cfg.live_population_share = true;
+	}
+	{
+		char env_pop[16] = "";
+		if (GetEnvironmentVariableA("HALO_POPULATION_OPT_OUT", env_pop, (DWORD)sizeof(env_pop)) > 0 &&
+			(strcmp(env_pop, "1") == 0 || _stricmp(env_pop, "true") == 0))
+		{
+			g_port_cfg.live_population_share = false;
+		}
+	}
 
 	bool cli_mcc_dir = false;
 	bool cli_game_dir = false;
@@ -1152,6 +1184,19 @@ int port_main(int argc, char **argv)
 		else if (strcmp(argv[i], "--test-menu") == 0)
 		{
 			g_port_cfg.test_menu = true;
+		}
+		else if (strcmp(argv[i], "--test-xbl") == 0)
+		{
+			g_port_cfg.test_xbl = true;
+		}
+		else if (strcmp(argv[i], "--test-browser") == 0)
+		{
+			g_port_cfg.test_browser = true;
+		}
+		else if (strcmp(argv[i], "--test-browser-preview") == 0)
+		{
+			g_port_cfg.test_browser = true;
+			g_port_cfg.test_browser_preview = true;
 		}
 		else if (strcmp(argv[i], "--debug-console") == 0)
 		{
@@ -1623,6 +1668,19 @@ int port_main(int argc, char **argv)
 	{
 		g_port_cfg.iso_path[0] = '\0';
 		port_log("Using extracted Xbox game directory: %s", g_port_cfg.game_dir);
+		if (!g_port_cfg.xbox_authentic && !mcc_content_is_active())
+		{
+			char detected[512] = "";
+			char const *mcc_cand = g_port_cfg.mcc_dir[0] ? g_port_cfg.mcc_dir : NULL;
+			if (!mcc_cand && mcc_content_auto_detect(detected, sizeof(detected)))
+			{
+				mcc_cand = detected;
+			}
+			if (mcc_cand && mcc_content_initialize(mcc_cand))
+			{
+				port_log("Dual-source MCC content active alongside Xbox game_dir: %s", mcc_content_get_root_dir());
+			}
+		}
 	}
 	else if (g_port_cfg.iso_path[0])
 	{

@@ -103,7 +103,11 @@ enum vk_world_extra_flags
 	VK_WEXTRA_PARTICLE_DISTORTION = 1u << 11,
 	VK_WEXTRA_SUN_VOLUME          = 1u << 12,
 	VK_WEXTRA_WATER_OCEAN         = 1u << 13,
-	VK_WEXTRA_FP_SCOPE_LCD        = 1u << 14
+	VK_WEXTRA_FP_SCOPE_LCD        = 1u << 14,
+	VK_WEXTRA_HOLOGRAM_BASE       = 1u << 15,
+	VK_WEXTRA_HOLOGRAM_OVERLAY    = 1u << 16,
+	VK_WEXTRA_ONE_CHANGE_COLOR    = 1u << 17,
+	VK_WEXTRA_TWO_CHANGE_COLOR    = 1u << 18
 };
 
 enum
@@ -286,7 +290,8 @@ void vk_texture_destroy(int handle);
 bool vk_renderer_supports_bc(void);
 void vk_renderer_begin_upload_batch(void);
 void vk_renderer_flush_uploads(void);
-void vk_renderer_set_loading_textures(int bg, int sp_fwd, int sp_rev, int sweep, int logos);
+void vk_renderer_set_loading_textures(int bg, int sp_fwd, int sp_rev, int sweep, int logos, int const tickers[5] = NULL);
+void vk_renderer_submit_ui_progress_loading(float progress, float elapsed_s, float alpha_scale, bool reset);
 void vk_renderer_loading_begin(char const *map_name, char const *stage);
 void vk_renderer_loading_update(char const *map_name, float progress, char const *stage);
 void vk_renderer_loading_mark_world_ready(void);

@@ -247,3 +247,9 @@ bool oh2_save_guard_verify_exact_size(uint64_t actual_size, uint64_t payload_siz
 	if (signature_size > UINT64_MAX - payload_size) return false;
 	return actual_size == payload_size + signature_size;
 }
+
+bool oh2_persistent_storage_write_args_valid(void const *buffer, unsigned long header_size, unsigned long buffer_size)
+{
+	(void)buffer;
+	return header_size <= buffer_size;
+}

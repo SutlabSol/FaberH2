@@ -310,9 +310,37 @@ bool oh2_run_first_launch_iso_setup(
 
 	char cap[128];
 	_snprintf_s(cap, sizeof(cap), _TRUNCATE, "FaberH2 v%s — First-Launch Setup", OPENH2_VERSION_STRING);
-	int choice = MessageBoxA(NULL, intro, cap, MB_OKCANCEL | MB_ICONINFORMATION);
+	bool xbox_auth = (port_get_config() && port_get_config()->xbox_authentic);
 
-	if (choice == IDOK)
+	int choice = IDYES;
+	if (xbox_auth)
+	{
+		/* Strict Xbox Authentic mode: Xbox ISO only, never fall back to MCC. */
+		char intro_auth[1024];
+		_snprintf_s(intro_auth, sizeof(intro_auth), _TRUNCATE,
+			"No extracted Halo 2 (Xbox) game files were found.\n\n"
+			"Xbox Authentic mode requires a Halo 2 (Xbox) ISO.\n"
+			"Files will be extracted once into:\n"
+			"  %s\n\n"
+			"Click OK to select your Halo 2 (Xbox) .iso file.",
+			default_dest_dir ? default_dest_dir : "game_data");
+		choice = (MessageBoxA(NULL, intro_auth, cap, MB_OKCANCEL | MB_ICONINFORMATION) == IDOK) ? IDYES : IDCANCEL;
+	}
+	else
+	{
+		char intro[1280];
+		_snprintf_s(intro, sizeof(intro), _TRUNCATE,
+			"No Halo 2 game files were found yet.\n\n"
+			"FaberH2 supports BOTH Halo 2 (Xbox) AND Halo: MCC (Halo 2 Classic):\n\n"
+			"  • YES  — Extract a Halo 2 (Xbox) .iso file once into:\n"
+			"           %s\n"
+			"  • NO   — Link an installed Halo: MCC (Halo 2 Classic) folder\n"
+			"  • CANCEL — Exit setup",
+			default_dest_dir ? default_dest_dir : "game_data");
+		choice = MessageBoxA(NULL, intro, cap, MB_YESNOCANCEL | MB_ICONINFORMATION);
+	}
+
+	if (choice == IDYES)
 	{
 		for (;;)
 		{
@@ -359,25 +387,68 @@ bool oh2_run_first_launch_iso_setup(
 		}
 	}
 
+	if (xbox_auth || choice == IDCANCEL)
+	{
+		return false;
+	}
+
+	/* Dual install: link Halo: MCC (Halo 2 Classic) either via auto-detect or file picker */
 	char detected_mcc[512] = "";
 	if (mcc_content_auto_detect(detected_mcc, sizeof(detected_mcc)))
 	{
 		char msg[1024];
 		_snprintf_s(msg, sizeof(msg), _TRUNCATE,
-			"Xbox ISO extraction was not completed.\n\n"
 			"An installed copy of Halo: MCC (Halo 2 Classic) was detected at:\n"
 			"  %s\n\n"
-			"Would you like to launch using MCC content instead?",
+			"Click YES to use this installation, or NO to browse manually.",
 			detected_mcc);
-		if (MessageBoxA(NULL, msg, cap, MB_YESNO | MB_ICONQUESTION) == IDYES)
+		int use_det = MessageBoxA(NULL, msg, cap, MB_YESNOCANCEL | MB_ICONQUESTION);
+		if (use_det == IDYES)
 		{
 			if (out_mcc_dir && out_mcc_dir_size > 0)
-			{
 				_snprintf_s(out_mcc_dir, out_mcc_dir_size, _TRUNCATE, "%s", detected_mcc);
-			}
 			return true;
+		}
+		if (use_det == IDCANCEL)
+		{
+			return false;
 		}
 	}
 
-	return false;
+	/* Manual MCC folder pick: user selects mainmenu.map (or any .map) inside h2_maps_win64_dx11\ */
+	for (;;)
+	{
+		char map_buf[512] = "";
+		OPENFILENAMEA ofn;
+		memset(&ofn, 0, sizeof(ofn));
+		ofn.lStructSize = sizeof(ofn);
+		ofn.hwndOwner = NULL;
+		ofn.lpstrFilter = "MCC Halo 2 Map (mainmenu.map;*.map)\0mainmenu.map;*.map\0All Files (*.*)\0*.*\0";
+		ofn.lpstrFile = map_buf;
+		ofn.nMaxFile = sizeof(map_buf);
+		ofn.lpstrTitle = "Select mainmenu.map inside Halo MCC\\halo2\\h2_maps_win64_dx11";
+		ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+		if (!GetOpenFileNameA(&ofn))
+		{
+			return false;
+		}
+		char *sl = strrchr(map_buf, '\\');
+		char *fsl = strrchr(map_buf, '/');
+		if (fsl > sl) sl = fsl;
+		if (sl) *sl = '\0';
+		char norm_mcc[512] = "";
+		mcc_strip_maps_subdir(map_buf, norm_mcc, sizeof(norm_mcc));
+		if (norm_mcc[0] && mcc_content_initialize(norm_mcc))
+		{
+			if (out_mcc_dir && out_mcc_dir_size > 0)
+				_snprintf_s(out_mcc_dir, out_mcc_dir_size, _TRUNCATE, "%s", norm_mcc);
+			return true;
+		}
+		if (MessageBoxA(NULL,
+			"Could not find Halo 2 Classic MCC files (h2_maps_win64_dx11\\mainmenu.map) in that folder.",
+			"FaberH2 — Invalid MCC Folder", MB_RETRYCANCEL | MB_ICONERROR) != IDRETRY)
+		{
+			return false;
+		}
+	}
 }

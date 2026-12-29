@@ -22,6 +22,9 @@
 #include "networking/online/online_xbox.h"
 #include "networking/online/voice_xbox.h"
 #include "saved_games/player_profile.h"
+#ifdef OPENH2_NATIVE
+#include "port/port_runtime.h"
+#endif
 
 /* ---------- constants */
 
@@ -156,6 +159,15 @@ void c_controller_sign_in_setup::sign_out(void (*completion_callback)(e_controll
 void c_controller_sign_in_setup::sign_out_confirm(e_ui_error confirmation_error, void (*completion_callback)(e_controller_index, bool))
 {
 	set_completion_callback(completion_callback);
+#ifdef OPENH2_NATIVE
+	if (!(port_get_config() && port_get_config()->xbox_authentic) &&
+		(confirmation_error == _ui_error_confirm_xbox_live_sign_out ||
+		 confirmation_error == _ui_error_xbox_live_sign_out_confirmation))
+	{
+		sign_out_confirmed(m_controller_index);
+		return;
+	}
+#endif
 	display_confirmation_dialog(
 		_user_interface_channel_gameshell_dialog,
 		_console_window,

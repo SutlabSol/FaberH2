@@ -377,6 +377,12 @@ void c_screen_custom_game_map_select::update()
 				bitmap_data *bitmap = (level_definition->bitmap.index != NONE)
 					? bitmap_group_try_and_get_bitmap(level_definition->bitmap.index, 0)
 					: NULL;
+#ifdef OPENH2_NATIVE
+				if (bitmap == NULL && mcc_content_is_active())
+				{
+					bitmap = const_cast<bitmap_data *>(mcc_content_get_mp_map_preview_bitmap((int32_t)datum->map_id));
+				}
+#endif
 				map_bitmap->set_bitmap(bitmap);
 			}
 			if (description_text != NULL)

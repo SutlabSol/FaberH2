@@ -12,6 +12,7 @@
 #include "shaders/postprocess_vert.spv.h"
 #include "shaders/postprocess_frag.spv.h"
 #include "shaders/shadow_depth_vert.spv.h"
+#include "shaders/loading_compose_frag.spv.h"
 
 #include "port/port_runtime.h"
 #include "port_version.h"
@@ -33,6 +34,10 @@ enum
 	k_max_ui_vertices = 65536 * 6,
 	k_max_world_vertices = 524288,
 	k_max_world_indices = 1572864,
+	k_loading_accum_w = 960,
+	k_loading_accum_h = 720,
+	k_loading_accum_tex_0 = -100,
+	k_loading_accum_tex_1 = -101,
 	k_shadow_map_size = 2048,
 	k_upload_staging_size = 32u * 1024u * 1024u,
 	k_default_win_w = 1280,
@@ -228,14 +233,35 @@ struct vk_state
 	DWORD last_loading_present_ms;
 	DWORD loading_start_ms;
 	DWORD loading_ready_ms;
+	DWORD loading_last_tick_ms;
 	float loading_last_progress;
+	float loading_visual_progress;
+	float loading_spinner_start_s;
 	float loading_fade_alpha;
 	bool loading_active;
 	bool loading_ready_to_finish;
+	bool loading_accum_reset;
+	bool loading_compose_pending;
+	int loading_accum_idx;
+	int loading_compose_cur_idx;
 	bool in_frame;
 	int loading_tex[5];
+	int loading_tickers[5];
 	char loading_map[128];
 	char loading_stage[128];
+	float loading_compose_pc[24];
+	VkImage loading_accum_img[2];
+	VkDeviceMemory loading_accum_mem[2];
+	VkImageView loading_accum_view[2];
+	VkFramebuffer loading_accum_fb[2];
+	VkDescriptorSet loading_accum_ui_desc[2];
+	VkRenderPass loading_accum_rp;
+	VkSampler loading_accum_sampler;
+	VkDescriptorSetLayout loading_compose_dsl;
+	VkDescriptorPool loading_compose_pool;
+	VkDescriptorSet loading_compose_sets[k_max_frames_in_flight];
+	VkPipelineLayout loading_compose_pl;
+	VkPipeline loading_compose_pipe;
 
 	VkInstance instance;
 	VkSurfaceKHR surface;
@@ -538,6 +564,7 @@ static LRESULT CALLBACK openh2_vk_wndproc(HWND hwnd, UINT msg, WPARAM wParam, LP
 		port_input_on_key((int)wParam, false, 0);
 		return 0;
 	case WM_CHAR:
+		if (oh2_browser_is_visible() && oh2_browser_on_char((unsigned int)wParam)) return 0;
 		if (wParam >= 32 && wParam < 127)
 		{
 			port_input_on_key(0, true, (unsigned int)wParam);
@@ -560,10 +587,32 @@ static LRESULT CALLBACK openh2_vk_wndproc(HWND hwnd, UINT msg, WPARAM wParam, LP
 	case WM_MOUSEMOVE:
 		if (!g_vk_state.mouse_captured)
 		{
+			float mx = (float)(short)LOWORD(lParam);
+			float my = (float)(short)HIWORD(lParam);
+			if (oh2_browser_is_visible())
+			{
+				oh2_browser_on_mouse_move(mx, my);
+				return 0;
+			}
 			port_input_on_mouse_move((short)LOWORD(lParam), (short)HIWORD(lParam));
 		}
 		return 0;
 	case WM_LBUTTONDOWN:
+		if (oh2_browser_is_visible())
+		{
+			static DWORD s_last_click_ms = 0;
+			static int s_last_click_x = -999, s_last_click_y = -999;
+			int cx = (short)LOWORD(lParam);
+			int cy = (short)HIWORD(lParam);
+			DWORD now = GetTickCount();
+			bool dbl = (now - s_last_click_ms <= GetDoubleClickTime()) &&
+				(abs(cx - s_last_click_x) <= 6) && (abs(cy - s_last_click_y) <= 6);
+			s_last_click_ms = dbl ? 0 : now;
+			s_last_click_x = cx;
+			s_last_click_y = cy;
+			oh2_browser_on_mouse_button(0, true, dbl, (float)cx, (float)cy);
+			return 0;
+		}
 		if (!g_vk_state.mouse_captured && !oh2_browser_is_visible() && !oh2_options_is_visible() && !port_input_is_ui_active())
 		{
 			port_config const *pcfg = port_get_config();
@@ -575,7 +624,14 @@ static LRESULT CALLBACK openh2_vk_wndproc(HWND hwnd, UINT msg, WPARAM wParam, LP
 		}
 		port_input_on_mouse_button(0, true);
 		return 0;
-	case WM_LBUTTONUP:   port_input_on_mouse_button(0, false); return 0;
+	case WM_LBUTTONUP:
+		if (oh2_browser_is_visible())
+		{
+			oh2_browser_on_mouse_button(0, false, false, (float)(short)LOWORD(lParam), (float)(short)HIWORD(lParam));
+			return 0;
+		}
+		port_input_on_mouse_button(0, false);
+		return 0;
 	case WM_RBUTTONDOWN: port_input_on_mouse_button(1, true); return 0;
 	case WM_RBUTTONUP:   port_input_on_mouse_button(1, false); return 0;
 	case WM_MBUTTONDOWN: port_input_on_mouse_button(2, true); return 0;
@@ -594,7 +650,10 @@ static LRESULT CALLBACK openh2_vk_wndproc(HWND hwnd, UINT msg, WPARAM wParam, LP
 		else if (xb == XBUTTON2) port_input_on_mouse_button(4, false);
 		return TRUE;
 	}
-	case WM_MOUSEWHEEL:  port_input_on_mouse_wheel(GET_WHEEL_DELTA_WPARAM(wParam)); return 0;
+	case WM_MOUSEWHEEL:
+		if (oh2_browser_is_visible() && oh2_browser_on_mouse_wheel(GET_WHEEL_DELTA_WPARAM(wParam))) return 0;
+		port_input_on_mouse_wheel(GET_WHEEL_DELTA_WPARAM(wParam));
+		return 0;
 	}
 	return DefWindowProcA(hwnd, msg, wParam, lParam);
 }
@@ -4320,7 +4379,9 @@ void vk_renderer_get_3d_stats(long *out_world_draws, long *out_world_tris, long 
 	if (out_sky_draws) *out_sky_draws = g_vk_state.last_sky_draws;
 }
 
-static void emit_loading_screen_overlay_quads(float fw, float fh, float progress, float elapsed_s, float alpha_scale, char const *map_name, char const *stage);
+static void emit_loading_screen_overlay_quads(float fw, float fh, float progress, float elapsed_s, float alpha_scale, char const *map_name, char const *stage, bool force_reset = false);
+static bool ensure_loading_accum_resources(void);
+static void record_loading_compose_pass(VkCommandBuffer cmd, uint32_t fi, int cur_idx, int bg, int sp0, int sp1, int sweep, float const pc_data[24]);
 
 void vk_renderer_get_window_size(uint32_t *out_w, uint32_t *out_h)
 {
@@ -4338,19 +4399,25 @@ static void record_world_draw_pass(VkCommandBuffer cmd, uint32_t frame_idx, uint
 		vk_world_draw_cmd const &dc = draws[i];
 		if (dc.params.is_first_person != first_person) continue;
 		int pm = dc.params.pipeline_mode;
+		bool is_holo_base = (dc.params.extra_flags & VK_WEXTRA_HOLOGRAM_BASE) != 0u;
+		bool is_holo_ov   = (dc.params.extra_flags & VK_WEXTRA_HOLOGRAM_OVERLAY) != 0u;
+		bool is_holo_any  = is_holo_base || is_holo_ov;
 		bool match = false;
 		if (pass_kind == 0) match = (pm == VK_WORLD_SKY_OPAQUE);
 		else if (pass_kind == 3) match = (pm == VK_WORLD_SKY || pm == VK_WORLD_SKY_PREMULT);
 		else if (pass_kind == 4) match = (pm == VK_WORLD_SKY_ADD);
-		else if (pass_kind == 1) match = (pm == VK_WORLD_OPAQUE || pm == VK_WORLD_OPAQUE_TWOSIDED || pm == VK_WORLD_ALPHA_TEST);
-		else if (pass_kind == 6) match = (pm == VK_WORLD_Z_PREPASS || pm == VK_WORLD_Z_PREPASS_TWOSIDED);
-		else if (pass_kind == 2) match = (pm == VK_WORLD_TRANSPARENT_ALPHA || pm == VK_WORLD_TRANSPARENT_ALPHA_TWOSIDED ||
+		else if (pass_kind == 1) match = !is_holo_any && (pm == VK_WORLD_OPAQUE || pm == VK_WORLD_OPAQUE_TWOSIDED || pm == VK_WORLD_ALPHA_TEST);
+		else if (pass_kind == 6) match = !is_holo_any && (pm == VK_WORLD_Z_PREPASS || pm == VK_WORLD_Z_PREPASS_TWOSIDED);
+		else if (pass_kind == 2) match = !is_holo_any && (pm == VK_WORLD_TRANSPARENT_ALPHA || pm == VK_WORLD_TRANSPARENT_ALPHA_TWOSIDED ||
 			pm == VK_WORLD_TRANSPARENT_PREMULT || pm == VK_WORLD_TRANSPARENT_PREMULT_TWOSIDED ||
 			pm == VK_WORLD_TRANSPARENT_ADD || pm == VK_WORLD_TRANSPARENT_ADD_TWOSIDED || pm == VK_WORLD_TRANSPARENT_MUL ||
 			pm == VK_WORLD_DECAL_ALPHA || pm == VK_WORLD_DECAL_ADD || pm == VK_WORLD_DECAL_MUL ||
 			pm == VK_WORLD_DECAL_DOUBLE_MUL || pm == VK_WORLD_DECAL_MAX);
-		else if (pass_kind == 7) match = (pm == VK_WORLD_BLOOM_ALPHA || pm == VK_WORLD_BLOOM_ALPHA_TWOSIDED);
+		else if (pass_kind == 7) match = !is_holo_any && (pm == VK_WORLD_BLOOM_ALPHA || pm == VK_WORLD_BLOOM_ALPHA_TWOSIDED);
 		else if (pass_kind == 5) match = (pm == VK_WORLD_FLARE_ADD);
+		else if (pass_kind == 8) match = is_holo_base && (pm == VK_WORLD_OPAQUE || pm == VK_WORLD_OPAQUE_TWOSIDED || pm == VK_WORLD_ALPHA_TEST);
+		else if (pass_kind == 9) match = is_holo_base && !(pm == VK_WORLD_OPAQUE || pm == VK_WORLD_OPAQUE_TWOSIDED || pm == VK_WORLD_ALPHA_TEST);
+		else if (pass_kind == 10) match = is_holo_ov;
 		if (!match) continue;
 
 		if (pm < 0 || pm >= VK_WORLD_PIPELINE_COUNT) pm = VK_WORLD_OPAQUE;
@@ -4492,9 +4559,22 @@ void vk_renderer_present(char const *map_name, long frame_number, char const *sc
 	/* Flush any batched texture uploads before recording/submitting graphics work */
 	vk_renderer_flush_uploads();
 
-	/* Keep the animated Halo 2 loading screen visible across first-frame upload warm-up, then
-	 * crossfade smoothly into the live scene (minimum 900 ms total + 350 ms fade in interactive play). */
-	if (frame_number > 0 && g_vk_state.loading_active)
+	/* Keep the animated Halo 2 loading screen visible across first-frame upload warm-up,
+	 * smoothly completing the Xbox sweep before crossfading into the live scene. */
+	char const *loading_shot_env = getenv("OH2_CAPTURE_LOADING_SHOT");
+	static bool s_captured_loading_shot = false;
+	bool do_loading_shot = (loading_shot_env && loading_shot_env[0] && !s_captured_loading_shot &&
+		frame_number == 12 && g_vk_state.loading_tex[0] >= VK_TEX_USER_FIRST);
+	if (do_loading_shot)
+	{
+		s_captured_loading_shot = true;
+		clear_queues();
+		g_vk_state.clear_color[0] = 0.0f;
+		g_vk_state.clear_color[1] = 0.0f;
+		g_vk_state.clear_color[2] = 0.0f;
+	}
+
+	if (!do_loading_shot && frame_number > 0 && g_vk_state.loading_active)
 	{
 		port_config const *pcfg_ld = port_get_config();
 		bool auto_run = (pcfg_ld && (pcfg_ld->headless || pcfg_ld->max_frames > 0 || (pcfg_ld->screenshot_path && pcfg_ld->screenshot_path[0])));
@@ -4512,45 +4592,81 @@ void vk_renderer_present(char const *map_name, long frame_number, char const *sc
 			DWORD now_ld = GetTickCount();
 			if (g_vk_state.loading_start_ms == 0) g_vk_state.loading_start_ms = now_ld;
 			DWORD elapsed_ms = now_ld - g_vk_state.loading_start_ms;
-			float alpha = 1.0f;
+			DWORD dt_ms = (g_vk_state.loading_last_tick_ms != 0 && now_ld >= g_vk_state.loading_last_tick_ms)
+				? (now_ld - g_vk_state.loading_last_tick_ms) : 16;
+			float dt_s = (float)dt_ms * 0.001f;
+			if (dt_s < 0.004f) dt_s = 0.004f;
+			if (dt_s > 0.10f) dt_s = 0.10f;
+
+			float target_p = g_vk_state.loading_ready_to_finish ? 1.0f : g_vk_state.loading_last_progress;
 			if (g_vk_state.loading_ready_to_finish)
 			{
-				DWORD const k_min_show_ms = 900;
-				DWORD const k_fade_ms = 350;
 				DWORD ready_elapsed = now_ld - g_vk_state.loading_ready_ms;
-				DWORD total_ready_wait = (elapsed_ms >= k_min_show_ms) ? 0 : (k_min_show_ms - elapsed_ms);
-				if (ready_elapsed > total_ready_wait)
+				DWORD finish_dur = (elapsed_ms >= 1300) ? 650 : (1300 - elapsed_ms);
+				if (finish_dur < 650) finish_dur = 650;
+				float ramp = (float)ready_elapsed / (float)finish_dur;
+				if (ramp > 1.0f) ramp = 1.0f;
+				float max_step = dt_s * 1.15f;
+				float desired = g_vk_state.loading_visual_progress + max_step;
+				if (ramp >= 1.0f) desired = 1.0f;
+				if (desired > 1.0f) desired = 1.0f;
+				g_vk_state.loading_visual_progress = desired;
+			}
+			else
+			{
+				float max_step = dt_s * 0.85f;
+				if (target_p > g_vk_state.loading_visual_progress)
 				{
-					DWORD fade_t = ready_elapsed - total_ready_wait;
-					if (fade_t >= k_fade_ms)
-					{
-						alpha = 0.0f;
-						g_vk_state.loading_active = false;
-						g_vk_state.loading_ready_to_finish = false;
-					}
-					else
-					{
-						alpha = 1.0f - (float)fade_t / (float)k_fade_ms;
-					}
+					float next_p = g_vk_state.loading_visual_progress + max_step;
+					g_vk_state.loading_visual_progress = (next_p < target_p) ? next_p : target_p;
+				}
+				if (!g_vk_state.queued_world_views.empty())
+				{
+					g_vk_state.loading_ready_to_finish = true;
+					g_vk_state.loading_ready_ms = now_ld;
+					g_vk_state.loading_last_progress = 1.0f;
 				}
 			}
-			else if (!g_vk_state.queued_world_views.empty())
+
+			float alpha = 1.0f;
+			if (g_vk_state.loading_ready_to_finish && g_vk_state.loading_visual_progress >= 0.98f)
 			{
-				g_vk_state.loading_ready_to_finish = true;
-				g_vk_state.loading_ready_ms = now_ld;
-				g_vk_state.loading_last_progress = 1.0f;
-				_snprintf_s(g_vk_state.loading_stage, sizeof(g_vk_state.loading_stage), _TRUNCATE, "READY");
+				static DWORD s_fade_start_ms = 0;
+				if (s_fade_start_ms == 0 || s_fade_start_ms < g_vk_state.loading_ready_ms)
+					s_fade_start_ms = now_ld;
+				DWORD fade_t = now_ld - s_fade_start_ms;
+				DWORD const k_fade_ms = 300;
+				if (fade_t >= k_fade_ms)
+				{
+					alpha = 0.0f;
+					g_vk_state.loading_active = false;
+					g_vk_state.loading_ready_to_finish = false;
+					s_fade_start_ms = 0;
+				}
+				else
+				{
+					alpha = 1.0f - (float)fade_t / (float)k_fade_ms;
+				}
 			}
 			g_vk_state.loading_fade_alpha = alpha;
 			if (alpha > 0.002f)
 			{
 				float fw = (float)(g_vk_state.swapchain_extent.width ? g_vk_state.swapchain_extent.width : k_default_win_w);
 				float fh = (float)(g_vk_state.swapchain_extent.height ? g_vk_state.swapchain_extent.height : k_default_win_h);
-				float prog = g_vk_state.loading_ready_to_finish ? 1.0f : g_vk_state.loading_last_progress;
-				emit_loading_screen_overlay_quads(fw, fh, prog, (float)elapsed_ms * 0.001f, alpha,
+				emit_loading_screen_overlay_quads(fw, fh, g_vk_state.loading_visual_progress, (float)elapsed_ms * 0.001f, alpha,
 					(map_name && map_name[0]) ? map_name : g_vk_state.loading_map, g_vk_state.loading_stage);
 			}
 		}
+	}
+
+	if (do_loading_shot)
+	{
+		float fw = (float)(g_vk_state.swapchain_extent.width ? g_vk_state.swapchain_extent.width : k_default_win_w);
+		float fh = (float)(g_vk_state.swapchain_extent.height ? g_vk_state.swapchain_extent.height : k_default_win_h);
+		g_vk_state.loading_spinner_start_s = 0.30f;
+		g_vk_state.loading_accum_reset = true;
+		g_vk_state.loading_last_tick_ms = GetTickCount() - 33;
+		emit_loading_screen_overlay_quads(fw, fh, 0.50f, 1.80f, 1.0f, map_name, "", false);
 	}
 
 	if (g_vk_state.swapchain == VK_NULL_HANDLE)
@@ -4729,6 +4845,7 @@ void vk_renderer_present(char const *map_name, long frame_number, char const *sc
 			{
 				vk_world_draw_cmd const &dc = sdraws[di];
 				if (!dc.params.casts_shadow || dc.params.is_first_person) continue;
+				if ((dc.params.extra_flags & (VK_WEXTRA_HOLOGRAM_BASE | VK_WEXTRA_HOLOGRAM_OVERLAY)) != 0u) continue;
 				if (dc.params.pipeline_mode != VK_WORLD_OPAQUE &&
 					dc.params.pipeline_mode != VK_WORLD_OPAQUE_TWOSIDED &&
 					dc.params.pipeline_mode != VK_WORLD_ALPHA_TEST) continue;
@@ -4902,10 +5019,13 @@ void vk_renderer_present(char const *map_name, long frame_number, char const *sc
 			g_vk.vkCmdSetScissor(cmd, 0, 1, &vsc);
 
 			int cur_pipe = -1;
-			record_world_draw_pass(cmd, fi, (uint32_t)vi, wvp_pass.draws, 6, false, cur_pipe); /* Transparent Z-Prepass */
-			record_world_draw_pass(cmd, fi, (uint32_t)vi, wvp_pass.draws, 2, false, cur_pipe); /* Transparent / Water / Camo / Decals */
-			record_world_draw_pass(cmd, fi, (uint32_t)vi, wvp_pass.draws, 7, false, cur_pipe); /* Bloom Alpha */
-			record_world_draw_pass(cmd, fi, (uint32_t)vi, wvp_pass.draws, 5, false, cur_pipe); /* Lens Flares */
+			record_world_draw_pass(cmd, fi, (uint32_t)vi, wvp_pass.draws, 8, false, cur_pipe);  /* Hologram Group Base Opaque */
+			record_world_draw_pass(cmd, fi, (uint32_t)vi, wvp_pass.draws, 9, false, cur_pipe);  /* Hologram Group Base Transparent */
+			record_world_draw_pass(cmd, fi, (uint32_t)vi, wvp_pass.draws, 10, false, cur_pipe); /* Hologram Group NV2A Overlay */
+			record_world_draw_pass(cmd, fi, (uint32_t)vi, wvp_pass.draws, 6, false, cur_pipe);  /* Transparent Z-Prepass */
+			record_world_draw_pass(cmd, fi, (uint32_t)vi, wvp_pass.draws, 2, false, cur_pipe);  /* Transparent / Water / Camo / Decals */
+			record_world_draw_pass(cmd, fi, (uint32_t)vi, wvp_pass.draws, 7, false, cur_pipe);  /* Bloom Alpha */
+			record_world_draw_pass(cmd, fi, (uint32_t)vi, wvp_pass.draws, 5, false, cur_pipe);  /* Lens Flares */
 
 			bool has_fp = false;
 			for (auto const &dc : wvp_pass.draws)
@@ -4973,6 +5093,107 @@ void vk_renderer_present(char const *map_name, long frame_number, char const *sc
 		g_vk.vkCmdPushConstants(cmd, g_vk_state.post_pipeline_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(ppc), &ppc);
 		g_vk.vkCmdDraw(cmd, 3, 1, 0, 0);
 		g_vk.vkCmdEndRenderPass(cmd);
+	}
+
+	/* Authentic Halo 2 Xbox loading screen compose pass (with 4-tap radial zoom-blur accumulation) */
+	if (g_vk_state.loading_compose_pending)
+	{
+		if (do_loading_shot)
+		{
+			/* Warm up 12 frames from p=0.20 -> p=0.50 so the radial zoom-blur trail is authentic */
+			float fw_s = (float)(g_vk_state.swapchain_extent.width ? g_vk_state.swapchain_extent.width : k_default_win_w);
+			float fh_s = (float)(g_vk_state.swapchain_extent.height ? g_vk_state.swapchain_extent.height : k_default_win_h);
+			int bg_h = g_vk_state.loading_tex[0];
+			int sp0_h = g_vk_state.loading_tex[1];
+			int sp1_h = g_vk_state.loading_tex[2];
+			int sw_h = g_vk_state.loading_tex[3];
+			int cur = g_vk_state.loading_accum_idx;
+			for (int step = 0; step < 12; step++)
+			{
+				float t = (float)step / 11.0f;
+				float p = 0.20f + 0.30f * t;
+				float el = 0.90f + 0.90f * t;
+				float fade = 1.0f - p * p;
+				float tp = 2.0f * p - 1.0f;
+				float tf = 1.0f - tp * tp;
+				float blue_boost = tf * tf * 0.66f;
+				float final_scale = 1.0f - (p * p * p - 0.25f);
+				if (final_scale < 0.0f) final_scale = 0.0f;
+				if (final_scale > 1.0f) final_scale = 1.0f;
+				float bg_w = (float)(g_vk_state.textures[bg_h].width > 0 ? g_vk_state.textures[bg_h].width : 1024);
+				float bg_hpx = (float)(g_vk_state.textures[bg_h].height > 0 ? g_vk_state.textures[bg_h].height : 512);
+				float sw_w = (sw_h >= VK_TEX_USER_FIRST && g_vk_state.textures[sw_h].width > 0) ? (float)g_vk_state.textures[sw_h].width : 2048.0f;
+				float sp_w = (sp0_h >= VK_TEX_USER_FIRST && g_vk_state.textures[sp0_h].width > 0) ? (float)g_vk_state.textures[sp0_h].width : 512.0f;
+				float sp_hpx = (sp0_h >= VK_TEX_USER_FIRST && g_vk_state.textures[sp0_h].height > 0) ? (float)g_vk_state.textures[sp0_h].height : 512.0f;
+				float pc_step[24] = {};
+				pc_step[0] = p; pc_step[1] = fade; pc_step[2] = blue_boost; pc_step[3] = final_scale;
+				pc_step[4] = (640.0f / bg_w) < 1.0f ? (640.0f / bg_w) : 1.0f;
+				pc_step[5] = (480.0f / bg_hpx) < 1.0f ? (480.0f / bg_hpx) : 1.0f;
+				pc_step[6] = (1.0f - p) * (640.0f / sw_w);
+				pc_step[7] = 640.0f / sw_w;
+				float sp_start = 0.30f;
+				for (int si = 0; si < 3; si++)
+				{
+					float sp_ph = (el > sp_start) ? (el - sp_start) : 0.0f;
+					float ramp = (float)si * 0.5f + sp_start * 1.1f;
+					if (ramp > 0.0f)
+					{
+						if (ramp >= sp_ph) sp_ph = powf(sp_ph / ramp, 2.0f);
+						else sp_ph = (sp_ph - ramp) / ramp * 2.0f + 1.0f;
+					}
+					else sp_ph *= 2.0f;
+					pc_step[8 + si] = sp_ph * (6.2831853f / 15.0f) * ((float)si + 1.0f) * 1.1f;
+					pc_step[12 + si] = -sp_ph * (6.2831853f / 10.0f) * ((float)si + 1.0f) * 1.1f;
+					float denom = (1.0f - p * 0.7f);
+					if (denom < 0.3f) denom = 0.3f;
+					pc_step[16 + si] = (0.8f * 0.9f) / denom / (2.0f * p * (float)si + 1.0f);
+				}
+				float decay = (step == 0) ? 0.0f : 0.70f;
+				pc_step[11] = decay;
+				pc_step[15] = sp_w / 640.0f;
+				pc_step[19] = sp_hpx / 480.0f;
+				float asp = g_vk_state.ui_pillarbox ? 1.0f : ((fw_s / fh_s) / (4.0f / 3.0f));
+				if (asp < 1.0f) asp = 1.0f;
+				pc_step[20] = 0.05f;
+				pc_step[21] = asp;
+				pc_step[22] = (decay > 0.001f) ? ((1.0f - decay) / 0.30f) : 1.0f;
+				pc_step[23] = 1.0f;
+				record_loading_compose_pass(cmd, fi, cur, bg_h, sp0_h, sp1_h, sw_h, pc_step);
+				/* Barrier so next warm-up step reads cur cleanly */
+				if (step < 11)
+				{
+					VkMemoryBarrier mb = {};
+					mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+					mb.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+					mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+					g_vk.vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+						VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
+				}
+				cur ^= 1;
+			}
+			/* Point final queued quad at the last written accum buffer */
+			int last_written = cur ^ 1;
+			for (size_t qi = 0; qi < g_vk_state.queued_quads.size(); qi++)
+			{
+				if (g_vk_state.queued_quads[qi].tex0_handle == k_loading_accum_tex_0 ||
+					g_vk_state.queued_quads[qi].tex0_handle == k_loading_accum_tex_1)
+				{
+					g_vk_state.queued_quads[qi].tex0_handle = (last_written == 0) ? k_loading_accum_tex_0 : k_loading_accum_tex_1;
+				}
+			}
+			g_vk_state.loading_accum_idx = cur;
+		}
+		else
+		{
+			int cur = g_vk_state.loading_compose_cur_idx & 1;
+			record_loading_compose_pass(cmd, fi, cur,
+				g_vk_state.loading_tex[0], g_vk_state.loading_tex[1],
+				g_vk_state.loading_tex[2], g_vk_state.loading_tex[3],
+				g_vk_state.loading_compose_pc);
+			g_vk_state.loading_accum_idx = cur ^ 1;
+		}
+		g_vk_state.loading_compose_pending = false;
+		g_vk_state.loading_accum_reset = false;
 	}
 
 	/* Swapchain Render Pass: Post-Process Composite + Interleaved 2D UI & 3D UI Model Passes */
@@ -5084,7 +5305,12 @@ void vk_renderer_present(char const *map_name, long frame_number, char const *sc
 
 				int t0 = (q.tex0_handle >= 0 && q.tex0_handle < k_max_vk_textures && g_vk_state.textures[q.tex0_handle].in_use) ? q.tex0_handle : 0;
 				int t1 = (q.tex1_handle >= 0 && q.tex1_handle < k_max_vk_textures && g_vk_state.textures[q.tex1_handle].in_use) ? q.tex1_handle : 0;
-				VkDescriptorSet sets[2] = { g_vk_state.textures[t0].desc_set, g_vk_state.textures[t1].desc_set };
+				VkDescriptorSet ds0 = g_vk_state.textures[t0].desc_set;
+				if (q.tex0_handle == k_loading_accum_tex_0 && g_vk_state.loading_accum_ui_desc[0] != VK_NULL_HANDLE)
+					ds0 = g_vk_state.loading_accum_ui_desc[0];
+				else if (q.tex0_handle == k_loading_accum_tex_1 && g_vk_state.loading_accum_ui_desc[1] != VK_NULL_HANDLE)
+					ds0 = g_vk_state.loading_accum_ui_desc[1];
+				VkDescriptorSet sets[2] = { ds0, g_vk_state.textures[t1].desc_set };
 				g_vk.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, g_vk_state.pipeline_layout, 0, 2, sets, 0, NULL);
 
 				float vw = q.viewport_w > 1.0f ? q.viewport_w : 640.0f;
@@ -5200,6 +5426,10 @@ void vk_renderer_present(char const *map_name, long frame_number, char const *sc
 	{
 		capture_swapchain_bmp(img_index, screenshot_path);
 	}
+	else if (do_loading_shot && loading_shot_env && loading_shot_env[0])
+	{
+		capture_swapchain_bmp(img_index, loading_shot_env);
+	}
 
 	VkPresentInfoKHR pi = {};
 	pi.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
@@ -5257,13 +5487,380 @@ void vk_renderer_present(char const *map_name, long frame_number, char const *sc
 	}
 }
 
-void vk_renderer_set_loading_textures(int bg, int sp_fwd, int sp_rev, int sweep, int logos)
+void vk_renderer_set_loading_textures(int bg, int sp_fwd, int sp_rev, int sweep, int logos, int const tickers[5])
 {
 	g_vk_state.loading_tex[0] = bg;
 	g_vk_state.loading_tex[1] = sp_fwd;
 	g_vk_state.loading_tex[2] = sp_rev;
 	g_vk_state.loading_tex[3] = sweep;
 	g_vk_state.loading_tex[4] = logos;
+	for (int i = 0; i < 5; i++)
+	{
+		g_vk_state.loading_tickers[i] = tickers ? tickers[i] : 0;
+	}
+}
+
+static bool ensure_loading_accum_resources(void)
+{
+	if (g_vk_state.loading_compose_pipe != VK_NULL_HANDLE &&
+		g_vk_state.loading_accum_fb[0] != VK_NULL_HANDLE &&
+		g_vk_state.loading_accum_fb[1] != VK_NULL_HANDLE)
+	{
+		return true;
+	}
+	if (g_vk_state.device == VK_NULL_HANDLE || g_vk_state.cmd_pool == VK_NULL_HANDLE) return false;
+
+	if (g_vk_state.loading_accum_sampler == VK_NULL_HANDLE)
+	{
+		VkSamplerCreateInfo sci = {};
+		sci.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+		sci.magFilter = VK_FILTER_LINEAR;
+		sci.minFilter = VK_FILTER_LINEAR;
+		sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+		sci.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+		sci.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+		sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+		sci.maxLod = 0.0f;
+		if (g_vk.vkCreateSampler(g_vk_state.device, &sci, NULL, &g_vk_state.loading_accum_sampler) != VK_SUCCESS)
+			return false;
+	}
+
+	if (g_vk_state.loading_accum_rp == VK_NULL_HANDLE)
+	{
+		VkAttachmentDescription att = {};
+		att.format = VK_FORMAT_R8G8B8A8_UNORM;
+		att.samples = VK_SAMPLE_COUNT_1_BIT;
+		att.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+		att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+		att.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+		att.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+		att.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+		att.finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+		VkAttachmentReference cref = { 0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL };
+		VkSubpassDescription sp = {};
+		sp.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+		sp.colorAttachmentCount = 1;
+		sp.pColorAttachments = &cref;
+
+		VkSubpassDependency deps[2] = {};
+		deps[0].srcSubpass = VK_SUBPASS_EXTERNAL;
+		deps[0].dstSubpass = 0;
+		deps[0].srcStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+		deps[0].dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+		deps[0].srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
+		deps[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+		deps[1].srcSubpass = 0;
+		deps[1].dstSubpass = VK_SUBPASS_EXTERNAL;
+		deps[1].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+		deps[1].dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+		deps[1].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+		deps[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+
+		VkRenderPassCreateInfo rpci = {};
+		rpci.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
+		rpci.attachmentCount = 1;
+		rpci.pAttachments = &att;
+		rpci.subpassCount = 1;
+		rpci.pSubpasses = &sp;
+		rpci.dependencyCount = 2;
+		rpci.pDependencies = deps;
+		if (g_vk.vkCreateRenderPass(g_vk_state.device, &rpci, NULL, &g_vk_state.loading_accum_rp) != VK_SUCCESS)
+			return false;
+	}
+
+	for (int i = 0; i < 2; i++)
+	{
+		if (g_vk_state.loading_accum_img[i] != VK_NULL_HANDLE) continue;
+		VkImageCreateInfo ici = {};
+		ici.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+		ici.imageType = VK_IMAGE_TYPE_2D;
+		ici.extent = { (uint32_t)k_loading_accum_w, (uint32_t)k_loading_accum_h, 1 };
+		ici.mipLevels = 1;
+		ici.arrayLayers = 1;
+		ici.format = VK_FORMAT_R8G8B8A8_UNORM;
+		ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+		ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+		ici.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+		ici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+		ici.samples = VK_SAMPLE_COUNT_1_BIT;
+		if (g_vk.vkCreateImage(g_vk_state.device, &ici, NULL, &g_vk_state.loading_accum_img[i]) != VK_SUCCESS)
+			return false;
+
+		VkMemoryRequirements mr = {};
+		g_vk.vkGetImageMemoryRequirements(g_vk_state.device, g_vk_state.loading_accum_img[i], &mr);
+		uint32_t mt = find_memory_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+		if (mt == UINT32_MAX) return false;
+		VkMemoryAllocateInfo mai = {};
+		mai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+		mai.allocationSize = mr.size;
+		mai.memoryTypeIndex = mt;
+		if (g_vk.vkAllocateMemory(g_vk_state.device, &mai, NULL, &g_vk_state.loading_accum_mem[i]) != VK_SUCCESS)
+			return false;
+		g_vk.vkBindImageMemory(g_vk_state.device, g_vk_state.loading_accum_img[i], g_vk_state.loading_accum_mem[i], 0);
+
+		VkImageViewCreateInfo ivci = {};
+		ivci.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+		ivci.image = g_vk_state.loading_accum_img[i];
+		ivci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+		ivci.format = VK_FORMAT_R8G8B8A8_UNORM;
+		ivci.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+		ivci.subresourceRange.levelCount = 1;
+		ivci.subresourceRange.layerCount = 1;
+		if (g_vk.vkCreateImageView(g_vk_state.device, &ivci, NULL, &g_vk_state.loading_accum_view[i]) != VK_SUCCESS)
+			return false;
+
+		VkFramebufferCreateInfo fbci = {};
+		fbci.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+		fbci.renderPass = g_vk_state.loading_accum_rp;
+		fbci.attachmentCount = 1;
+		fbci.pAttachments = &g_vk_state.loading_accum_view[i];
+		fbci.width = (uint32_t)k_loading_accum_w;
+		fbci.height = (uint32_t)k_loading_accum_h;
+		fbci.layers = 1;
+		if (g_vk.vkCreateFramebuffer(g_vk_state.device, &fbci, NULL, &g_vk_state.loading_accum_fb[i]) != VK_SUCCESS)
+			return false;
+	}
+
+	/* Transition both ping-pong accum images to SHADER_READ_ONLY_OPTIMAL and clear to black */
+	{
+		VkCommandBuffer rcmd = begin_one_shot();
+		VkClearColorValue zc = {};
+		VkImageSubresourceRange rng = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+		for (int i = 0; i < 2; i++)
+		{
+			transition_image_layout_subresource(rcmd, g_vk_state.loading_accum_img[i],
+				VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, 1, VK_IMAGE_ASPECT_COLOR_BIT);
+			g_vk.vkCmdClearColorImage(rcmd, g_vk_state.loading_accum_img[i], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &zc, 1, &rng);
+			transition_image_layout_subresource(rcmd, g_vk_state.loading_accum_img[i],
+				VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 1, 1, VK_IMAGE_ASPECT_COLOR_BIT);
+		}
+		end_one_shot(rcmd);
+	}
+
+	if (g_vk_state.loading_compose_dsl == VK_NULL_HANDLE)
+	{
+		VkDescriptorSetLayoutBinding binds[5] = {};
+		for (uint32_t b = 0; b < 5; b++)
+		{
+			binds[b].binding = b;
+			binds[b].descriptorCount = 1;
+			binds[b].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+			binds[b].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+		}
+		VkDescriptorSetLayoutCreateInfo dslci = {};
+		dslci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+		dslci.bindingCount = 5;
+		dslci.pBindings = binds;
+		if (g_vk.vkCreateDescriptorSetLayout(g_vk_state.device, &dslci, NULL, &g_vk_state.loading_compose_dsl) != VK_SUCCESS)
+			return false;
+	}
+
+	if (g_vk_state.loading_compose_pool == VK_NULL_HANDLE)
+	{
+		VkDescriptorPoolSize dps = {};
+		dps.type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+		dps.descriptorCount = 5 * k_max_frames_in_flight + 2;
+		VkDescriptorPoolCreateInfo dpci = {};
+		dpci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+		dpci.poolSizeCount = 1;
+		dpci.pPoolSizes = &dps;
+		dpci.maxSets = k_max_frames_in_flight + 2;
+		if (g_vk.vkCreateDescriptorPool(g_vk_state.device, &dpci, NULL, &g_vk_state.loading_compose_pool) != VK_SUCCESS)
+			return false;
+
+		VkDescriptorSetLayout ls[k_max_frames_in_flight] = {};
+		for (int i = 0; i < k_max_frames_in_flight; i++) ls[i] = g_vk_state.loading_compose_dsl;
+		VkDescriptorSetAllocateInfo dsai = {};
+		dsai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+		dsai.descriptorPool = g_vk_state.loading_compose_pool;
+		dsai.descriptorSetCount = k_max_frames_in_flight;
+		dsai.pSetLayouts = ls;
+		if (g_vk.vkAllocateDescriptorSets(g_vk_state.device, &dsai, g_vk_state.loading_compose_sets) != VK_SUCCESS)
+			return false;
+
+		VkDescriptorSetLayout ui_ls[2] = { g_vk_state.desc_set_layout, g_vk_state.desc_set_layout };
+		VkDescriptorSetAllocateInfo ui_dsai = {};
+		ui_dsai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+		ui_dsai.descriptorPool = g_vk_state.loading_compose_pool;
+		ui_dsai.descriptorSetCount = 2;
+		ui_dsai.pSetLayouts = ui_ls;
+		if (g_vk.vkAllocateDescriptorSets(g_vk_state.device, &ui_dsai, g_vk_state.loading_accum_ui_desc) != VK_SUCCESS)
+			return false;
+
+		for (int i = 0; i < 2; i++)
+		{
+			VkDescriptorImageInfo dii = {};
+			dii.sampler = g_vk_state.loading_accum_sampler;
+			dii.imageView = g_vk_state.loading_accum_view[i];
+			dii.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+			VkWriteDescriptorSet wds = {};
+			wds.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+			wds.dstSet = g_vk_state.loading_accum_ui_desc[i];
+			wds.dstBinding = 0;
+			wds.descriptorCount = 1;
+			wds.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+			wds.pImageInfo = &dii;
+			g_vk.vkUpdateDescriptorSets(g_vk_state.device, 1, &wds, 0, NULL);
+		}
+	}
+
+	if (g_vk_state.loading_compose_pl == VK_NULL_HANDLE)
+	{
+		VkPushConstantRange pcr = {};
+		pcr.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+		pcr.offset = 0;
+		pcr.size = 96;
+		VkPipelineLayoutCreateInfo plci = {};
+		plci.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+		plci.setLayoutCount = 1;
+		plci.pSetLayouts = &g_vk_state.loading_compose_dsl;
+		plci.pushConstantRangeCount = 1;
+		plci.pPushConstantRanges = &pcr;
+		if (g_vk.vkCreatePipelineLayout(g_vk_state.device, &plci, NULL, &g_vk_state.loading_compose_pl) != VK_SUCCESS)
+			return false;
+	}
+
+	if (g_vk_state.loading_compose_pipe == VK_NULL_HANDLE)
+	{
+		VkShaderModule vs = create_shader_module(k_postprocess_vert_spv, sizeof(k_postprocess_vert_spv));
+		VkShaderModule fs = create_shader_module(k_loading_compose_frag_spv, sizeof(k_loading_compose_frag_spv));
+		if (vs == VK_NULL_HANDLE || fs == VK_NULL_HANDLE)
+		{
+			if (vs != VK_NULL_HANDLE) g_vk.vkDestroyShaderModule(g_vk_state.device, vs, NULL);
+			if (fs != VK_NULL_HANDLE) g_vk.vkDestroyShaderModule(g_vk_state.device, fs, NULL);
+			return false;
+		}
+		VkPipelineShaderStageCreateInfo stages[2] = {};
+		stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+		stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+		stages[0].module = vs;
+		stages[0].pName = "main";
+		stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+		stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+		stages[1].module = fs;
+		stages[1].pName = "main";
+
+		VkPipelineVertexInputStateCreateInfo vi = {};
+		vi.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+		VkPipelineInputAssemblyStateCreateInfo ia = {};
+		ia.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
+		ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+		VkPipelineViewportStateCreateInfo vp = {};
+		vp.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
+		vp.viewportCount = 1;
+		vp.scissorCount = 1;
+		VkDynamicState dyn_states[2] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
+		VkPipelineDynamicStateCreateInfo dyn = {};
+		dyn.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
+		dyn.dynamicStateCount = 2;
+		dyn.pDynamicStates = dyn_states;
+		VkPipelineRasterizationStateCreateInfo rs = {};
+		rs.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+		rs.polygonMode = VK_POLYGON_MODE_FILL;
+		rs.cullMode = VK_CULL_MODE_NONE;
+		rs.frontFace = VK_FRONT_FACE_CLOCKWISE;
+		rs.lineWidth = 1.0f;
+		VkPipelineMultisampleStateCreateInfo ms = {};
+		ms.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
+		ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+		VkPipelineColorBlendAttachmentState att = {};
+		att.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+		att.blendEnable = VK_FALSE;
+		VkPipelineColorBlendStateCreateInfo cb = {};
+		cb.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
+		cb.attachmentCount = 1;
+		cb.pAttachments = &att;
+		VkPipelineDepthStencilStateCreateInfo ds = {};
+		ds.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
+
+		VkGraphicsPipelineCreateInfo gpci = {};
+		gpci.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+		gpci.stageCount = 2;
+		gpci.pStages = stages;
+		gpci.pVertexInputState = &vi;
+		gpci.pInputAssemblyState = &ia;
+		gpci.pViewportState = &vp;
+		gpci.pDynamicState = &dyn;
+		gpci.pRasterizationState = &rs;
+		gpci.pMultisampleState = &ms;
+		gpci.pColorBlendState = &cb;
+		gpci.pDepthStencilState = &ds;
+		gpci.layout = g_vk_state.loading_compose_pl;
+		gpci.renderPass = g_vk_state.loading_accum_rp;
+		VkResult res = g_vk.vkCreateGraphicsPipelines(g_vk_state.device, VK_NULL_HANDLE, 1, &gpci, NULL, &g_vk_state.loading_compose_pipe);
+		g_vk.vkDestroyShaderModule(g_vk_state.device, vs, NULL);
+		g_vk.vkDestroyShaderModule(g_vk_state.device, fs, NULL);
+		if (res != VK_SUCCESS) return false;
+	}
+	return true;
+}
+
+static void record_loading_compose_pass(VkCommandBuffer cmd, uint32_t fi, int cur_idx, int bg, int sp0, int sp1, int sweep, float const pc_data[24])
+{
+	int prev_idx = cur_idx ^ 1;
+	auto safe_tex = [](int h) -> int {
+		return (h >= VK_TEX_USER_FIRST && h < k_max_vk_textures && g_vk_state.textures[h].in_use) ? h : VK_TEX_BLACK;
+	};
+	int tex_ids[4] = { safe_tex(bg), safe_tex(sp0), safe_tex(sp1), safe_tex(sweep) };
+	VkDescriptorImageInfo diis[5] = {};
+	VkWriteDescriptorSet wds[5] = {};
+	for (int b = 0; b < 4; b++)
+	{
+		diis[b].sampler = g_vk_state.textures[tex_ids[b]].sampler;
+		diis[b].imageView = g_vk_state.textures[tex_ids[b]].view;
+		diis[b].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+	}
+	diis[4].sampler = g_vk_state.loading_accum_sampler;
+	diis[4].imageView = g_vk_state.loading_accum_view[prev_idx];
+	diis[4].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+	for (uint32_t b = 0; b < 5; b++)
+	{
+		wds[b].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+		wds[b].dstSet = g_vk_state.loading_compose_sets[fi];
+		wds[b].dstBinding = b;
+		wds[b].descriptorCount = 1;
+		wds[b].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+		wds[b].pImageInfo = &diis[b];
+	}
+	g_vk.vkUpdateDescriptorSets(g_vk_state.device, 5, wds, 0, NULL);
+
+	VkRenderPassBeginInfo lrp = {};
+	lrp.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+	lrp.renderPass = g_vk_state.loading_accum_rp;
+	lrp.framebuffer = g_vk_state.loading_accum_fb[cur_idx];
+	lrp.renderArea.extent = { (uint32_t)k_loading_accum_w, (uint32_t)k_loading_accum_h };
+	g_vk.vkCmdBeginRenderPass(cmd, &lrp, VK_SUBPASS_CONTENTS_INLINE);
+
+	VkViewport lvp = {};
+	lvp.width = (float)k_loading_accum_w;
+	lvp.height = (float)k_loading_accum_h;
+	lvp.minDepth = 0.0f;
+	lvp.maxDepth = 1.0f;
+	VkRect2D lsc = {};
+	lsc.extent = { (uint32_t)k_loading_accum_w, (uint32_t)k_loading_accum_h };
+	g_vk.vkCmdSetViewport(cmd, 0, 1, &lvp);
+	g_vk.vkCmdSetScissor(cmd, 0, 1, &lsc);
+	g_vk.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, g_vk_state.loading_compose_pipe);
+	g_vk.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, g_vk_state.loading_compose_pl, 0, 1, &g_vk_state.loading_compose_sets[fi], 0, NULL);
+	g_vk.vkCmdPushConstants(cmd, g_vk_state.loading_compose_pl, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 96, pc_data);
+	g_vk.vkCmdDraw(cmd, 3, 1, 0, 0);
+	g_vk.vkCmdEndRenderPass(cmd);
+}
+
+void vk_renderer_submit_ui_progress_loading(float progress, float elapsed_s, float alpha_scale, bool reset)
+{
+	if (!g_vk_state.initialized) return;
+	float fw = (float)(g_vk_state.swapchain_extent.width ? g_vk_state.swapchain_extent.width : k_default_win_w);
+	float fh = (float)(g_vk_state.swapchain_extent.height ? g_vk_state.swapchain_extent.height : k_default_win_h);
+	if (reset)
+	{
+		g_vk_state.loading_spinner_start_s = -1.0f;
+		g_vk_state.loading_accum_reset = true;
+		g_vk_state.loading_last_tick_ms = GetTickCount();
+	}
+	emit_loading_screen_overlay_quads(fw, fh, progress, elapsed_s, alpha_scale, NULL, NULL, reset);
 }
 
 bool vk_renderer_is_loading_active(void)
@@ -5278,8 +5875,11 @@ static void emit_loading_screen_overlay_quads(
 	float elapsed_s,
 	float alpha_scale,
 	char const *map_name,
-	char const *stage)
+	char const *stage,
+	bool force_reset)
 {
+	(void)map_name;
+	(void)stage;
 	if (alpha_scale <= 0.002f) return;
 	if (progress < 0.0f) progress = 0.0f;
 	if (progress > 1.0f) progress = 1.0f;
@@ -5288,7 +5888,8 @@ static void emit_loading_screen_overlay_quads(
 	auto is_tex_live = [](int h) -> bool {
 		return h >= VK_TEX_USER_FIRST && h < k_max_vk_textures && g_vk_state.textures[h].in_use;
 	};
-	auto emit_tex_quad = [&](int tex_vk, float qx0, float qy0, float qx1, float qy1, int blend, float a)
+	auto emit_tex_quad_uv = [&](int tex_vk, float qx0, float qy0, float qx1, float qy1,
+		float u0, float v0, float u1, float v1, int blend, float a, float tint_a)
 	{
 		vk_ui_quad_cmd cmd = {};
 		cmd.viewport_w = fw;
@@ -5296,106 +5897,155 @@ static void emit_loading_screen_overlay_quads(
 		cmd.tex0_handle = tex_vk;
 		cmd.flags = 1u;
 		cmd.blend_mode = blend;
-		cmd.tint0[0] = cmd.tint0[1] = cmd.tint0[2] = cmd.tint0[3] = 1.0f;
-		cmd.verts[0] = { qx0, qy0, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f, a };
-		cmd.verts[1] = { qx1, qy0, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f, a };
-		cmd.verts[2] = { qx1, qy1, 1.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f, a };
-		cmd.verts[3] = { qx0, qy1, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f, a };
-		vk_renderer_submit_2d_quad(&cmd);
-	};
-	auto emit_rot_quad = [&](int tex_vk, float cx, float cy, float rad, float ang, int blend, float a)
-	{
-		float c = cosf(ang), s = sinf(ang);
-		float dx[4] = { -rad, rad, rad, -rad };
-		float dy[4] = { -rad, -rad, rad, rad };
-		float us[4] = { 0.0f, 1.0f, 1.0f, 0.0f };
-		float vs[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
-		vk_ui_quad_cmd cmd = {};
-		cmd.viewport_w = fw;
-		cmd.viewport_h = fh;
-		cmd.tex0_handle = tex_vk;
-		cmd.flags = 1u;
-		cmd.blend_mode = blend;
-		cmd.tint0[0] = cmd.tint0[1] = cmd.tint0[2] = cmd.tint0[3] = 1.0f;
-		for (int k = 0; k < 4; k++)
-		{
-			cmd.verts[k] = { cx + dx[k] * c - dy[k] * s, cy + dx[k] * s + dy[k] * c, us[k], vs[k], 0.0f, 0.0f, 1.0f, 1.0f, 1.0f, a };
-		}
+		cmd.tint0[0] = 1.0f; cmd.tint0[1] = 1.0f; cmd.tint0[2] = 1.0f; cmd.tint0[3] = tint_a;
+		cmd.verts[0] = { qx0, qy0, u0, v0, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f, a };
+		cmd.verts[1] = { qx1, qy0, u1, v0, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f, a };
+		cmd.verts[2] = { qx1, qy1, u1, v1, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f, a };
+		cmd.verts[3] = { qx0, qy1, u0, v1, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f, a };
 		vk_renderer_submit_2d_quad(&cmd);
 	};
 
-	float cx = fw * 0.5f;
-	if (is_tex_live(g_vk_state.loading_tex[0]))
+	if (is_tex_live(g_vk_state.loading_tex[0]) && ensure_loading_accum_resources())
 	{
-		/* Authentic Halo 2 animated loading screen using persistent cached bitmaps */
-		float cy = fh * 0.5f;
-		emit_tex_quad(g_vk_state.loading_tex[0], 0.0f, 0.0f, fw, fh, (alpha_scale >= 0.999f) ? VK_BLEND_OPAQUE : VK_BLEND_ALPHA, alpha_scale);
-		float base_r = fh * 0.34f;
+		DWORD now_ms = GetTickCount();
+		bool do_reset = force_reset || g_vk_state.loading_accum_reset;
+		float dt_s = 1.0f / 30.0f;
+		if (!do_reset && g_vk_state.loading_last_tick_ms != 0 && now_ms >= g_vk_state.loading_last_tick_ms)
+		{
+			dt_s = (float)(now_ms - g_vk_state.loading_last_tick_ms) * 0.001f;
+		}
+		g_vk_state.loading_last_tick_ms = now_ms;
+		if (dt_s < 0.004f) dt_s = 0.004f;
+		if (dt_s > 0.10f) dt_s = 0.10f;
+
+		float dt_exp = dt_s * 30.0f;
+		if (dt_exp < 0.25f) dt_exp = 0.25f;
+		if (dt_exp > 2.5f) dt_exp = 2.5f;
+		float accum_decay = do_reset ? 0.0f : powf(0.70f, dt_exp);
+		float fresh_weight = (accum_decay > 0.001f) ? ((1.0f - accum_decay) / 0.30f) : 1.0f;
+
+		float fade_out_alpha = 1.0f - progress * progress;
+		if (fade_out_alpha < 0.0f) fade_out_alpha = 0.0f;
+		if (fade_out_alpha > 1.0f) fade_out_alpha = 1.0f;
+		float ticker_phase = 2.0f * progress - 1.0f;
+		float ticker_fade = 1.0f - ticker_phase * ticker_phase;
+		float blue_boost = ticker_fade * ticker_fade * 0.66f;
+		if (blue_boost < 0.0f) blue_boost = 0.0f;
+		if (blue_boost > 1.0f) blue_boost = 1.0f;
+		float final_scale = 1.0f - (progress * progress * progress - 0.25f);
+		if (final_scale < 0.0f) final_scale = 0.0f;
+		if (final_scale > 1.0f) final_scale = 1.0f;
+
+		if (progress > 0.15f && g_vk_state.loading_spinner_start_s < 0.0f)
+		{
+			g_vk_state.loading_spinner_start_s = elapsed_s;
+		}
+
+		int bg_h = g_vk_state.loading_tex[0];
+		int sp0_h = g_vk_state.loading_tex[1];
+		int sw_h = g_vk_state.loading_tex[3];
+		float bg_w = (float)(g_vk_state.textures[bg_h].width > 0 ? g_vk_state.textures[bg_h].width : 1024);
+		float bg_hpx = (float)(g_vk_state.textures[bg_h].height > 0 ? g_vk_state.textures[bg_h].height : 512);
+		float sw_w = (is_tex_live(sw_h) && g_vk_state.textures[sw_h].width > 0) ? (float)g_vk_state.textures[sw_h].width : 2048.0f;
+		float sp_w = (is_tex_live(sp0_h) && g_vk_state.textures[sp0_h].width > 0) ? (float)g_vk_state.textures[sp0_h].width : 512.0f;
+		float sp_hpx = (is_tex_live(sp0_h) && g_vk_state.textures[sp0_h].height > 0) ? (float)g_vk_state.textures[sp0_h].height : 512.0f;
+
+		float bg_u1 = (640.0f / bg_w) < 1.0f ? (640.0f / bg_w) : 1.0f;
+		float bg_v1 = (480.0f / bg_hpx) < 1.0f ? (480.0f / bg_hpx) : 1.0f;
+		float sweep_du = 640.0f / sw_w;
+		float sweep_u0 = (1.0f - progress) * sweep_du;
+		float aspect_fix = g_vk_state.ui_pillarbox ? 1.0f : ((fw / fh) / (4.0f / 3.0f));
+		if (aspect_fix < 1.0f) aspect_fix = 1.0f;
+
+		float *pc = g_vk_state.loading_compose_pc;
+		memset(pc, 0, sizeof(g_vk_state.loading_compose_pc));
+		pc[0] = progress;
+		pc[1] = fade_out_alpha;
+		pc[2] = blue_boost;
+		pc[3] = final_scale;
+		pc[4] = bg_u1;
+		pc[5] = bg_v1;
+		pc[6] = sweep_u0;
+		pc[7] = sweep_du;
 		for (int si = 0; si < 3; si++)
 		{
-			float scale = 0.8f / (((1.0f - progress * 0.7f) > 0.3f ? (1.0f - progress * 0.7f) : 0.3f) * (2.0f * progress * (float)si + 1.0f));
-			float rad = base_r * scale;
-			float ang_f = elapsed_s * (6.2831853f / 15.0f) * ((float)si + 1.0f) * 1.1f;
-			float ang_r = -elapsed_s * (6.2831853f / 10.0f) * ((float)si + 1.0f) * 1.1f;
-			if (is_tex_live(g_vk_state.loading_tex[1])) emit_rot_quad(g_vk_state.loading_tex[1], cx, cy, rad, ang_f, VK_BLEND_ADDITIVE, (58.0f / 255.0f) * alpha_scale);
-			if (is_tex_live(g_vk_state.loading_tex[2])) emit_rot_quad(g_vk_state.loading_tex[2], cx, cy, rad, ang_r, VK_BLEND_ADDITIVE, (74.0f / 255.0f) * alpha_scale);
+			float sp_phase = 0.0f;
+			if (g_vk_state.loading_spinner_start_s >= 0.0f)
+			{
+				sp_phase = elapsed_s - g_vk_state.loading_spinner_start_s;
+				if (sp_phase < 0.0f) sp_phase = 0.0f;
+				float ramp = (float)si * 0.5f + g_vk_state.loading_spinner_start_s * 1.1f;
+				if (ramp > 0.0f)
+				{
+					if (ramp >= sp_phase)
+						sp_phase = powf(sp_phase / ramp, 2.0f);
+					else
+						sp_phase = (sp_phase - ramp) / ramp * 2.0f + 1.0f;
+				}
+				else
+				{
+					sp_phase *= 2.0f;
+				}
+			}
+			pc[8 + si] = sp_phase * (6.2831853f / 15.0f) * ((float)si + 1.0f) * 1.1f;
+			pc[12 + si] = -sp_phase * (6.2831853f / 10.0f) * ((float)si + 1.0f) * 1.1f;
+			float denom = 1.0f - progress * 0.7f;
+			if (denom < 0.3f) denom = 0.3f;
+			pc[16 + si] = (0.8f * 0.9f) / denom / (2.0f * progress * (float)si + 1.0f);
 		}
-		if (is_tex_live(g_vk_state.loading_tex[3]))
-		{
-			float sw_phase = fmodf(elapsed_s * 0.45f, 1.0f);
-			float sw_off = (1.0f - sw_phase) * fw * 0.8f - fw * 0.2f;
-			emit_tex_quad(g_vk_state.loading_tex[3], sw_off, 0.0f, fw + sw_off, fh, VK_BLEND_ADDITIVE, 0.75f * alpha_scale);
-		}
+		pc[11] = accum_decay;
+		pc[15] = sp_w / 640.0f;
+		pc[19] = sp_hpx / 480.0f;
+		pc[20] = 0.05f;
+		pc[21] = aspect_fix;
+		pc[22] = fresh_weight;
+		pc[23] = 1.0f;
+
+		int cur_idx = g_vk_state.loading_accum_idx & 1;
+		g_vk_state.loading_compose_cur_idx = cur_idx;
+		g_vk_state.loading_compose_pending = true;
+
+		/* 1. Accumulated Xbox background + spinners + blue-boost sweep + radial zoom blur */
+		int accum_handle = (cur_idx == 0) ? k_loading_accum_tex_0 : k_loading_accum_tex_1;
+		emit_tex_quad_uv(accum_handle, 0.0f, 0.0f, fw, fh, 0.0f, 0.0f, 1.0f, 1.0f,
+			(alpha_scale >= 0.999f) ? VK_BLEND_OPAQUE : VK_BLEND_ALPHA, alpha_scale, 1.0f);
+
+		/* 2. Authentic Halo 2 logo (512x64 DXT3, uniform scale, vertical offset -14px in 640x480 space) */
+		float sy = fh / 480.0f;
+		float sx_logo = g_vk_state.ui_pillarbox ? (fw / 640.0f) : sy;
 		if (is_tex_live(g_vk_state.loading_tex[4]))
 		{
-			float lw = fw * 0.42f, lh = fh * 0.18f;
-			emit_tex_quad(g_vk_state.loading_tex[4], cx - lw * 0.5f, cy - lh * 0.5f, cx + lw * 0.5f, cy + lh * 0.5f, VK_BLEND_ADDITIVE, alpha_scale);
+			float lw = (float)g_vk_state.textures[g_vk_state.loading_tex[4]].width * sx_logo;
+			float lh = (float)g_vk_state.textures[g_vk_state.loading_tex[4]].height * sy;
+			float cx = fw * 0.5f;
+			float cy = fh * 0.5f - 14.0f * sy;
+			emit_tex_quad_uv(g_vk_state.loading_tex[4], cx - lw * 0.5f, cy - lh * 0.5f,
+				cx + lw * 0.5f, cy + lh * 0.5f, 0.0f, 0.0f, 1.0f, 1.0f,
+				VK_BLEND_ALPHA, fade_out_alpha * alpha_scale, 1.0f);
 		}
-	}
-	else
-	{
-		/* Cold-boot fallback before mainmenu.map tags provide Halo 2's loading bitmaps */
-		oh2_overlay_draw_rect(fw, fh, 0.0f, 0.0f, fw, fh, 0.01f, 0.025f, 0.055f, alpha_scale);
-		float cy = fh * 0.46f;
-		float base_r = fh * 0.20f;
-		float phase = elapsed_s * 1.8f;
-		int const k_segs = 36;
-		for (int ring = 0; ring < 3; ring++)
+
+		/* 3. Five scrolling Xbox ticker strips (exact rasterizer_xbox_fog.cpp table) */
+		static int const k_ticker_offsets[5] = { 58, 64, -19, -22, 60 };
+		static float const k_ticker_speeds[5] = { 0.01f, 0.03f, 0.05f, 0.08f, 0.02f };
+		float virt_w = g_vk_state.ui_pillarbox ? 640.0f : (fw / sy);
+		for (int ti = 0; ti < 5; ti++)
 		{
-			float rr = base_r * (0.62f + ring * 0.22f);
-			float dir = (ring & 1) ? -1.0f : 1.0f;
-			float spin = phase * dir * (1.0f + ring * 0.35f);
-			for (int si = 0; si < k_segs; si++)
-			{
-				float a = spin + (float)si * (6.2831853f / (float)k_segs);
-				float arc = (float)si / (float)k_segs;
-				bool lit = (ring == 0) ? (arc <= progress || progress <= 0.01f) : ((si % 3) != 0);
-				float alpha = (lit ? (0.42f + 0.48f * (0.5f + 0.5f * sinf(a * 2.0f + phase))) : 0.10f) * alpha_scale;
-				float sz = lit ? (ring == 0 ? 10.0f : 7.0f) : 4.0f;
-				float px = cx + cosf(a) * rr - sz * 0.5f;
-				float py = cy + sinf(a) * rr - sz * 0.5f;
-				oh2_overlay_draw_rect(fw, fh, px, py, sz, sz, 0.28f, 0.68f, 1.0f, alpha);
-			}
+			int tvk = g_vk_state.loading_tickers[ti];
+			if (!is_tex_live(tvk)) continue;
+			float tw = (float)(g_vk_state.textures[tvk].width > 0 ? g_vk_state.textures[tvk].width : 1024);
+			float th = (float)(g_vk_state.textures[tvk].height > 0 ? g_vk_state.textures[tvk].height : 8);
+			float y0 = (240.0f - (float)k_ticker_offsets[ti]) * sy;
+			float y1 = y0 + th * sy;
+			float u0 = -elapsed_s * k_ticker_speeds[ti];
+			float u1 = u0 + virt_w / tw;
+			emit_tex_quad_uv(tvk, 0.0f, y0, fw, y1, u0, 0.0f, u1, 1.0f,
+				VK_BLEND_ALPHA, fade_out_alpha * alpha_scale, 2.0f);
 		}
-		oh2_overlay_draw_rect(fw, fh, fw * 0.12f, fh * 0.72f, fw * 0.76f, 1.5f, 0.22f, 0.52f, 0.85f, 0.60f * alpha_scale);
+		return;
 	}
 
-	char header[160];
-	char const *disp_map = (map_name && map_name[0]) ? map_name : g_vk_state.loading_map;
-	_snprintf_s(header, sizeof(header), _TRUNCATE, "LOADING %s...", (disp_map && disp_map[0]) ? disp_map : "MAP");
-	oh2_overlay_draw_text(fw, fh, fw * 0.14f, fh * 0.77f, 1.75f, header, 0.84f, 0.94f, 1.0f, alpha_scale);
-	if (stage && stage[0])
-	{
-		oh2_overlay_draw_text(fw, fh, fw * 0.14f, fh * 0.815f, 1.15f, stage, 0.58f, 0.78f, 0.95f, 0.92f * alpha_scale);
-	}
-	float bar_x = fw * 0.14f;
-	float bar_y = fh * 0.855f;
-	float bar_w = fw * 0.72f;
-	float bar_h = 8.0f;
-	oh2_overlay_draw_rect(fw, fh, bar_x - 2.0f, bar_y - 2.0f, bar_w + 4.0f, bar_h + 4.0f, 0.18f, 0.42f, 0.68f, 0.80f * alpha_scale);
-	oh2_overlay_draw_rect(fw, fh, bar_x, bar_y, bar_w, bar_h, 0.03f, 0.06f, 0.12f, 0.90f * alpha_scale);
-	float fill_frac = (progress > 0.01f) ? progress : 0.12f;
-	oh2_overlay_draw_rect(fw, fh, bar_x, bar_y, bar_w * fill_frac, bar_h, 0.34f, 0.76f, 1.0f, 0.98f * alpha_scale);
+	/* Clean deep cobalt-black cold-boot frame before mainmenu.map tags load (zero debug bar or text) */
+	oh2_overlay_draw_rect(fw, fh, 0.0f, 0.0f, fw, fh, 0.008f, 0.016f, 0.040f, alpha_scale);
 }
 
 void vk_renderer_loading_begin(char const *map_name, char const *stage)
@@ -5405,7 +6055,11 @@ void vk_renderer_loading_begin(char const *map_name, char const *stage)
 	g_vk_state.loading_ready_to_finish = false;
 	g_vk_state.loading_start_ms = now;
 	g_vk_state.loading_ready_ms = 0;
+	g_vk_state.loading_last_tick_ms = now;
 	g_vk_state.loading_last_progress = 0.04f;
+	g_vk_state.loading_visual_progress = 0.0f;
+	g_vk_state.loading_spinner_start_s = -1.0f;
+	g_vk_state.loading_accum_reset = true;
 	g_vk_state.loading_fade_alpha = 1.0f;
 	if (map_name && map_name[0])
 	{
@@ -5611,6 +6265,19 @@ void vk_renderer_shutdown(void)
 		if (g_vk_state.shadow_view != VK_NULL_HANDLE) g_vk.vkDestroyImageView(g_vk_state.device, g_vk_state.shadow_view, NULL);
 		if (g_vk_state.shadow_image != VK_NULL_HANDLE) g_vk.vkDestroyImage(g_vk_state.device, g_vk_state.shadow_image, NULL);
 		if (g_vk_state.shadow_memory != VK_NULL_HANDLE) g_vk.vkFreeMemory(g_vk_state.device, g_vk_state.shadow_memory, NULL);
+		if (g_vk_state.loading_compose_pipe != VK_NULL_HANDLE) g_vk.vkDestroyPipeline(g_vk_state.device, g_vk_state.loading_compose_pipe, NULL);
+		if (g_vk_state.loading_compose_pl != VK_NULL_HANDLE) g_vk.vkDestroyPipelineLayout(g_vk_state.device, g_vk_state.loading_compose_pl, NULL);
+		if (g_vk_state.loading_compose_pool != VK_NULL_HANDLE) g_vk.vkDestroyDescriptorPool(g_vk_state.device, g_vk_state.loading_compose_pool, NULL);
+		if (g_vk_state.loading_compose_dsl != VK_NULL_HANDLE) g_vk.vkDestroyDescriptorSetLayout(g_vk_state.device, g_vk_state.loading_compose_dsl, NULL);
+		for (int i = 0; i < 2; i++)
+		{
+			if (g_vk_state.loading_accum_fb[i] != VK_NULL_HANDLE) g_vk.vkDestroyFramebuffer(g_vk_state.device, g_vk_state.loading_accum_fb[i], NULL);
+			if (g_vk_state.loading_accum_view[i] != VK_NULL_HANDLE) g_vk.vkDestroyImageView(g_vk_state.device, g_vk_state.loading_accum_view[i], NULL);
+			if (g_vk_state.loading_accum_img[i] != VK_NULL_HANDLE) g_vk.vkDestroyImage(g_vk_state.device, g_vk_state.loading_accum_img[i], NULL);
+			if (g_vk_state.loading_accum_mem[i] != VK_NULL_HANDLE) g_vk.vkFreeMemory(g_vk_state.device, g_vk_state.loading_accum_mem[i], NULL);
+		}
+		if (g_vk_state.loading_accum_rp != VK_NULL_HANDLE) g_vk.vkDestroyRenderPass(g_vk_state.device, g_vk_state.loading_accum_rp, NULL);
+		if (g_vk_state.loading_accum_sampler != VK_NULL_HANDLE) g_vk.vkDestroySampler(g_vk_state.device, g_vk_state.loading_accum_sampler, NULL);
 		destroy_swapchain();
 		if (g_vk_state.blur_render_pass != VK_NULL_HANDLE) g_vk.vkDestroyRenderPass(g_vk_state.device, g_vk_state.blur_render_pass, NULL);
 		if (g_vk_state.scene_trans_render_pass != VK_NULL_HANDLE) g_vk.vkDestroyRenderPass(g_vk_state.device, g_vk_state.scene_trans_render_pass, NULL);

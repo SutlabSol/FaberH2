@@ -59,7 +59,7 @@ enum
 	k_wma_cache_size = 32,
 	k_opus_cache_size = 256,
 	k_wma_job_queue_max = 32,
-	k_opus_sync_max_bytes = 8192 /* port: offload Opus chunks > 8 KB to async worker to avoid main-thread stalls */
+	k_opus_sync_max_bytes = 65536 /* port: decode <=64 KB weapon/SFX Opus chunks synchronously (main_ch) so reloads play immediately */
 };
 
 static const CLSID k_clsid_ms_opus_decoder = {

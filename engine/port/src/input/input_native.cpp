@@ -527,6 +527,35 @@ void input_update(void)
 
 	/* Poll up to 4 XInput controllers */
 	bool pad0_idle = true;
+	static oh2_browser_xinput_nav_state s_browser_xi_nav;
+	bool const server_browser_open = oh2_browser_is_visible();
+	if (server_browser_open && !headless && g_window_focused && g_xinput_get_state)
+	{
+		OH2_XINPUT_STATE st;
+		memset(&st, 0, sizeof(st));
+		if (g_xinput_get_state(0, &st) == ERROR_SUCCESS)
+		{
+			int vks[12];
+			int vn = oh2_browser_map_xinput_edges(
+				&s_browser_xi_nav, true,
+				(uint16_t)st.Gamepad.wButtons, (int16_t)st.Gamepad.sThumbLY,
+				(uint32_t)now, vks);
+			for (int vi = 0; vi < vn; vi++)
+			{
+				oh2_browser_on_key(vks[vi]);
+			}
+		}
+		else
+		{
+			int vks[12];
+			oh2_browser_map_xinput_edges(&s_browser_xi_nav, false, 0, 0, (uint32_t)now, vks);
+		}
+	}
+	else
+	{
+		int vks[12];
+		oh2_browser_map_xinput_edges(&s_browser_xi_nav, false, 0, 0, (uint32_t)now, vks);
+	}
 	for (DWORD i = 0; i < k_number_of_controllers; i++)
 	{
 		g_xinput_connected[i] = false;
@@ -547,7 +576,7 @@ void input_update(void)
 	if (!g_xinput_connected[0] || pad0_idle)
 	{
 		gamepad_state *gp = &g_gamepads[0];
-		if (browser_open || (!headless && !g_window_focused && !(pcfg && (pcfg->test_menu || pcfg->test_walk || pcfg->test_grenade || pcfg->test_fire || pcfg->bench_vehicles_path[0] != '\0'))))
+		if (browser_open || (!headless && !g_window_focused && !(pcfg && (pcfg->test_menu || pcfg->test_xbl || pcfg->test_walk || pcfg->test_grenade || pcfg->test_fire || pcfg->bench_vehicles_path[0] != '\0'))))
 		{
 			memset(gp, 0, sizeof(*gp));
 			g_raw_look_dx = g_raw_look_dy = 0;
@@ -611,7 +640,7 @@ void input_update(void)
 			long f = pcfg->frames_presented;
 			if (f >= 125 && f <= 130) { ltrig = true; }
 		}
-		if (pcfg && pcfg->test_menu)
+		if (pcfg && (pcfg->test_menu || pcfg->test_xbl))
 		{
 			static int s_last_scr = -999;
 			static int s_scr_frames = 0;
@@ -653,12 +682,31 @@ void input_update(void)
 					else if (s_dlg_frames >= 150 && s_dlg_frames <= 153) a_down = true;
 				}
 			}
-			else if (scr == (int)_screen_main_menu && !has_dlg)
+			else if (scr == (int)_screen_main_menu)
 			{
-				/* Single-frame edge pulses hit Campaign -> Xbox Live -> Split Screen -> A reliably */
-				if (s_scr_frames == 80 && s_mm_step == 0) { dn_down = true; s_mm_step = 1; }
-				else if (s_scr_frames == 105 && s_mm_step == 1) { dn_down = true; s_mm_step = 2; }
-				else if (s_scr_frames == 130 && s_mm_step == 2) { a_down = true; s_mm_step = 3; }
+				if (pcfg->test_xbl)
+				{
+					/* Navigate Campaign -> Multiplayer/Xbox Live -> handle Choose Player/Sign-In dialogs */
+					if (!has_dlg)
+					{
+						if (s_scr_frames >= 120 && s_scr_frames <= 123) dn_down = true;
+						else if (s_scr_frames >= 165 && s_scr_frames <= 168) a_down = true;
+					}
+					else
+					{
+						/* On Choose Player / Sign-In dialog, wait then step down once on first dialog and press A */
+						if (s_dlg_seq == 1 && s_dlg_frames >= 30 && s_dlg_frames <= 33) dn_down = true;
+						else if (s_dlg_frames >= 65 && s_dlg_frames <= 68) a_down = true;
+						else if (s_dlg_frames >= 125 && s_dlg_frames <= 128) a_down = true;
+					}
+				}
+				else if (!has_dlg)
+				{
+					/* Single-frame edge pulses hit Campaign -> Xbox Live -> Split Screen -> A reliably */
+					if (s_scr_frames == 80 && s_mm_step == 0) { dn_down = true; s_mm_step = 1; }
+					else if (s_scr_frames == 105 && s_mm_step == 1) { dn_down = true; s_mm_step = 2; }
+					else if (s_scr_frames == 130 && s_mm_step == 2) { a_down = true; s_mm_step = 3; }
+				}
 			}
 			else if (scr == (int)_screen_4way_signin && !has_dlg)
 			{

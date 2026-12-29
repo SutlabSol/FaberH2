@@ -25,6 +25,9 @@ USER_INTERFACE_BITMAP_BLOCK.CPP
 #include "text/draw_string.h"
 #include "text/font_group.h"
 #include "text/unicode.h"
+#ifdef OPENH2_NATIVE
+#include "port/mcc_content.h"
+#endif
 
 /* ---------- constants */
 
@@ -70,10 +73,14 @@ c_bitmap_widget::c_bitmap_widget(s_bitmap_block_reference *tag_block) :
 	}
 	else if (bitmap != NULL)
 	{
+		real ui_scale = 1.0f;
+#ifdef OPENH2_NATIVE
+		if (mcc_content_is_active()) ui_scale = mcc_content_get_ui_bitmap_scale(bitmap);
+#endif
 		bounds.x0 = m_tag_block->top_left.x;
 		bounds.y0 = m_tag_block->top_left.y;
-		bounds.x1 = bounds.x0 + bitmap->width;
-		bounds.y1 = bounds.y0 - bitmap->height;
+		bounds.x1 = bounds.x0 + (short)real_to_long_round((real)bitmap->width * ui_scale);
+		bounds.y1 = bounds.y0 - (short)real_to_long_round((real)bitmap->height * ui_scale);
 	}
 	set_bounds(&bounds);
 
@@ -112,8 +119,12 @@ void c_bitmap_widget::update()
 				m_current_sprite_frame = (short)(frame % frame_count);
 			}
 			bitmap_data *current_bitmap = get_current_bitmap();
-			m_bounds.x1 = m_bounds.x0 + current_bitmap->width;
-			m_bounds.y1 = m_bounds.y0 - current_bitmap->height;
+			real ui_scale = 1.0f;
+#ifdef OPENH2_NATIVE
+			if (mcc_content_is_active()) ui_scale = mcc_content_get_ui_bitmap_scale(current_bitmap);
+#endif
+			m_bounds.x1 = m_bounds.x0 + (short)real_to_long_round((real)current_bitmap->width * ui_scale);
+			m_bounds.y1 = m_bounds.y0 - (short)real_to_long_round((real)current_bitmap->height * ui_scale);
 			texture_cache_bitmap_precache(current_bitmap, 0.0f);
 		}
 
@@ -319,10 +330,14 @@ void c_bitmap_widget::set_bitmap(bitmap_data *bitmap)
 	bitmap = get_current_bitmap();
 	if (bitmap != NULL)
 	{
+		real ui_scale = 1.0f;
+#ifdef OPENH2_NATIVE
+		if (mcc_content_is_active()) ui_scale = mcc_content_get_ui_bitmap_scale(bitmap);
+#endif
 		bounds.x0 = m_tag_block->top_left.x;
 		bounds.y0 = m_tag_block->top_left.y;
-		bounds.x1 = bounds.x0 + bitmap->width;
-		bounds.y1 = bounds.y0 - bitmap->height;
+		bounds.x1 = bounds.x0 + (short)real_to_long_round((real)bitmap->width * ui_scale);
+		bounds.y1 = bounds.y0 - (short)real_to_long_round((real)bitmap->height * ui_scale);
 	}
 	set_bounds(&bounds);
 }

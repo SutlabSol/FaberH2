@@ -21,6 +21,9 @@
 #include "networking/transport/transport.h"
 #include "networking/transport/transport_security.h"
 #include "saved_games/game_variant.h"
+#ifdef OPENH2_NATIVE
+#include "port/port_runtime.h"
+#endif
 
 /* ---------- constants */
 
@@ -159,6 +162,17 @@ bool c_life_cycle_state_handler_start_game::check_host(
 		{
 			return true;
 		}
+#ifdef OPENH2_NATIVE
+		/* port: solo non-authentic Custom Game lobbies should never stall at 0:00 waiting on Xbox Live host delegation */
+		if (!(port_get_config() && port_get_config()->xbox_authentic))
+		{
+			s_network_session_membership const *mem = session->get_session_membership(NULL, NULL);
+			if (!mem || mem->peer_count <= 1)
+			{
+				return true;
+			}
+		}
+#endif
 		if (session->delegating_host() || !session->host_established())
 		{
 			return false;

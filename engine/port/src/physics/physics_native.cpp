@@ -2709,10 +2709,13 @@ void havok_object_set_velocities(long object_index, real_vector3d const *linear,
 	}
 }
 
+static void compute_native_body_world_com(s_native_havok_body const *body, real_point3d *out_com);
+static void rotate_diag_tensor_to_world(real_matrix3x3 const &R, real_matrix3x3 const &D, real_matrix3x3 *out);
+
 bool havok_object_apply_acceleration(
 	long object_index,
 	long,
-	real_point3d const *,
+	real_point3d const *world_point,
 	real_vector3d const *accel,
 	real_vector3d const *ang_accel,
 	long *out_obj,
@@ -2737,7 +2740,45 @@ bool havok_object_apply_acceleration(
 		body->angular_velocity.i += ang_accel->i;
 		body->angular_velocity.j += ang_accel->j;
 		body->angular_velocity.k += ang_accel->k;
+		clamp_vector_len(body->angular_velocity, 12.0f);
 		obj->object.angular_velocity = body->angular_velocity;
+	}
+	else if (world_point && accel && !body->is_character && body->mass > 0.05f &&
+		is_finite_p3(*world_point) && is_finite_v3(*accel))
+	{
+		/* port: apply off-center AOE/grenade torque (r x J) using world COM and inertia tensor
+		 * so explosions flip Warthogs and props instead of translating them flatly. */
+		real_point3d com = {};
+		compute_native_body_world_com(body, &com);
+		real_vector3d r = { world_point->x - com.x, world_point->y - com.y, world_point->z - com.z };
+		if (body->is_vehicle && r.k < 0.0f)
+		{
+			r.k = std::min<float>(r.k, -0.45f);
+		}
+		float r_len = sqrtf(r.i * r.i + r.j * r.j + r.k * r.k);
+		float max_r = std::min<float>(std::max<float>(0.35f, body->radius * 0.9f), 1.8f);
+		if (r_len > max_r && r_len > 1e-4f)
+		{
+			float sc = max_r / r_len;
+			r.i *= sc; r.j *= sc; r.k *= sc;
+		}
+		real_vector3d J = { accel->i * body->mass, accel->j * body->mass, accel->k * body->mass };
+		real_vector3d L = { r.j * J.k - r.k * J.j, r.k * J.i - r.i * J.k, r.i * J.j - r.j * J.i };
+		real_matrix3x3 invI;
+		rotate_diag_tensor_to_world(body->transform.matrix3x3, body->local_inv_inertia, &invI);
+		real_vector3d dw = {
+			invI.forward.i * L.i + invI.left.i * L.j + invI.up.i * L.k,
+			invI.forward.j * L.i + invI.left.j * L.j + invI.up.j * L.k,
+			invI.forward.k * L.i + invI.left.k * L.j + invI.up.k * L.k
+		};
+		if (is_finite_v3(dw))
+		{
+			body->angular_velocity.i += dw.i;
+			body->angular_velocity.j += dw.j;
+			body->angular_velocity.k += dw.k;
+			clamp_vector_len(body->angular_velocity, 12.0f);
+			obj->object.angular_velocity = body->angular_velocity;
+		}
 	}
 	if (!body->active) object_set_at_rest(object_index, false);
 	body->active = true;
@@ -3157,6 +3198,7 @@ void havok_update()
 
 		g_phys_dynamic_steps++;
 		bool hit_ground = false;
+		bool veh_airborne = false;
 		bool rot_changed = false;
 		real_point3d new_pos = pos;
 		real_vector3d vel = body.linear_velocity;
@@ -3172,6 +3214,7 @@ void havok_update()
 			bool veh_frictionless = false;
 			bool veh_aligned_with_ground = true;
 			bool veh_rot_integrated = false;
+			bool veh_unstable_pose = false;
 			if (body.is_vehicle)
 			{
 				vdef_cached = (vehicle_definition const *)tag_get(VEHICLE_DEFINITION_TAG, obj->definition_index);
@@ -3392,6 +3435,7 @@ void havok_update()
 				real_matrix3x3 const &R_veh = body.transform.matrix3x3;
 				real_vector3d const &up = R_veh.up;
 				bool veh_flipped = (up.k < 0.35f);
+				veh_unstable_pose = (fabsf(up.k) < 0.65f);
 
 				float c_off_x = body.has_local_aabb
 					? (R_veh.forward.i * body.local_aabb_center.i + R_veh.left.i * body.local_aabb_center.j + R_veh.up.i * body.local_aabb_center.k)
@@ -3546,7 +3590,7 @@ void havok_update()
 								};
 								float ang_term = std::max<float>(0.0f, n.i * ang_v.i + n.j * ang_v.j + n.k * ang_v.k);
 								float ang_scale = 1.0f;
-								if (!veh_occupied && veh_driver_power <= 0.05f)
+								if (!veh_occupied && veh_driver_power <= 0.05f && !veh_unstable_pose)
 								{
 									if (fabsf(vn) < 1.5f) ang_scale = 0.0f;
 									else if (n.k > 0.60f) ang_scale = 0.20f;
@@ -3646,13 +3690,43 @@ void havok_update()
 							hit_ground = true;
 							push_contact_point(hc, &body, &gcol, 0.0f, 0.0f);
 						}
-						else if (new_pos.z <= gcol.point.z + 0.85f)
+						else if (vel.k <= 0.35f && new_pos.z <= gcol.point.z + min_belly_clear + (veh_has_suspension ? 0.45f : 0.15f))
 						{
 							hit_ground = true;
 						}
+						else if (vel.k > 0.35f || !hit_ground)
+						{
+							veh_airborne = true;
+						}
+					}
+					else
+					{
+						if (vel.k > 0.35f || !hit_ground)
+							veh_airborne = true;
 					}
 				}
-				if (veh_flipped && hit_ground)
+				/* port: never let an unoccupied Warthog/vehicle balance vertically on its nose or side;
+				 * apply a natural gravity-topple settling torque so it tips onto wheels or roof. */
+				if (hit_ground && !veh_airborne && veh_unstable_pose && !veh_occupied)
+				{
+					float const tz = (R_veh.up.k >= 0.08f) ? 1.0f : ((R_veh.up.k <= -0.08f) ? -1.0f : ((R_veh.forward.k < 0.0f) ? -1.0f : 1.0f));
+					real_vector3d axis = { R_veh.up.j * tz, -R_veh.up.i * tz, 0.0f };
+					float ax_len = sqrtf(axis.i * axis.i + axis.j * axis.j);
+					if (ax_len < 0.1f)
+					{
+						axis = R_veh.left;
+						ax_len = sqrtf(axis.i * axis.i + axis.j * axis.j + axis.k * axis.k);
+					}
+					if (ax_len > 1e-4f)
+					{
+						float const sc = (8.5f * dt) / ax_len;
+						body.angular_velocity.i += axis.i * sc;
+						body.angular_velocity.j += axis.j * sc;
+						body.angular_velocity.k += axis.k * sc;
+						clamp_vector_len(body.angular_velocity, 12.0f);
+					}
+				}
+				if (veh_flipped && hit_ground && !veh_unstable_pose)
 				{
 					float fd_lin = expf(-4.0f * dt);
 					float fd_ang = expf(-5.0f * dt);
@@ -3831,7 +3905,7 @@ void havok_update()
 			float ang_sq = body.angular_velocity.i * body.angular_velocity.i + body.angular_velocity.j * body.angular_velocity.j + body.angular_velocity.k * body.angular_velocity.k;
 			/* Never auto-sleep active/occupied vehicles so Banshees, Ghosts, and Warthogs respond continuously.
 			 * For parked unoccupied vehicles, apply strong ground friction/drag and settle cleanly to rest. */
-			if (body.is_vehicle && !veh_occupied && veh_driver_power <= 0.05f && hit_ground)
+			if (body.is_vehicle && !veh_occupied && veh_driver_power <= 0.05f && hit_ground && !veh_airborne && vel.k <= 0.35f)
 			{
 				if (veh_fp_count == 0 || speed_sq < 2.25f)
 				{
@@ -3853,9 +3927,12 @@ void havok_update()
 						new_pos.x = pos.x;
 						new_pos.y = pos.y;
 					}
-					body.angular_velocity.i *= a_drag;
-					body.angular_velocity.j *= a_drag;
-					body.angular_velocity.k *= a_drag;
+					if (!veh_unstable_pose)
+					{
+						body.angular_velocity.i *= a_drag;
+						body.angular_velocity.j *= a_drag;
+						body.angular_velocity.k *= a_drag;
+					}
 				}
 				speed_sq = vel.i * vel.i + vel.j * vel.j + vel.k * vel.k;
 				ang_sq = body.angular_velocity.i * body.angular_velocity.i + body.angular_velocity.j * body.angular_velocity.j + body.angular_velocity.k * body.angular_velocity.k;
@@ -3878,7 +3955,7 @@ void havok_update()
 				new_pos.z += (old_com_oz - new_com_oz);
 			}
 			float sleep_thr_sq = (body.is_vehicle && !veh_has_suspension) ? (0.10f * 0.10f) : (0.04f * 0.04f);
-			if (hit_ground && !veh_occupied && veh_driver_power <= 0.05f && veh_aligned_with_ground && speed_sq < sleep_thr_sq && ang_sq < sleep_thr_sq)
+			if (hit_ground && !veh_airborne && !veh_occupied && veh_driver_power <= 0.05f && veh_aligned_with_ground && !veh_unstable_pose && speed_sq < sleep_thr_sq && ang_sq < sleep_thr_sq)
 			{
 				vel.i = vel.j = vel.k = 0.0f;
 				body.angular_velocity.i = body.angular_velocity.j = body.angular_velocity.k = 0.0f;
@@ -5295,6 +5372,12 @@ void c_havok_component::rigid_body_apply_acceleration(long rb_idx, real_vector3d
 		body->linear_velocity.j += accel->j;
 		body->linear_velocity.k += accel->k;
 		clamp_vector_len(body->linear_velocity, 40.0f);
+		if (body->object_index != NONE)
+		{
+			object_datum *obj = object_try_and_get(body->object_index);
+			if (obj) obj->object.translational_velocity = body->linear_velocity;
+			if (!body->active) object_set_at_rest(body->object_index, false);
+		}
 		body->active = true;
 	}
 }
@@ -5327,6 +5410,12 @@ void c_havok_component::rigid_body_apply_acceleration_at_point(long idx, real_po
 		body->angular_velocity.j += dw.j;
 		body->angular_velocity.k += dw.k;
 		clamp_vector_len(body->angular_velocity, 12.0f);
+		if (body->object_index != NONE)
+		{
+			object_datum *obj = object_try_and_get(body->object_index);
+			if (obj) obj->object.angular_velocity = body->angular_velocity;
+			if (!body->active) object_set_at_rest(body->object_index, false);
+		}
 		body->active = true;
 	}
 }

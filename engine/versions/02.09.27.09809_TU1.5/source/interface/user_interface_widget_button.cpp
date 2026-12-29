@@ -17,6 +17,9 @@
 #include "text/draw_string.h"
 #include "text/font_group.h"
 #include "text/unicode.h"
+#ifdef OPENH2_NATIVE
+#include "port/mcc_content.h"
+#endif
 
 /* ---------- public code */
 
@@ -165,6 +168,10 @@ void c_button_widget::render(rectangle2d const *window_bounds)
 		real_rectangle2d src_bounds;
 		real_rectangle2d dest_bounds;
 
+		real ui_scale = 1.0f;
+#ifdef OPENH2_NATIVE
+		if (mcc_content_is_active()) ui_scale = mcc_content_get_ui_bitmap_scale(bitmap);
+#endif
 		src_bounds.x0 = src_bounds.y0 = 0.0f;
 		src_bounds.x1 = bitmap->width;
 		src_bounds.y1 = bitmap->height;
@@ -172,8 +179,8 @@ void c_button_widget::render(rectangle2d const *window_bounds)
 		get_real_unprojected_bounds(&dest_bounds);
 		dest_bounds.x0 += definition->bitmap_offset.x;
 		dest_bounds.y0 -= definition->bitmap_offset.y;
-		dest_bounds.x1 = dest_bounds.x0 + bitmap->width;
-		dest_bounds.y1 = dest_bounds.y0 - bitmap->height;
+		dest_bounds.x1 = dest_bounds.x0 + bitmap->width * ui_scale;
+		dest_bounds.y1 = dest_bounds.y0 - bitmap->height * ui_scale;
 		offset_real_rectangle2d(&dest_bounds, x_shift, y_shift);
 		user_interface_transform_real_rectangle2d(&dest_bounds, depth, window_bounds);
 		draw_bitmap(bitmap, &src_bounds, &dest_bounds, color, true, framebuffer_blend_mode);

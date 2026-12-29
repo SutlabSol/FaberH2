@@ -217,9 +217,13 @@ void main()
 			: (maskS.rgb * beamS.rgb * (maskS.a * beamS.a));
 		vec3 N = (length(vNormal) > 0.001) ? normalize(vNormal) : vec3(0.0, 0.0, 1.0);
 		vec3 V = normalize(ubo.uCameraPos_FogStart.xyz - vWorldPos);
-		float edgeFade = smoothstep(0.05, 0.42, clamp(abs(dot(N, V)), 0.0, 1.0));
+		float edgeFade = smoothstep(0.06, 0.50, clamp(abs(dot(N, V)), 0.0, 1.0));
 		// Apply vColor.a so vertex-alpha falloff fades shaft endpoints smoothly to zero.
 		vec3 finalSun = rayCol * pc.uTint.rgb * pc.uTint.a * vColor.rgb * clamp(vColor.a, 0.0, 1.0) * edgeFade;
+		if (pc.uTint.a <= 0.22)
+		{
+			finalSun *= 0.72;
+		}
 		outColor = vec4(finalSun, 1.0);
 		return;
 	}
@@ -291,6 +295,33 @@ void main()
 		vec3 rimGlow = paraCol * (rim * 0.25);
 		vec3 premultRgb = (bodyCol + rimGlow) * outA;
 		outColor = vec4(premultRgb, outA);
+		return;
+	}
+
+	// Authentic Xbox NV2A 3-stage hologram_simple screen-space overlay pass (VK_WEXTRA_HOLOGRAM_OVERLAY = 1u << 16)
+	// Reads clean background from uSceneRefractTex and DXT1 blue channels from T1/T2/T3 animated in screen space.
+	if ((pc.uExtraFlags & 65536u) != 0u)
+	{
+		vec2 screenUv = clamp(gl_FragCoord.xy * ubo.uLightCounts.zw, vec2(0.001), vec2(0.999));
+		vec3 bg = texture(uSceneRefractTex, screenUv).rgb;
+		float t1 = ((pc.uFlags & 1u) != 0u)   ? texture(uDiffuseTex, screenUv * pc.uBaseUvScale.xy + pc.uBaseUvScale.zw).b : 0.5;
+		float t2 = ((pc.uFlags & 128u) != 0u) ? texture(uDetail0Tex, screenUv * pc.uDetailScales.xy + pc.uDetailScales.zw).b : 0.5;
+		float t3 = ((pc.uFlags & 256u) != 0u) ? texture(uDetail1Tex, screenUv * pc.uBumpIllumScales.xy + pc.uBumpIllumScales.zw).b : 0.25;
+		float c0a = clamp(pc.uSpecColorStr.x, 0.0, 1.0);
+		float c1a = clamp(pc.uSpecColorStr.y, 0.0, 1.0);
+		// Stage 0: r0 = lerp(bg, 1 - bg, c0a); r1.a = sat(t1 * t2 + t3)
+		vec3 r0 = mix(bg, vec3(1.0) - bg, c0a);
+		float r1a = clamp(t1 * t2 + t3, 0.0, 1.0);
+		// Stage 1: r0 = sat(r0 * (2 * c1a))
+		r0 = clamp(r0 * (2.0 * c1a), 0.0, 1.0);
+		// Stage 2: r0 = sat(r0 * (2 * tint.rgb)); r1.a = sat(r1.a * (2 * tint.a))
+		r0 = clamp(r0 * (2.0 * pc.uTint.rgb), 0.0, 1.0);
+		r1a = clamp(mix(0.36, 1.0, r1a) * (2.0 * pc.uTint.a), 0.34, 0.90);
+		vec3 N = (length(vNormal) > 0.001) ? normalize(vNormal) : vec3(0.0, 0.0, 1.0);
+		vec3 V = normalize(ubo.uCameraPos_FogStart.xyz - vWorldPos);
+		float rim = pow(1.0 - clamp(abs(dot(N, V)), 0.0, 1.0), 2.2);
+		r0 = clamp(r0 + pc.uTint.rgb * (rim * 0.22), 0.0, 1.0);
+		outColor = vec4(r0, r1a);
 		return;
 	}
 
@@ -604,15 +635,28 @@ void main()
 			albedo = base.rgb * (d0 * 2.0);
 		}
 
-		// Armor / object change-color mask (uDetail1Tex holds RGB mask for primary/secondary/tertiary tint)
+		// Armor / object change-color mask (uDetail1Tex holds mask for 1-, 2-, or 3/4-channel tint)
 		if ((pc.uFlags & 131072u) != 0u)
 		{
 			vec3 ccM = texture(uDetail1Tex, baseUv).rgb;
 			vec3 cc0 = unpackRgb24(pc.uChangeColor0);
 			vec3 cc1 = unpackRgb24(pc.uChangeColor1);
 			vec3 cc2 = unpackRgb24(pc.uChangeColor2);
-			float unmasked = clamp(1.0 - (ccM.r + ccM.g + ccM.b), 0.0, 1.0);
-			vec3 ccTint = vec3(unmasked) + ccM.r * cc0 + ccM.g * cc1 + ccM.b * cc2;
+			vec3 ccTint;
+			if ((pc.uExtraFlags & 131072u) != 0u) // VK_WEXTRA_ONE_CHANGE_COLOR
+			{
+				ccTint = mix(vec3(1.0), cc0, ccM.r);
+			}
+			else if ((pc.uExtraFlags & 262144u) != 0u) // VK_WEXTRA_TWO_CHANGE_COLOR
+			{
+				float unmasked2 = clamp(1.0 - (ccM.r + ccM.g), 0.0, 1.0);
+				ccTint = vec3(unmasked2) + ccM.r * cc0 + ccM.g * cc1;
+			}
+			else
+			{
+				float unmasked = clamp(1.0 - (ccM.r + ccM.g + ccM.b), 0.0, 1.0);
+				ccTint = vec3(unmasked) + ccM.r * cc0 + ccM.g * cc1 + ccM.b * cc2;
+			}
 			albedo *= ccTint;
 		}
 	}
@@ -628,8 +672,19 @@ void main()
 
 		if ((pc.uExtraFlags & 512u) != 0u)
 		{
-			col = evalIllum3Channel(base.rgb) * vColor.rgb;
-			outAlpha = clamp(max(max(col.r, col.g), col.b) * vColor.a * pc.uTint.a, 0.0, 1.0);
+			vec3 maskRgb = ((pc.uFlags & 512u) != 0u)
+				? texture(uIllumTex, vUv0 * pc.uBumpIllumScales.zw).rgb
+				: base.rgb;
+			col = evalIllum3Channel(maskRgb) * vColor.rgb;
+			if ((pc.uExtraFlags & 128u) != 0u)
+			{
+				bloomMask = clamp(dot(col, vec3(0.299, 0.587, 0.114)) * pc.uEmissiveColor.a, 0.0, 1.0);
+				outAlpha = bloomMask;
+			}
+			else
+			{
+				outAlpha = clamp(max(max(col.r, col.g), col.b) * vColor.a * pc.uTint.a, 0.0, 1.0);
+			}
 		}
 		else if (multiLayer)
 		{
@@ -714,6 +769,12 @@ void main()
 			col = base.rgb * vColor.rgb * pc.uTint.rgb * a;
 			outAlpha = 1.0;
 		}
+		else if ((pc.uExtraFlags & 128u) != 0u)
+		{
+			// Opaque unlit self-illumination (e.g. illum_bloom_opaque, illum): feed bloom intensity into scene_image.a
+			bloomMask = clamp(dot(col, vec3(0.299, 0.587, 0.114)) * pc.uEmissiveColor.a, 0.0, 1.0);
+			outAlpha = bloomMask;
+		}
 	}
 	else
 	{
@@ -776,12 +837,14 @@ void main()
 			float ndl0 = max(dot(Nb, L0), 0.0);
 			float wrap0 = clamp((dot(Nb, L0) + 0.40) / 1.40, 0.0, 1.0);
 			float ndl1 = max(dot(Nb, L1), 0.0);
-			vec3 ambHemi = max(ol.ambient.rgb * 1.18, vec3(0.07, 0.08, 0.10)) * (0.82 + 0.18 * Nb.z);
+			vec3 ambHemi = max(ol.ambient.rgb * 1.28, vec3(0.11, 0.12, 0.14)) * (0.82 + 0.18 * Nb.z);
 			lm = ambHemi + ol.keyCol.rgb * 1.32 * mix(ndl0, wrap0, 0.50) + ol.rimCol.rgb * 1.10 * (0.20 + 0.80 * ndl1);
 		}
 		else if (isLm2d)
 		{
 			lm = texture(uLightmapTex, vUv1).rgb * lmScale;
+			float lmLum = dot(lm, vec3(0.299, 0.587, 0.114));
+			lm += vec3(0.022, 0.024, 0.030) * clamp(1.0 - lmLum * 2.5, 0.0, 1.0);
 		}
 		else if (isVtxLit)
 		{
@@ -875,7 +938,15 @@ void main()
 			vec3 H = normalize(L + V);
 			float spec = pow(max(dot(Nb, H), 0.0), highEnv ? 36.0 : 24.0) * specMask * specStr;
 			float lmLum = dot(lm, vec3(0.299, 0.587, 0.114));
-			col += pc.uSpecColorStr.rgb * spec * clamp(lmLum * 1.4, 0.16, 1.6);
+			vec3 keySpecCol = pc.uSpecColorStr.rgb;
+			if ((pc.uFlags & 131072u) != 0u)
+			{
+				keySpecCol *= mix(vec3(1.0), unpackRgb24(pc.uChangeColor0) * 1.35 + vec3(0.18), 0.45);
+			}
+			vec3 keySpecGain = useObjLight
+				? max(ubo.uObjLights[pc.uObjLightIndex].keyCol.rgb * 1.45, vec3(clamp(lmLum * 1.4, 0.16, 1.6)))
+				: vec3(clamp(lmLum * 1.4, 0.16, 1.6));
+			col += keySpecCol * spec * keySpecGain;
 
 			if (useObjLight && (rimLightCol.r + rimLightCol.g + rimLightCol.b) > 0.02)
 			{
@@ -902,16 +973,22 @@ void main()
 				if (highEnv)
 				{
 					float keyGlint = pow(max(dot(R, normalize(L + vec3(0.0, 0.0, 0.6))), 0.0), 8.0);
-					envCol *= (1.0 + 0.35 * keyGlint);
-					col += envCol * specMask * clamp(fWeight * 1.05, 0.30, 0.95) * clamp(lmLum + 0.35, 0.35, 1.15);
+					envCol *= (1.0 + 0.40 * keyGlint);
+					col += envCol * specMask * clamp(fWeight * 1.25, 0.38, 1.15) * clamp(lmLum + 0.72, 0.72, 1.35);
 				}
 				else if ((pc.uFlags & 131072u) != 0u)
 				{
-					col += envCol * specMask * clamp(fWeight * 0.45, 0.12, 0.40) * clamp(lmLum + 0.30, 0.30, 1.10);
+					vec3 ccEnvTint = mix(vec3(1.0), unpackRgb24(pc.uChangeColor0) * 1.30 + vec3(0.18), 0.58);
+					col += envCol * ccEnvTint * specMask * clamp(fWeight * 0.92, 0.24, 0.85) * clamp(lmLum + 0.55, 0.55, 1.30);
 				}
 				else
 				{
-					col += envCol * specMask * clamp(fWeight * 0.65, 0.14, 0.60) * clamp(lmLum + 0.25, 0.25, 1.05);
+					col += envCol * specMask * clamp(fWeight * 0.90, 0.20, 0.82) * clamp(lmLum + 0.44, 0.44, 1.20);
+				}
+				if (highEnv || (pc.uFlags & 131072u) != 0u)
+				{
+					float hiLum = max(col.r, max(col.g, col.b));
+					bloomMask = max(bloomMask, clamp((hiLum - 0.80) * 1.35, 0.0, 0.72));
 				}
 			}
 			else
@@ -956,22 +1033,23 @@ void main()
 			DynLight dl = ubo.uDynLights[li];
 			vec3 toL = dl.pos_invRadius.xyz - vWorldPos;
 			float d = length(toL);
-			float att = clamp(1.0 - d * dl.pos_invRadius.w, 0.0, 1.0);
-			att = att * att;
+			float linAtt = clamp(1.0 - d * dl.pos_invRadius.w, 0.0, 1.0);
+			float att = mix(linAtt, linAtt * linAtt, 0.45);
 			if (att <= 0.001) continue;
 			vec3 lDir = toL / max(d, 0.001);
 			if (dl.color_type.w > 0.5)
 			{
 				float cone = dot(-lDir, dl.dir_spotCos.xyz);
-				att *= smoothstep(dl.dir_spotCos.w, min(dl.dir_spotCos.w + 0.22, 0.99), cone);
+				att *= smoothstep(dl.dir_spotCos.w, min(dl.dir_spotCos.w + 0.16, 0.99), cone);
 				if (att <= 0.001) continue;
 			}
 			float ndl = max(dot(Nb, lDir), 0.0);
-			col += albedo * dl.color_type.rgb * (ndl * att * 0.85);
+			col += albedo * dl.color_type.rgb * (ndl * att * 1.15);
 			if (hasSpec && ndl > 0.0)
 			{
 				vec3 Hd = normalize(lDir + V);
-				float ds = pow(max(dot(Nb, Hd), 0.0), 24.0) * att * 0.35;
+				float dSpecMask = ((pc.uFlags & 1024u) != 0u) ? base.a : 0.65;
+				float ds = pow(max(dot(Nb, Hd), 0.0), 24.0) * att * 0.62 * dSpecMask;
 				col += dl.color_type.rgb * ds;
 			}
 		}

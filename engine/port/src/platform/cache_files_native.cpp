@@ -311,6 +311,15 @@ bool cache_file_open(char const *scenario_name, void *void_header)
 {
 	/* port: honor active map source selector (Standard / MCC / Custom) */
 	int src_mode = oh2_map_source_get();
+	bool const allow_dual_mcc = !(port_get_config() && port_get_config()->xbox_authentic);
+	if (src_mode == k_oh2_map_source_mcc && !mcc_content_is_active() && allow_dual_mcc)
+	{
+		char detected[512] = "";
+		if (mcc_content_auto_detect(detected, sizeof(detected)) && mcc_content_initialize(detected))
+		{
+			port_log("cache_file_open: lazily activated dual-source MCC content: %s", mcc_content_get_root_dir());
+		}
+	}
 	if (src_mode == k_oh2_map_source_mcc && mcc_content_is_active())
 	{
 		/* port: keep full Xbox mainmenu.map for the UI shell when available instead of MCC's stripped stub. */
@@ -405,6 +414,30 @@ bool cache_file_open(char const *scenario_name, void *void_header)
 		build_short_map_path(scenario_name, short_path, sizeof(short_path));
 		if (!open_slot(&g_active_map, short_path, hdr))
 		{
+			if (allow_dual_mcc)
+			{
+				if (!mcc_content_is_active())
+				{
+					char detected[512] = "";
+					if (mcc_content_auto_detect(detected, sizeof(detected)) && mcc_content_initialize(detected))
+					{
+						port_log("cache_file_open: lazily activated dual-source MCC content for '%s': %s",
+							scenario_name ? scenario_name : "<null>", mcc_content_get_root_dir());
+					}
+				}
+				if (mcc_content_is_active() && mcc_content_open_map(scenario_name, void_header))
+				{
+					g_active_map_is_mcc = true;
+					_snprintf_s(g_load_display_name, sizeof(g_load_display_name), _TRUNCATE, "%s", scenario_name ? scenario_name : "");
+					g_load_bytes_read = 0;
+					g_load_est_bytes = 32ULL * 1024ULL * 1024ULL;
+					if (!vk_renderer_is_loading_active())
+						vk_renderer_loading_begin(g_load_display_name, "OPENING MCC MAP...");
+					else
+						vk_renderer_loading_update(g_load_display_name, 0.16f, "OPENING MCC MAP...");
+					return true;
+				}
+			}
 			return false;
 		}
 	}

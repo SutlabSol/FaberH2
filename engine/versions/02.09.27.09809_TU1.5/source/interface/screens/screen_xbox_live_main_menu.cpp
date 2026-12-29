@@ -27,6 +27,7 @@
 #include "tag_files/string_ids.h"
 #ifdef OPENH2_NATIVE
 #include "interface/screens/screen_main_menu.h"
+#include "interface/user_interface_text.h"
 #include "interface/user_interface_text_block.h"
 #include "port/port_runtime.h"
 extern void oh2_browser_open_mode(int mode);
@@ -366,6 +367,18 @@ void c_screen_xbox_live_main_menu::post_initialize()
 		if (hdr != NULL) hdr->set_string(L"MULTIPLAYER");
 		c_text_widget *motd_w = try_and_get_nth_text_widget(_xbox_live_main_menu_message_of_the_day_text);
 		if (motd_w != NULL) motd_w->set_string(L"");
+		/* port: hide "Latest news:" heading above the Live World Population Map */
+		for (long ti = 1; ti <= 6; ti++)
+		{
+			c_text_widget *tw = try_and_get_nth_text_widget(ti);
+			if (tw == NULL) continue;
+			wchar_t const *s = tw->get_text() ? tw->get_text()->get_string() : NULL;
+			if (s && _wcsnicmp(s, L"Latest", 6) == 0)
+			{
+				tw->set_string(L"");
+				tw->set_visible(false);
+			}
+		}
 	}
 #endif
 
@@ -465,6 +478,17 @@ void c_screen_xbox_live_main_menu::update()
 	{
 		/* port: show live World Population Map ONLY while fully idle & opaque (no pop-in/linger during transitions) */
 		if (motd_text != NULL) motd_text->set_string(L"");
+		for (long ti = 1; ti <= 6; ti++)
+		{
+			c_text_widget *tw = try_and_get_nth_text_widget(ti);
+			if (tw == NULL) continue;
+			wchar_t const *s = tw->get_text() ? tw->get_text()->get_string() : NULL;
+			if (s && _wcsnicmp(s, L"Latest", 6) == 0)
+			{
+				tw->set_string(L"");
+				tw->set_visible(false);
+			}
+		}
 		bool map_ready = !get_current_animation_transitioning() && get_current_animated_alpha() >= 0.98f && get_visible();
 		oh2_ui_set_mp_menu_active(map_ready);
 		c_user_interface_widget::update();

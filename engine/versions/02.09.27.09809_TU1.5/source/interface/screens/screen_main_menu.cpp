@@ -298,12 +298,28 @@ void c_main_menu_list::splitscreen(s_event_record * const &event)
 		}
 		else if (online_connection_established())
 		{
+#ifdef OPENH2_NATIVE
+			if (!port_get_config()->xbox_authentic)
+			{
+				confirmed_live_sign_out_to_play_splitscreen_from_main_menu(event->controller);
+			}
+			else
+			{
+				display_confirmation_dialog(
+					_user_interface_channel_gameshell_dialog,
+					_console_window,
+					FLAG(event->controller),
+					confirmed_live_sign_out_to_play_splitscreen_from_main_menu,
+					_ui_error_confirm_xbox_live_sign_out);
+			}
+#else
 			display_confirmation_dialog(
 				_user_interface_channel_gameshell_dialog,
 				_console_window,
 				FLAG(event->controller),
 				confirmed_live_sign_out_to_play_splitscreen_from_main_menu,
 				_ui_error_confirm_xbox_live_sign_out);
+#endif
 		}
 		else
 		{
@@ -345,12 +361,28 @@ void c_main_menu_list::system_link(s_event_record * const &event)
 		}
 		else if (online_connection_established())
 		{
+#ifdef OPENH2_NATIVE
+			if (!port_get_config()->xbox_authentic)
+			{
+				confirmed_live_sign_out_to_play_system_link_from_main_menu(event->controller);
+			}
+			else
+			{
+				display_confirmation_dialog(
+					_user_interface_channel_gameshell_dialog,
+					_console_window,
+					FLAG(event->controller),
+					confirmed_live_sign_out_to_play_system_link_from_main_menu,
+					_ui_error_confirm_xbox_live_sign_out);
+			}
+#else
 			display_confirmation_dialog(
 				_user_interface_channel_gameshell_dialog,
 				_console_window,
 				FLAG(event->controller),
 				confirmed_live_sign_out_to_play_system_link_from_main_menu,
 				_ui_error_confirm_xbox_live_sign_out);
+#endif
 		}
 		else if (transport_is_available)
 		{

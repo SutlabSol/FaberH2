@@ -21,5 +21,8 @@ bool oh2_save_guard_commit(char const *host_path);
 bool oh2_save_guard_rollback(char const *host_path);
 bool oh2_save_guard_has_backup(char const *host_path);
 bool oh2_save_guard_verify_exact_size(uint64_t actual_size, uint64_t payload_size, uint64_t signature_size);
+/* Allows NULL buffer (clear/pre-allocation mode used by game_state_make_valid_persistent_storage)
+ * as long as header_size <= buffer_size. */
+bool oh2_persistent_storage_write_args_valid(void const *buffer, unsigned long header_size, unsigned long buffer_size);
 
 #endif // __OPENH2_SAVE_GUARD_H__

@@ -40,4 +40,7 @@ if ($LASTEXITCODE -ne 0) { throw "postprocess.frag compile failed" }
 & $glslang -V --vn k_shadow_depth_vert_spv (Join-Path $scriptDir "shadow_depth.vert") -o (Join-Path $scriptDir "shadow_depth_vert.spv.h")
 if ($LASTEXITCODE -ne 0) { throw "shadow_depth.vert compile failed" }
 
-Write-Host "Compiled UI 2D, World 3D, Post-Process, and Shadow Depth Vulkan shaders successfully."
+& $glslang -V --vn k_loading_compose_frag_spv (Join-Path $scriptDir "loading_compose.frag") -o (Join-Path $scriptDir "loading_compose_frag.spv.h")
+if ($LASTEXITCODE -ne 0) { throw "loading_compose.frag compile failed" }
+
+Write-Host "Compiled UI 2D, World 3D, Post-Process, Shadow Depth, and Loading Compose Vulkan shaders successfully."

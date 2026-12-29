@@ -28,7 +28,11 @@
 #include "interface/user_interface.h"
 #include "interface/user_interface_channel.h"
 #include "interface/user_interface_controller.h"
+#include "main/level_definitions.h"
+#include "main/levels.h"
 #include "main/main_game.h"
+#include "memory/data.h"
+#include "math/function_definitions.h"
 #include "math/real_math.h"
 #include "models/model_skinning.h"
 #include "models/models.h"
@@ -811,9 +815,12 @@ struct s_cached_shader_mat
 	bool has_change_color;
 	bool has_zero_pixel_constants;
 	bool has_overlays;
+	bool has_uv_scroll; /* port: true only for shaders with actual UV translation (not color/meter overlays like plasma_rifle_current) */
 	bool diffuse_is_luma_only;
 	bool detail0_is_luma_only;
 	bool is_multi_layer_trans;
+	bool is_transparent_lit;
+	uint8_t change_color_channels;
 	bool has_env_map;
 	bool is_high_env_reflect;
 	bool has_detail_blend;
@@ -828,6 +835,8 @@ struct s_cached_shader_mat
 	bool is_fp_scope_lcd;
 	bool skip_render;
 	bool illum_green_mask;
+	bool is_opaque_unlit_illum;
+	float opaque_bloom_scale;
 	bool is_illum_3_channel;
 	float illum_ch1_rgb[3];
 	float illum_ch2_rgb[3];
@@ -855,6 +864,15 @@ struct s_cached_shader_mat
 	float holo_perp_alpha;
 	float holo_para_alpha;
 	float holo_base_alpha_scale;
+	bool is_hologram_overlay;
+	int holo_t1_vk;
+	int holo_t2_vk;
+	int holo_t3_vk;
+	float holo_pc0_a;
+	float holo_pc1_a;
+	float holo_pc3_a;
+	float holo_pc2_rgb[3];
+	float holo_uv_scale[3][2];
 	bool has_plasma_iso_pass;
 	int plasma_t1_vk;
 	int plasma_t2_vk;
@@ -978,14 +996,15 @@ static void draw_faberlive_main_menu_card(void)
 
 	bool is_compact = oh2_browser_is_visible();
 	if (is_compact) return; /* port: hide corner nameplate behind Server Browser header */
-	float np_w = 315.0f * s;
-	float np_h = 45.0f * s;
+	float np_w = 286.0f * s;
+	float np_h = 40.0f * s;
 	float np_m = 8.0f * s;
+	float np_top_y = 3.0f * s; /* port: align bottom edge flush with Halo 2's top horizontal shelf line */
 	float x0 = fw - np_m - np_w;
-	float y0 = np_m;
+	float y0 = np_top_y;
 	if (!is_compact)
 	{
-		if (fl->nameplate_corner == 1) { x0 = np_m; y0 = np_m; }
+		if (fl->nameplate_corner == 1) { x0 = np_m; y0 = np_top_y; }
 		else if (fl->nameplate_corner == 2) { x0 = np_m; y0 = fh - np_m - np_h; }
 		else if (fl->nameplate_corner == 3) { x0 = fw - np_m - np_w; y0 = fh - np_m - np_h; }
 	}
@@ -1092,8 +1111,8 @@ static void draw_faberlive_main_menu_card(void)
 	oh2_overlay_draw_rect(fw, fh, x0 + np_w - s, y0, s, np_h, tr, tg, tb, 1.0f);
 
 	/* (e) Square composited FaberLive Emblem */
-	float em_sz = (is_compact ? 20.0f : 32.0f) * s;
-	float em_x = x0 + (is_compact ? 7.0f : 9.0f) * s;
+	float em_sz = (is_compact ? 20.0f : 28.0f) * s;
+	float em_x = x0 + (is_compact ? 7.0f : 8.0f) * s;
 	float em_y = y0 + (np_h - em_sz) * 0.5f;
 	if (em_tex >= VK_TEX_USER_FIRST)
 	{
@@ -1101,7 +1120,7 @@ static void draw_faberlive_main_menu_card(void)
 	}
 
 	/* (f) Heraldic Metallic MCC Rank Shield */
-	float rk_sz = (is_compact ? 18.0f : 27.0f) * s;
+	float rk_sz = (is_compact ? 18.0f : 24.0f) * s;
 	float rk_x = em_x + em_sz + (is_compact ? 4.0f : 5.0f) * s;
 	float rk_y = y0 + (np_h - rk_sz) * 0.5f;
 	if (rk_tex >= VK_TEX_USER_FIRST)
@@ -1115,8 +1134,8 @@ static void draw_faberlive_main_menu_card(void)
 		_snprintf_s(label, sizeof(label), _TRUNCATE, "[%s] %s", fl->clan_tag, fl->gamertag);
 	else
 		_snprintf_s(label, sizeof(label), _TRUNCATE, "%s", fl->gamertag);
-	float txt_scale = (is_compact ? 1.35f : 1.75f) * s;
-	float tx = rk_x + rk_sz + (is_compact ? 5.0f : 7.0f) * s;
+	float txt_scale = (is_compact ? 1.35f : 1.62f) * s;
+	float tx = rk_x + rk_sz + (is_compact ? 5.0f : 6.0f) * s;
 	float ty = y0 + np_h * 0.5f - 6.24f * txt_scale; /* port: center TrueType Segoe UI glyph vertically */
 	extern void oh2_overlay_draw_text_gradient(float vw, float vh, float x, float y, float scale, char const *text,
 		float top_r, float top_g, float top_b, float bot_r, float bot_g, float bot_b, float a);
@@ -1253,7 +1272,7 @@ static int resolve_bitmap_vk_texture_ex(bitmap_data const *bitmap, bool linear_f
 			src_size = (size_t)bitmap->pixels_size[0];
 		}
 	}
-	else if (mcc_content_is_map_open() && mcc_content_has_bitmap_resource(bitmap))
+	else if (mcc_content_is_active() && mcc_content_has_bitmap_resource(bitmap))
 	{
 		int phys_w = w, phys_h = h;
 		if (mcc_content_get_bitmap_resource_dims(bitmap, &phys_w, &phys_h) && phys_w > 0 && phys_h > 0)
@@ -1506,9 +1525,10 @@ static int resolve_bitmap_group_vk_texture(long bitmap_group_index, long sub_ind
 	return resolve_bitmap_group_vk_texture_paletted(bitmap_group_index, sub_index, linear_filter, wrap, NULL, NONE);
 }
 
-static int g_persist_load_tex[5] = { 0, 0, 0, 0, 0 };
+static int g_persist_load_tex[10] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+static bool g_ui_prog_needs_reset = true;
 
-static int upload_persistent_loading_bitmap(long bitmap_group_index, long sub_index)
+static int upload_persistent_loading_bitmap(long bitmap_group_index, long sub_index, bool wrap = false)
 {
 	if (bitmap_group_index == NONE || !vk_renderer_is_initialized()) return 0;
 	bitmap_group const *grp = (bitmap_group const *)safe_tag_get(BITMAP_GROUP_TAG, bitmap_group_index);
@@ -1531,7 +1551,7 @@ static int upload_persistent_loading_bitmap(long bitmap_group_index, long sub_in
 			src_size = (size_t)bm->pixels_size[0];
 		}
 	}
-	else if (mcc_content_is_map_open() && mcc_content_has_bitmap_resource(bm))
+	else if (mcc_content_is_active() && mcc_content_has_bitmap_resource(bm))
 	{
 		int phys_w = w, phys_h = h;
 		if (mcc_content_get_bitmap_resource_dims(bm, &phys_w, &phys_h) && phys_w > 0 && phys_h > 0)
@@ -1603,8 +1623,9 @@ static int upload_persistent_loading_bitmap(long bitmap_group_index, long sub_in
 		size_t msz = (size_t)((w + 3) / 4) * (size_t)((h + 3) / 4) * bbytes;
 		if (src_size >= msz)
 		{
+			int addr = wrap ? VK_TEX_ADDR_WRAP : VK_TEX_ADDR_CLAMP;
 			vk_tex_mip_level m0 = { (uint32_t)w, (uint32_t)h, src_pixels, (uint32_t)msz };
-			int h_bc = vk_texture_create_compressed_or_update(0, bc_fmt, w, h, &m0, 1, true, VK_TEX_ADDR_CLAMP, VK_TEX_ADDR_CLAMP);
+			int h_bc = vk_texture_create_compressed_or_update(0, bc_fmt, w, h, &m0, 1, true, addr, addr);
 			if (h_bc >= VK_TEX_USER_FIRST) return h_bc;
 		}
 	}
@@ -1647,7 +1668,8 @@ static int upload_persistent_loading_bitmap(long bitmap_group_index, long sub_in
 	{
 		return 0;
 	}
-	return vk_texture_create_or_update(0, w, h, rgba.data(), true, false);
+	int addr = wrap ? VK_TEX_ADDR_WRAP : VK_TEX_ADDR_CLAMP;
+	return vk_texture_create_or_update_ex(0, w, h, rgba.data(), true, addr, addr, false);
 }
 
 static void ensure_persistent_loading_textures_cached(void)
@@ -1655,20 +1677,26 @@ static void ensure_persistent_loading_textures_cached(void)
 	if (!vk_renderer_is_initialized() || !global_rasterizer_data) return;
 	if (g_persist_load_tex[0] >= VK_TEX_USER_FIRST) return;
 
-	g_persist_load_tex[0] = upload_persistent_loading_bitmap(global_rasterizer_data->loading_screen.index, 0);
+	g_persist_load_tex[0] = upload_persistent_loading_bitmap(global_rasterizer_data->loading_screen.index, 0, false);
 	if (g_persist_load_tex[0] < VK_TEX_USER_FIRST) return;
 
-	g_persist_load_tex[1] = upload_persistent_loading_bitmap(global_rasterizer_data->loading_screen_spinner.index, 0);
-	g_persist_load_tex[2] = upload_persistent_loading_bitmap(global_rasterizer_data->loading_screen_spinner.index, 1);
-	g_persist_load_tex[3] = upload_persistent_loading_bitmap(global_rasterizer_data->loading_screen_sweep.index, 0);
-	g_persist_load_tex[4] = upload_persistent_loading_bitmap(global_rasterizer_data->loading_screen_logos.index, 0);
+	g_persist_load_tex[1] = upload_persistent_loading_bitmap(global_rasterizer_data->loading_screen_spinner.index, 0, false);
+	g_persist_load_tex[2] = upload_persistent_loading_bitmap(global_rasterizer_data->loading_screen_spinner.index, 1, false);
+	g_persist_load_tex[3] = upload_persistent_loading_bitmap(global_rasterizer_data->loading_screen_sweep.index, 0, true);
+	g_persist_load_tex[4] = upload_persistent_loading_bitmap(global_rasterizer_data->loading_screen_logos.index, 0, false);
+	for (int ti = 0; ti < 5; ti++)
+	{
+		g_persist_load_tex[5 + ti] = upload_persistent_loading_bitmap(global_rasterizer_data->loading_screen_ticker.index, ti, true);
+	}
 
 	vk_renderer_set_loading_textures(
 		g_persist_load_tex[0], g_persist_load_tex[1], g_persist_load_tex[2],
-		g_persist_load_tex[3], g_persist_load_tex[4]);
-	port_log("rasterizer: cached persistent Halo 2 loading screen textures (%d,%d,%d,%d,%d)",
+		g_persist_load_tex[3], g_persist_load_tex[4], &g_persist_load_tex[5]);
+	port_log("rasterizer: cached persistent Halo 2 loading screen textures (%d,%d,%d,%d,%d | tickers %d,%d,%d,%d,%d)",
 		g_persist_load_tex[0], g_persist_load_tex[1], g_persist_load_tex[2],
-		g_persist_load_tex[3], g_persist_load_tex[4]);
+		g_persist_load_tex[3], g_persist_load_tex[4],
+		g_persist_load_tex[5], g_persist_load_tex[6], g_persist_load_tex[7],
+		g_persist_load_tex[8], g_persist_load_tex[9]);
 }
 
 static int resolve_bitmap_vk_cubemap(bitmap_data const *bitmap)
@@ -1699,7 +1727,7 @@ static int resolve_bitmap_vk_cubemap(bitmap_data const *bitmap)
 			src_size = (size_t)bitmap->pixels_size[0];
 		}
 	}
-	else if (mcc_content_is_map_open() && mcc_content_has_bitmap_resource(bitmap))
+	else if (mcc_content_is_active() && mcc_content_has_bitmap_resource(bitmap))
 	{
 		bitmap_data phys_bm = *bitmap;
 		int phys_w = bitmap->width, phys_h = bitmap->height;
@@ -1869,6 +1897,8 @@ static void unpack_pixel32(pixel32 c, float &r, float &g, float &b, float &a)
 	b = (float)(c & 0xFFu) / 255.0f;
 }
 
+static bool str_contains_ci(char const *haystack, char const *needle);
+
 static void submit_screen_quad(rasterizer_dynamic_screen_geometry_parameters const *parameters, dynamic_screen_vertex const *vertices, bool is_text)
 {
 	if (!parameters || !vertices) return;
@@ -1982,6 +2012,31 @@ static void submit_screen_quad(rasterizer_dynamic_screen_geometry_parameters con
 	}
 
 	vk_renderer_submit_2d_quad(&cmd);
+	/* port: capture Halo 2's native xbox_live_menu top-right header badge (bungie.net) so the
+	 * World Population Map can layer it cleanly on top of the map's upper edge. */
+	if (game_is_ui_shell() && bm0 && bm0->tag_index != NONE &&
+		!(port_get_config() && port_get_config()->xbox_authentic))
+	{
+		char const *bname = tag_get_name(bm0->tag_index);
+		if (bname && str_contains_ci(bname, "xbox_live_menu"))
+		{
+			float qmin_x = cmd.verts[0].x, qmax_x = cmd.verts[0].x;
+			float qmin_y = cmd.verts[0].y, qmax_y = cmd.verts[0].y;
+			for (int qi = 1; qi < 4; qi++)
+			{
+				if (cmd.verts[qi].x < qmin_x) qmin_x = cmd.verts[qi].x;
+				if (cmd.verts[qi].x > qmax_x) qmax_x = cmd.verts[qi].x;
+				if (cmd.verts[qi].y < qmin_y) qmin_y = cmd.verts[qi].y;
+				if (cmd.verts[qi].y > qmax_y) qmax_y = cmd.verts[qi].y;
+			}
+			/* Match the lower-right panel header graphic (frame 7 is 512x256 = 0.533*vp_h; exclude top-right corner chrome) */
+			if (qmin_x > (float)vp_w * 0.40f && qmin_y > (float)vp_h * 0.40f &&
+				(qmax_x - qmin_x) > 32.0f && (qmax_y - qmin_y) > 16.0f)
+			{
+				oh2_mp_set_bungie_logo_quad(&cmd);
+			}
+		}
+	}
 }
 
 static void submit_solid_screen_rect(float x0, float y0, float x1, float y1, float r, float g, float b, float a)
@@ -2138,10 +2193,15 @@ static bool build_view_proj_matrix(float out_vp[16], float out_cam_origin[3])
 			oh2_interp_vec3 p1 = { render.camera.position.x, render.camera.position.y, render.camera.position.z };
 			oh2_interp_vec3 f0 = { ci.curr_fwd.i, ci.curr_fwd.j, ci.curr_fwd.k };
 			oh2_interp_vec3 f1 = { render.camera.forward.i, render.camera.forward.j, render.camera.forward.k };
-			/* port: strict cut thresholds only for cinematics; wider gameplay thresholds prevent false
-			 * 30 Hz snaps during fast mouse flicks or 3P vehicle orbit turns (piv_cut handles teleports). */
-			float const cut_pos_sq = is_cin ? 2.25f : 16.0f;
-			float const cut_min_dot = is_cin ? 0.80f : -0.50f;
+			/* port: resolve third-person state before cut checks so fast Banshee dives/rolls/boosts
+			 * never trigger a 1-frame camera snap while the vehicle model stays interpolated. */
+			real_point3d piv = {};
+			long punit = NONE;
+			bool tp = false;
+			bool hpiv = (!is_cin) && resolve_gameplay_camera_pivot(vp_slot, &piv, &punit, &tp);
+			bool const tp_gameplay = (!is_cin && tp);
+			float const cut_pos_sq = is_cin ? 2.25f : (tp_gameplay ? k_oh2_interp_world_max_dist_sq : 16.0f);
+			float const cut_min_dot = is_cin ? 0.80f : (tp_gameplay ? -2.0f : -0.50f);
 			bool cut = oh2_frame_interp_is_cut(p0, p1, f0, f1, ci.curr_tick, cur_tick, cut_pos_sq, cut_min_dot);
 			if (is_cin && cut)
 			{
@@ -2151,15 +2211,12 @@ static bool build_view_proj_matrix(float out_vp[16], float out_cam_origin[3])
 				g_obj_origin_interp_cache.clear();
 				g_dyn_light_interp_cache.clear();
 			}
-			real_point3d piv = {};
-			long punit = NONE;
-			bool tp = false;
-			bool hpiv = (!is_cin) && resolve_gameplay_camera_pivot(vp_slot, &piv, &punit, &tp);
 			oh2_interp_vec3 pv0 = { ci.curr_pivot.x, ci.curr_pivot.y, ci.curr_pivot.z };
 			oh2_interp_vec3 pv1 = { piv.x, piv.y, piv.z };
 			oh2_interp_vec3 zf = { 1.0f, 0.0f, 0.0f };
+			float const piv_cut_sq = tp_gameplay ? k_oh2_interp_world_max_dist_sq : 16.0f;
 			bool piv_cut = (!ci.curr_has_pivot || !hpiv || ci.curr_unit_index != punit || ci.curr_third_person != tp ||
-				oh2_frame_interp_is_cut(pv0, pv1, zf, zf, ci.curr_tick, cur_tick, 16.0f, -2.0f));
+				oh2_frame_interp_is_cut(pv0, pv1, zf, zf, ci.curr_tick, cur_tick, piv_cut_sq, -2.0f));
 			bool cam_cut = cut || (!is_cin && ci.curr_third_person != tp) || (!is_cin && tp && piv_cut);
 
 			ci.prev_w2v = cam_cut ? w2v : ci.curr_w2v;
@@ -2255,18 +2312,27 @@ static bool build_view_proj_matrix(float out_vp[16], float out_cam_origin[3])
 			}
 			else if (ci.prev_has_pivot && ci.curr_has_pivot)
 			{
-				/* First-person: keep orientation 100% live for zero mouse-look latency. */
-				oh2_interp_vec3 live_p = { render.camera.position.x, render.camera.position.y, render.camera.position.z };
-				oh2_interp_vec3 p_prev = { ci.prev_pivot.x, ci.prev_pivot.y, ci.prev_pivot.z };
-				oh2_interp_vec3 p_curr = { ci.curr_pivot.x, ci.curr_pivot.y, ci.curr_pivot.z };
-				oh2_interp_vec3 blended_p = oh2_frame_interp_apply_pivot_delta(live_p, p_prev, p_curr, g_interp_alpha);
-				real_point3d cam_p = { blended_p.x, blended_p.y, blended_p.z };
-				cam_origin = cam_p;
-				g_active_cam_interp_valid = true;
-				g_active_cam_interp_pos = cam_p;
-				w2v.position.x = -(f.i * cam_p.x + l.i * cam_p.y + u.i * cam_p.z);
-				w2v.position.y = -(f.j * cam_p.x + l.j * cam_p.y + u.j * cam_p.z);
-				w2v.position.z = -(f.k * cam_p.x + l.k * cam_p.y + u.k * cam_p.z);
+				/* First-person: keep orientation 100% live for zero mouse-look latency.
+				 * Only shift by pivot delta when render.camera.position is tracking ci.curr_pivot
+				 * to avoid double-shifting during smooth observer camera sweeps (e.g., 3P->1P seat exit). */
+				float const cdx = render.camera.position.x - ci.curr_pivot.x;
+				float const cdy = render.camera.position.y - ci.curr_pivot.y;
+				float const cdz = render.camera.position.z - ci.curr_pivot.z;
+				float const cam_piv_d2 = cdx * cdx + cdy * cdy + cdz * cdz;
+				if (cam_piv_d2 < 0.25f)
+				{
+					oh2_interp_vec3 live_p = { render.camera.position.x, render.camera.position.y, render.camera.position.z };
+					oh2_interp_vec3 p_prev = { ci.prev_pivot.x, ci.prev_pivot.y, ci.prev_pivot.z };
+					oh2_interp_vec3 p_curr = { ci.curr_pivot.x, ci.curr_pivot.y, ci.curr_pivot.z };
+					oh2_interp_vec3 blended_p = oh2_frame_interp_apply_pivot_delta(live_p, p_prev, p_curr, g_interp_alpha);
+					real_point3d cam_p = { blended_p.x, blended_p.y, blended_p.z };
+					cam_origin = cam_p;
+					g_active_cam_interp_valid = true;
+					g_active_cam_interp_pos = cam_p;
+					w2v.position.x = -(f.i * cam_p.x + l.i * cam_p.y + u.i * cam_p.z);
+					w2v.position.y = -(f.j * cam_p.x + l.j * cam_p.y + u.j * cam_p.z);
+					w2v.position.z = -(f.k * cam_p.x + l.k * cam_p.y + u.k * cam_p.z);
+				}
 			}
 		}
 	}
@@ -2317,6 +2383,20 @@ static uint8_t xbox_d3dtaddress_to_vk_addr(byte d3d_addr)
 	case XBOX_D3DTADDRESS_BORDER:      return (uint8_t)VK_TEX_ADDR_BORDER;
 	case XBOX_D3DTADDRESS_CLAMPTOEDGE: return (uint8_t)VK_TEX_ADDR_CLAMP;
 	default:                           return (uint8_t)VK_TEX_ADDR_WRAP;
+	}
+}
+
+/* port: MCC v13 spas tags store standard D3D9 D3DTADDRESS (1=WRAP, 2=MIRROR, 3=CLAMP, 4=BORDER, 5=MIRRORONCE). */
+static uint8_t mcc_d3dtaddress_to_vk_addr(byte d3d_addr)
+{
+	switch (d3d_addr)
+	{
+	case 1:  return (uint8_t)VK_TEX_ADDR_WRAP;
+	case 2:  return (uint8_t)VK_TEX_ADDR_MIRROR;
+	case 3:  return (uint8_t)VK_TEX_ADDR_CLAMP;
+	case 4:  return (uint8_t)VK_TEX_ADDR_BORDER;
+	case 5:  return (uint8_t)VK_TEX_ADDR_MIRROR;
+	default: return (uint8_t)VK_TEX_ADDR_WRAP;
 	}
 }
 
@@ -2429,59 +2509,100 @@ static bool get_stem_layer_pass_info(
 					s_shader_pass_postprocess_implementation_new const *pi = ppp->get_implementation(0);
 					auto scan_rs = [&](s_tag_block_index const &idx)
 					{
+						bool const is_mcc_spas = mcc_content_is_map_open();
 						bool has_blend = false;
-						unsigned long src_b = XBOX_D3DBLEND_SRCALPHA;
-						unsigned long dst_b = XBOX_D3DBLEND_INVSRCALPHA;
-						unsigned long blend_op = XBOX_D3DBLENDOP_ADD;
+						unsigned long src_b = is_mcc_spas ? 5u : (unsigned long)XBOX_D3DBLEND_SRCALPHA;
+						unsigned long dst_b = is_mcc_spas ? 6u : (unsigned long)XBOX_D3DBLEND_INVSRCALPHA;
+						unsigned long blend_op = is_mcc_spas ? 1u : (unsigned long)XBOX_D3DBLENDOP_ADD;
 						for (long ri = 0; ri < (long)idx.count; ri++)
 						{
 							long pos = (long)idx.start_index + ri;
 							if (pos < 0 || pos >= ppp->render_states.count) break;
 							s_render_state const *rs = ppp->get_render_state(pos);
 							if (!rs) continue;
-							if (rs->state_index == (byte)XBOX_D3DRS_COLORWRITEENABLE && rs->value == 0)
+							if (is_mcc_spas)
 							{
-								pass_color_write_zero = true;
+								/* port: MCC v13 spas stores D3D9 render state IDs (0x0E..0xAB). */
+								if (rs->state_index == 0xA8u && rs->value == 0) pass_color_write_zero = true;
+								if (rs->state_index == 0x0Eu) pass_zwrite = (rs->value != 0);
+								if (rs->state_index == 0x0Fu && rs->value != 0) out_alpha_test = true;
+								if (rs->state_index == 0x16u && rs->value == 1u /* D3DCULL_NONE */)
+								{
+									pinfo.is_two_sided = true;
+									if (out_two_sided) *out_two_sided = true;
+								}
+								if (rs->state_index == 0x1Bu && rs->value != 0) has_blend = true;
+								if (rs->state_index == 0x13u) src_b = rs->value;
+								if (rs->state_index == 0x14u) dst_b = rs->value;
+								if (rs->state_index == 0xABu) blend_op = rs->value;
 							}
-							if (rs->state_index == (byte)XBOX_D3DRS_ZWRITEENABLE)
+							else
 							{
-								pass_zwrite = (rs->value != 0);
+								if (rs->state_index == (byte)XBOX_D3DRS_COLORWRITEENABLE && rs->value == 0)
+								{
+									pass_color_write_zero = true;
+								}
+								if (rs->state_index == (byte)XBOX_D3DRS_ZWRITEENABLE)
+								{
+									pass_zwrite = (rs->value != 0);
+								}
+								if (rs->state_index == (byte)XBOX_D3DRS_ALPHATESTENABLE && rs->value != 0)
+								{
+									out_alpha_test = true;
+								}
+								if (rs->state_index == (byte)XBOX_D3DRS_CULLMODE && rs->value == (unsigned long)XBOX_D3DCULL_NONE)
+								{
+									pinfo.is_two_sided = true;
+									if (out_two_sided) *out_two_sided = true;
+								}
+								if (rs->state_index == (byte)XBOX_D3DRS_ALPHABLENDENABLE && rs->value != 0)
+								{
+									has_blend = true;
+								}
+								if (rs->state_index == (byte)XBOX_D3DRS_SRCBLEND) src_b = rs->value;
+								if (rs->state_index == (byte)XBOX_D3DRS_DESTBLEND) dst_b = rs->value;
+								if (rs->state_index == (byte)XBOX_D3DRS_BLENDOP) blend_op = rs->value;
 							}
-							if (rs->state_index == (byte)XBOX_D3DRS_ALPHATESTENABLE && rs->value != 0)
-							{
-								out_alpha_test = true;
-							}
-							if (rs->state_index == (byte)XBOX_D3DRS_CULLMODE && rs->value == (unsigned long)XBOX_D3DCULL_NONE)
-							{
-								pinfo.is_two_sided = true;
-								if (out_two_sided) *out_two_sided = true;
-							}
-							if (rs->state_index == (byte)XBOX_D3DRS_ALPHABLENDENABLE && rs->value != 0)
-							{
-								has_blend = true;
-							}
-							if (rs->state_index == (byte)XBOX_D3DRS_SRCBLEND) src_b = rs->value;
-							if (rs->state_index == (byte)XBOX_D3DRS_DESTBLEND) dst_b = rs->value;
-							if (rs->state_index == (byte)XBOX_D3DRS_BLENDOP) blend_op = rs->value;
 						}
 						(void)blend_op;
 						pinfo.has_blend = has_blend;
 						if (has_blend)
 						{
-							if ((src_b == (unsigned long)XBOX_D3DBLEND_DESTCOLOR && dst_b == (unsigned long)XBOX_D3DBLEND_ZERO) ||
-								(src_b == (unsigned long)XBOX_D3DBLEND_ZERO && dst_b == (unsigned long)XBOX_D3DBLEND_SRCCOLOR))
+							if (is_mcc_spas)
 							{
-								pinfo.is_multiplicative = true;
-							}
-							else if (dst_b == (unsigned long)XBOX_D3DBLEND_ONE)
-							{
-								pinfo.is_additive = true;
-								if (src_b == (unsigned long)XBOX_D3DBLEND_ONE) pinfo.is_add_one_one = true;
+								/* D3D9: ZERO=1, ONE=2, SRCCOLOR=3, DESTCOLOR=9 */
+								if ((src_b == 9u && dst_b == 1u) || (src_b == 1u && dst_b == 3u))
+								{
+									pinfo.is_multiplicative = true;
+								}
+								else if (dst_b == 2u)
+								{
+									pinfo.is_additive = true;
+									if (src_b == 2u) pinfo.is_add_one_one = true;
+								}
+								else
+								{
+									pinfo.is_alpha_blend = true;
+									if (src_b == 2u) pinfo.is_premult_alpha = true;
+								}
 							}
 							else
 							{
-								pinfo.is_alpha_blend = true;
-								if (src_b == (unsigned long)XBOX_D3DBLEND_ONE) pinfo.is_premult_alpha = true;
+								if ((src_b == (unsigned long)XBOX_D3DBLEND_DESTCOLOR && dst_b == (unsigned long)XBOX_D3DBLEND_ZERO) ||
+									(src_b == (unsigned long)XBOX_D3DBLEND_ZERO && dst_b == (unsigned long)XBOX_D3DBLEND_SRCCOLOR))
+								{
+									pinfo.is_multiplicative = true;
+								}
+								else if (dst_b == (unsigned long)XBOX_D3DBLEND_ONE)
+								{
+									pinfo.is_additive = true;
+									if (src_b == (unsigned long)XBOX_D3DBLEND_ONE) pinfo.is_add_one_one = true;
+								}
+								else
+								{
+									pinfo.is_alpha_blend = true;
+									if (src_b == (unsigned long)XBOX_D3DBLEND_ONE) pinfo.is_premult_alpha = true;
+								}
 							}
 						}
 						bool allow_layer_blend_update = (layer_index == _render_layer_transparent)
@@ -2534,7 +2655,21 @@ static bool get_stem_layer_pass_info(
 								{
 									out_alpha_test = true;
 								}
-								if (ts->address_u >= XBOX_D3DTADDRESS_WRAP && ts->address_u <= XBOX_D3DTADDRESS_CLAMPTOEDGE &&
+								if (mcc_content_is_map_open())
+								{
+									if (ts->address_u >= 1 && ts->address_u <= 5 && ts->address_v >= 1 && ts->address_v <= 5)
+									{
+										std::pair<uint8_t, uint8_t> ap = std::make_pair(
+											mcc_d3dtaddress_to_vk_addr(ts->address_u),
+											mcc_d3dtaddress_to_vk_addr(ts->address_v));
+										pinfo.bm_addr[(int)pt->bitmap_parameter_index] = ap;
+										if (out_bm_addr && pass_i == 0)
+										{
+											(*out_bm_addr)[(int)pt->bitmap_parameter_index] = ap;
+										}
+									}
+								}
+								else if (ts->address_u >= XBOX_D3DTADDRESS_WRAP && ts->address_u <= XBOX_D3DTADDRESS_CLAMPTOEDGE &&
 									ts->address_v >= XBOX_D3DTADDRESS_WRAP && ts->address_v <= XBOX_D3DTADDRESS_CLAMPTOEDGE)
 								{
 									std::pair<uint8_t, uint8_t> ap = std::make_pair(
@@ -2762,7 +2897,17 @@ static s_cached_shader_mat const *resolve_shader_material(long shader_index, lon
 			entry.trans_tint[0] = 1.0f; entry.trans_tint[1] = 1.0f; entry.trans_tint[2] = 1.0f; entry.trans_tint[3] = 1.0f;
 			entry.trans_tint2[0] = 1.0f; entry.trans_tint2[1] = 1.0f; entry.trans_tint2[2] = 1.0f; entry.trans_tint2[3] = 1.0f;
 			entry.vc_alpha_scale = 1.0f;
+			entry.opaque_bloom_scale = 1.0f;
 			entry.holo_base_alpha_scale = 1.0f;
+			entry.holo_pc0_a = 77.0f / 255.0f;
+			entry.holo_pc1_a = 128.0f / 255.0f;
+			entry.holo_pc3_a = 127.0f / 255.0f;
+			entry.holo_pc2_rgb[0] = 97.0f / 255.0f;
+			entry.holo_pc2_rgb[1] = 170.0f / 255.0f;
+			entry.holo_pc2_rgb[2] = 254.0f / 255.0f;
+			entry.holo_uv_scale[0][0] = 5.0f; entry.holo_uv_scale[0][1] = 5.0f;
+			entry.holo_uv_scale[1][0] = 8.0f; entry.holo_uv_scale[1][1] = 8.0f;
+			entry.holo_uv_scale[2][0] = 8.0f; entry.holo_uv_scale[2][1] = 8.0f;
 			for (int ai = 0; ai < 6; ai++) { entry.slot_addr_u[ai] = VK_TEX_ADDR_WRAP; entry.slot_addr_v[ai] = VK_TEX_ADDR_WRAP; }
 			entry.slot_addr_u[1] = VK_TEX_ADDR_CLAMP;
 			entry.slot_addr_v[1] = VK_TEX_ADDR_CLAMP;
@@ -2790,6 +2935,7 @@ static s_cached_shader_mat const *resolve_shader_material(long shader_index, lon
 				std::unordered_map<int, std::pair<uint8_t, uint8_t>> addr_texaccum, addr_lm, addr_illum, addr_trans, addr_env, addr_overlay, addr_holo, addr_bloom;
 				std::vector<s_stem_pass_info> trans_passes;
 				std::vector<s_stem_pass_info> illum_passes;
+				std::vector<s_stem_pass_info> env_passes;
 				bool dummy_at = false, dummy_ab = false, dummy_add = false, dummy_one_one = false;
 				bool illum_ab = false, illum_add = false, illum_one_one = false, illum_premult = false;
 				bool holo_ab = false, holo_add = false, holo_one_one = false, holo_premult = false;
@@ -2801,7 +2947,7 @@ static s_cached_shader_mat const *resolve_shader_material(long shader_index, lon
 					has_texaccum = get_stem_layer_pass_info(stem, _render_layer_texaccum, entry.is_alpha_test, dummy_ab, dummy_add, dummy_one_one, rm_texaccum, &addr_texaccum, &vc_texaccum, NULL, &entry.is_two_sided);
 					has_lm = get_stem_layer_pass_info(stem, _render_layer_lightmap_indirect, entry.is_alpha_test, dummy_ab, dummy_add, dummy_one_one, rm_lm, &addr_lm, &vc_lm, NULL, &entry.is_two_sided, NULL, NULL, &lm_all_depth_only);
 					has_illum = get_stem_layer_pass_info(stem, _render_layer_selfillumination, dummy_at, illum_ab, illum_add, illum_one_one, rm_illum, &addr_illum, &vc_illum, &illum_premult, &entry.is_two_sided, NULL, &illum_passes, &illum_all_depth_only);
-					has_env = get_stem_layer_pass_info(stem, _render_layer_environment_map, dummy_at, dummy_ab, dummy_add, dummy_one_one, rm_env, &addr_env, &vc_env);
+					has_env = get_stem_layer_pass_info(stem, _render_layer_environment_map, dummy_at, dummy_ab, dummy_add, dummy_one_one, rm_env, &addr_env, &vc_env, NULL, NULL, NULL, &env_passes);
 					has_overlay = get_stem_layer_pass_info(stem, _render_layer_overlay, dummy_at, dummy_ab, dummy_add, dummy_one_one, rm_overlay, &addr_overlay, &vc_overlay, NULL, &entry.is_two_sided);
 					has_trans = get_stem_layer_pass_info(stem, _render_layer_transparent, dummy_at, entry.is_alpha_blend, entry.is_additive, entry.is_add_one_one, rm_trans, &addr_trans, &vc_trans, &entry.is_premult_alpha, &entry.is_two_sided, &entry.is_multiplicative, &trans_passes);
 					has_hologram = get_stem_layer_pass_info(stem, _render_layer_hologram, dummy_at, holo_ab, holo_add, holo_one_one, rm_holo, &addr_holo, &vc_holo, &holo_premult, &entry.is_two_sided);
@@ -2831,6 +2977,11 @@ static s_cached_shader_mat const *resolve_shader_material(long shader_index, lon
 							entry.is_alpha_blend = illum_ab;
 							entry.is_premult_alpha = illum_premult;
 						}
+						else if (has_illum && !illum_all_depth_only)
+						{
+							/* port: opaque self-illumination-only shaders (illum, illum_bloom_opaque, illum_3_channel_opaque) */
+							entry.is_opaque_unlit_illum = true;
+						}
 						else if (has_hologram)
 						{
 							entry.is_transparent_only = true;
@@ -2844,6 +2995,25 @@ static s_cached_shader_mat const *resolve_shader_material(long shader_index, lon
 
 				char const *stem_name = (sh->shader_template.index != NONE) ? tag_get_name(sh->shader_template.index) : NULL;
 				bool stem_is_change_color = stem_name && str_contains_ci(stem_name, "change_color");
+				bool stem_is_transparent_lit = stem_name && !is_sky && str_contains_ci(stem_name, "transparent_lit");
+				if (stem_is_transparent_lit)
+				{
+					entry.is_transparent_lit = true;
+					entry.is_two_sided = true;
+					entry.is_alpha_blend = true;
+				}
+				if (stem_name && (str_contains_ci(stem_name, "illum_opaque") || str_contains_ci(stem_name, "illum_bloom_opaque") || str_contains_ci(stem_name, "illum_3_channel_opaque") || str_contains_ci(stem_name, "illum_bloom_3_channel_opaque")))
+				{
+					entry.is_opaque_unlit_illum = true;
+				}
+				if (stem_is_change_color)
+				{
+					if (str_contains_ci(stem_name, "one_change_color")) entry.change_color_channels = 1;
+					else if (str_contains_ci(stem_name, "two_change_color")) entry.change_color_channels = 2;
+					else if (str_contains_ci(stem_name, "three_change_color")) entry.change_color_channels = 3;
+					else if (str_contains_ci(stem_name, "four_change_color")) entry.change_color_channels = 4;
+					else entry.change_color_channels = 3;
+				}
 				bool stem_is_one_alpha_env = stem_name && !is_sky && str_contains_ci(stem_name, "one_alpha_env");
 				bool stem_is_two_add_env_illum = stem_name && !is_sky && str_contains_ci(stem_name, "two_add_env_illum");
 				bool stem_is_3_channel = stem_name && str_contains_ci(stem_name, "3_channel");
@@ -2949,6 +3119,7 @@ static s_cached_shader_mat const *resolve_shader_material(long shader_index, lon
 					entry.trans_tint[0] = 0.28f; entry.trans_tint[1] = 0.44f; entry.trans_tint[2] = 0.56f; entry.trans_tint[3] = 0.72f;
 					entry.has_env_map = true;
 					entry.has_overlays = true;
+					entry.has_uv_scroll = true;
 				}
 				/* 2) Extract bump, detail0, detail1, and exact component-masked UV scales from template pass remappings */
 				if (pp)
@@ -3164,7 +3335,7 @@ static s_cached_shader_mat const *resolve_shader_material(long shader_index, lon
 							}
 						}
 					}
-					if (diff_grp == NONE && entry.is_transparent_only)
+					if (diff_grp == NONE && (entry.is_transparent_only || entry.is_opaque_unlit_illum))
 					{
 						for (size_t ri = 0; ri < rm_illum.size() && diff_grp == NONE; ri++)
 						{
@@ -3228,7 +3399,10 @@ static s_cached_shader_mat const *resolve_shader_material(long shader_index, lon
 							if (g == diff_grp || g == bump_grp || g == det0_grp || g == illum_grp) continue;
 							if (bitmap_group_is_normal_map(bg, bd)) continue;
 							if (bg->usage == _bitmap_group_usage_detail_map) continue;
-							if (bd->width < 64 || bd->height < 64) continue;
+							char const *cbnm = tag_get_name(g);
+							bool name_is_cc = cbnm && str_contains_ci(cbnm, "change_color");
+							if (bd->width < 4 || bd->height < 4) continue;
+							if (!name_is_cc && !entry.is_transparent_lit && (bd->width < 64 || bd->height < 64)) continue;
 							if (bd->format == _bitmap_format_ay8 || bd->format == _bitmap_format_a8) continue;
 							if (bg->usage == 6) continue;
 							cc_grp = g; cc_sub = s;
@@ -3242,7 +3416,7 @@ static s_cached_shader_mat const *resolve_shader_material(long shader_index, lon
 					}
 
 					/* Check whether resolved diffuse bitmap is single-channel luminance/alpha only (y8/a8) */
-				if (diff_grp != NONE)
+					if (diff_grp != NONE)
 					{
 						bitmap_group const *dbg = (bitmap_group const *)safe_tag_get(BITMAP_GROUP_TAG, diff_grp);
 						if (dbg && dbg->bitmaps.count > 0)
@@ -3282,7 +3456,7 @@ static s_cached_shader_mat const *resolve_shader_material(long shader_index, lon
 					}
 
 					/* Multi-layer transparent & sky mask bindings (e.g. plasma_alpha, sky_two_alpha_clouds, two_add_clouds) */
-					if ((entry.is_transparent_only || is_sky) && !stem_is_one_alpha_env && !stem_is_two_alpha_env_mc && !stem_is_plasma_mask_offset && !stem_is_one_add_illum_detail && pp->bitmaps.count >= 2 && pp->bitmaps.address)
+					if ((entry.is_transparent_only || is_sky) && !entry.is_transparent_lit && !stem_is_one_alpha_env && !stem_is_two_alpha_env_mc && !stem_is_plasma_mask_offset && !stem_is_one_add_illum_detail && pp->bitmaps.count >= 2 && pp->bitmaps.address)
 					{
 						for (long bi = 0; bi < pp->bitmaps.count; bi++)
 						{
@@ -3358,6 +3532,35 @@ static s_cached_shader_mat const *resolve_shader_material(long shader_index, lon
 							if (!dup) entry.overlay_inputs.push_back(ov->input_name);
 						}
 					}
+					/* port: gate automatic UV scrolling so weapon shaders with non-scrolling overlays
+					 * (e.g. plasma_rifle_current / plasma_rifle_gauge) stay anchored in place. */
+					{
+						bool has_uv_anim = false;
+						if (sh->parameters.count > 0 && sh->parameters.address)
+						{
+							for (long pai = 0; pai < sh->parameters.count && !has_uv_anim; pai++)
+							{
+								s_shader_parameter const *sp = TAG_BLOCK_GET_ELEMENT(&sh->parameters, pai, s_shader_parameter);
+								if (!sp || sp->animation_properties.count <= 0 || !sp->animation_properties.address) continue;
+								for (long api = 0; api < sp->animation_properties.count; api++)
+								{
+									s_shader_animation_property const *ap = TAG_BLOCK_GET_ELEMENT(&sp->animation_properties, api, s_shader_animation_property);
+									if (ap && (ap->type == _shader_animation_type_bitmap_translation_x ||
+										ap->type == _shader_animation_type_bitmap_translation_y ||
+										ap->type == _shader_animation_type_bitmap_translation_z))
+									{
+										has_uv_anim = true;
+										break;
+									}
+								}
+							}
+						}
+						char const *sh_nm_sc = tag_get_name(shader_index);
+						bool is_weapon_glow = (sh_nm_sc && (str_contains_ci(sh_nm_sc, "plasma_rifle_current") || str_contains_ci(sh_nm_sc, "plasma_rifle_gauge")));
+						bool is_scroll_hint = (stem_name && (str_contains_ci(stem_name, "clouds") || str_contains_ci(stem_name, "water"))) ||
+							(sh_nm_sc && (str_contains_ci(sh_nm_sc, "wave") || str_contains_ci(sh_nm_sc, "cloud")));
+						entry.has_uv_scroll = !is_weapon_glow && (entry.is_water || has_uv_anim || is_scroll_hint);
+					}
 
 					/* Alpha scale from vertex_constants[6].w on transparent-only shaders (e.g. soft volumetric cones) */
 					if (entry.is_transparent_only && pp->vertex_constants.count > 6 && pp->vertex_constants.address)
@@ -3375,20 +3578,46 @@ static s_cached_shader_mat const *resolve_shader_material(long shader_index, lon
 					if (pp->pixel_constants.count > 0 && pp->pixel_constants.address)
 					{
 						unpack_pixel32_rgb(*pp->get_pixel_constant(0), entry.spec_color_str);
-						if (illum_grp != NONE && pp->pixel_constants.count > 1)
+						if (illum_grp != NONE || entry.is_opaque_unlit_illum)
 						{
 							bool found_em = false;
-							for (long pi = pp->pixel_constants.count - 1; pi >= 1; pi--)
+							/* Prefer explicit RGB color remapping from the self-illumination pass */
+							if (!illum_passes.empty())
 							{
-								float rgb[3] = {};
-								unpack_pixel32_rgb(*pp->get_pixel_constant(pi), rgb);
-								if (rgb[0] > 0.02f || rgb[1] > 0.02f || rgb[2] > 0.02f)
+								for (size_t ri = 0; ri < illum_passes[0].pc_remaps.size(); ri++)
 								{
-									entry.emissive_color[0] = rgb[0];
-									entry.emissive_color[1] = rgb[1];
-									entry.emissive_color[2] = rgb[2];
-									found_em = true;
-									break;
+									s_pc_remap const &pr = illum_passes[0].pc_remaps[ri];
+									if (pr.component_mask == _shader_component_mask_xyz_rgb_color && (long)pr.source_index < pp->pixel_constants.count)
+									{
+										float rgb[3] = {};
+										unpack_pixel32_rgb(*pp->get_pixel_constant(pr.source_index), rgb);
+										if (rgb[0] > 0.02f || rgb[1] > 0.02f || rgb[2] > 0.02f)
+										{
+											entry.emissive_color[0] = rgb[0];
+											entry.emissive_color[1] = rgb[1];
+											entry.emissive_color[2] = rgb[2];
+											found_em = true;
+											break;
+										}
+									}
+								}
+							}
+							/* Fallback scan including index 0 (e.g. c_bloom_purplight pc[0]=0x009769d3, elite_honor_inset_lights pc[0]=0x00ff5300) */
+							long min_pi = entry.is_opaque_unlit_illum ? 0 : 1;
+							if (!found_em && pp->pixel_constants.count > min_pi)
+							{
+								for (long pi = pp->pixel_constants.count - 1; pi >= min_pi; pi--)
+								{
+									float rgb[3] = {};
+									unpack_pixel32_rgb(*pp->get_pixel_constant(pi), rgb);
+									if (rgb[0] > 0.02f || rgb[1] > 0.02f || rgb[2] > 0.02f)
+									{
+										entry.emissive_color[0] = rgb[0];
+										entry.emissive_color[1] = rgb[1];
+										entry.emissive_color[2] = rgb[2];
+										found_em = true;
+										break;
+									}
 								}
 							}
 							if (!found_em)
@@ -3396,6 +3625,28 @@ static s_cached_shader_mat const *resolve_shader_material(long shader_index, lon
 								entry.emissive_color[0] = 1.0f;
 								entry.emissive_color[1] = 1.0f;
 								entry.emissive_color[2] = 1.0f;
+							}
+							if (entry.is_opaque_unlit_illum && pp->pixel_constants.count >= 2)
+							{
+								for (long pi = 0; pi < pp->pixel_constants.count; pi++)
+								{
+									unsigned long c = *pp->get_pixel_constant(pi);
+									unsigned long r = (c >> 16) & 0xFFu;
+									unsigned long g = (c >> 8) & 0xFFu;
+									unsigned long b = c & 0xFFu;
+									unsigned long a = (c >> 24) & 0xFFu;
+									if (r == 0 && g == 0 && b == 0 && a > 0)
+									{
+										entry.opaque_bloom_scale = (float)a / 255.0f;
+										break;
+									}
+								}
+							}
+							if (entry.has_bloom_pass)
+							{
+								entry.bloom_emissive_rgb[0] = entry.emissive_color[0];
+								entry.bloom_emissive_rgb[1] = entry.emissive_color[1];
+								entry.bloom_emissive_rgb[2] = entry.emissive_color[2];
 							}
 						}
 					}
@@ -3530,7 +3781,7 @@ static s_cached_shader_mat const *resolve_shader_material(long shader_index, lon
 					{
 						entry.spec_color_str[3] = sh->lightmap_specular_brightness;
 					}
-					else if (!entry.is_alpha_test && !entry.has_detail_blend && bump_grp != NONE)
+					else if (!entry.is_alpha_test && !entry.is_transparent_lit && !entry.has_detail_blend && bump_grp != NONE)
 					{
 						entry.spec_color_str[3] = 0.28f;
 						entry.has_spec_mask_in_alpha = true;
@@ -3560,67 +3811,116 @@ static s_cached_shader_mat const *resolve_shader_material(long shader_index, lon
 						}
 					}
 
-					if (entry.has_env_map && !entry.has_change_color && pp->pixel_constants.count >= 2 && pp->pixel_constants.address)
+					if (entry.has_env_map && pp->pixel_constants.count >= 2 && pp->pixel_constants.address)
 					{
-						/* Unpack perpendicular/parallel env brightness (alpha-only constants) and Fresnel tint colors */
+						/* Unpack perpendicular/parallel env brightness (alpha-only constants) and Fresnel tint colors.
+						 * Extract alphas for BOTH standard and change-color shaders (e.g. Elite/Arbiter gold armor).
+						 * Prefer RGB tint constants appearing AFTER the alpha constants (e.g. Prophet gold crowns pc[5..6]). */
 						float max_alpha_env = 0.0f;
 						int found_alpha_cnt = 0;
-						int found_tint_cnt = 0;
-						for (long pi = 1; pi < pp->pixel_constants.count; pi++)
+						int found_pre_tint_cnt = 0;
+						int found_post_tint_cnt = 0;
+						float pre_tint[2][3] = {};
+						float post_tint[2][3] = {};
+						bool env_remapped = false;
+						if (!entry.has_change_color && !env_passes.empty())
 						{
-							unsigned long c = *pp->get_pixel_constant(pi);
-							unsigned long r = (c >> 16) & 0xFFu;
-							unsigned long g = (c >> 8) & 0xFFu;
-							unsigned long b = c & 0xFFu;
-							unsigned long a = (c >> 24) & 0xFFu;
-							if (r == 0 && g == 0 && b == 0 && a > 0)
+							for (size_t ri = 0; ri < env_passes[0].pc_remaps.size(); ri++)
 							{
-								float av = (float)a / 255.0f;
-								if (found_alpha_cnt == 0) entry.env_perp_alpha = av;
-								else if (found_alpha_cnt == 1) entry.env_para_alpha = av;
-								found_alpha_cnt++;
-								if (av > max_alpha_env) max_alpha_env = av;
+								s_pc_remap const &pr = env_passes[0].pc_remaps[ri];
+								if ((long)pr.source_index >= pp->pixel_constants.count) continue;
+								unsigned long c = *pp->get_pixel_constant(pr.source_index);
+								unsigned long r = (c >> 16) & 0xFFu;
+								unsigned long g = (c >> 8) & 0xFFu;
+								unsigned long b = c & 0xFFu;
+								unsigned long a = (c >> 24) & 0xFFu;
+								if (pr.component_mask == _shader_component_mask_w_value && a > 0 && found_alpha_cnt < 2)
+								{
+									float av = (float)a / 255.0f;
+									if (found_alpha_cnt == 0) entry.env_perp_alpha = av;
+									else entry.env_para_alpha = av;
+									found_alpha_cnt++;
+									if (av > max_alpha_env) max_alpha_env = av;
+									env_remapped = true;
+								}
+								else if (pr.component_mask == _shader_component_mask_xyz_rgb_color && (r > 8 || g > 8 || b > 8) && found_post_tint_cnt < 2)
+								{
+									post_tint[found_post_tint_cnt][0] = (float)r / 255.0f;
+									post_tint[found_post_tint_cnt][1] = (float)g / 255.0f;
+									post_tint[found_post_tint_cnt][2] = (float)b / 255.0f;
+									found_post_tint_cnt++;
+									env_remapped = true;
+								}
 							}
-							else if (r > 8 || g > 8 || b > 8)
+						}
+						if (!env_remapped)
+						{
+							for (long pi = 1; pi < pp->pixel_constants.count; pi++)
 							{
-								if (found_tint_cnt == 0)
+								unsigned long c = *pp->get_pixel_constant(pi);
+								unsigned long r = (c >> 16) & 0xFFu;
+								unsigned long g = (c >> 8) & 0xFFu;
+								unsigned long b = c & 0xFFu;
+								unsigned long a = (c >> 24) & 0xFFu;
+								if (r == 0 && g == 0 && b == 0 && a > 0)
 								{
-									entry.env_tint[0] = (float)r / 255.0f;
-									entry.env_tint[1] = (float)g / 255.0f;
-									entry.env_tint[2] = (float)b / 255.0f;
+									float av = (float)a / 255.0f;
+									if (found_alpha_cnt == 0) entry.env_perp_alpha = av;
+									else if (found_alpha_cnt == 1) entry.env_para_alpha = av;
+									found_alpha_cnt++;
+									if (av > max_alpha_env) max_alpha_env = av;
 								}
-								else if (found_tint_cnt == 1)
+								else if (!entry.has_change_color && (r > 8 || g > 8 || b > 8))
 								{
-									entry.env_tint_para[0] = (float)r / 255.0f;
-									entry.env_tint_para[1] = (float)g / 255.0f;
-									entry.env_tint_para[2] = (float)b / 255.0f;
+									if (found_alpha_cnt > 0 && found_post_tint_cnt < 2)
+									{
+										post_tint[found_post_tint_cnt][0] = (float)r / 255.0f;
+										post_tint[found_post_tint_cnt][1] = (float)g / 255.0f;
+										post_tint[found_post_tint_cnt][2] = (float)b / 255.0f;
+										found_post_tint_cnt++;
+									}
+									else if (found_alpha_cnt == 0 && found_pre_tint_cnt < 2)
+									{
+										pre_tint[found_pre_tint_cnt][0] = (float)r / 255.0f;
+										pre_tint[found_pre_tint_cnt][1] = (float)g / 255.0f;
+										pre_tint[found_pre_tint_cnt][2] = (float)b / 255.0f;
+										found_pre_tint_cnt++;
+									}
 								}
-								found_tint_cnt++;
 							}
 						}
 						if (found_alpha_cnt == 1) entry.env_para_alpha = entry.env_perp_alpha;
-						if (found_tint_cnt == 1)
+						if (!entry.has_change_color)
 						{
-							entry.env_tint_para[0] = entry.env_tint[0];
-							entry.env_tint_para[1] = entry.env_tint[1];
-							entry.env_tint_para[2] = entry.env_tint[2];
-						}
-						if (found_tint_cnt > 0)
-						{
-							entry.env_strength = (max_alpha_env > 0.65f) ? 0.78f : 0.42f;
-							if (max_alpha_env > 0.75f)
+							int use_cnt = (found_post_tint_cnt > 0) ? found_post_tint_cnt : found_pre_tint_cnt;
+							float (*use_tint)[3] = (found_post_tint_cnt > 0) ? post_tint : pre_tint;
+							if (use_cnt >= 1)
 							{
-								entry.is_high_env_reflect = true;
+								memcpy(entry.env_tint, use_tint[0], sizeof(entry.env_tint));
+								memcpy(entry.env_tint_para, (use_cnt >= 2) ? use_tint[1] : use_tint[0], sizeof(entry.env_tint_para));
+								entry.env_strength = (max_alpha_env >= 0.65f) ? 0.85f : 0.45f;
+								if (max_alpha_env >= 0.70f)
+								{
+									entry.is_high_env_reflect = true;
+								}
 							}
+						}
+						else if (max_alpha_env > 0.01f)
+						{
+							entry.env_strength = (max_alpha_env >= 0.65f) ? 0.72f : 0.42f;
 						}
 					}
 					if (entry.is_transparent_only && pp->pixel_constants.count > 0 && pp->pixel_constants.address)
 					{
 						int found_tints = 0;
+						unsigned long max_alpha_only = 0;
 						for (long pi = 0; pi < pp->pixel_constants.count; pi++)
 						{
+							unsigned long raw_pc = *pp->get_pixel_constant(pi);
+							unsigned long pc_a = (raw_pc >> 24) & 0xFFu;
+							if (pc_a > max_alpha_only) max_alpha_only = pc_a;
 							float rgb[3] = {};
-							unpack_pixel32_rgb(*pp->get_pixel_constant(pi), rgb);
+							unpack_pixel32_rgb(raw_pc, rgb);
 							if (rgb[0] > 0.02f || rgb[1] > 0.02f || rgb[2] > 0.02f)
 							{
 								if (found_tints == 0)
@@ -3642,8 +3942,18 @@ static s_cached_shader_mat const *resolve_shader_material(long shader_index, lon
 						}
 						if (found_tints == 0)
 						{
-							entry.has_zero_pixel_constants = true;
-							entry.trans_tint[0] = entry.trans_tint[1] = entry.trans_tint[2] = entry.trans_tint[3] = 0.0f;
+							if (max_alpha_only > 0)
+							{
+								/* Alpha-only pixel constant (e.g. 0xff000000 on space matte paintings) means full RGB visibility. */
+								entry.has_zero_pixel_constants = false;
+								entry.trans_tint[0] = entry.trans_tint[1] = entry.trans_tint[2] = 1.0f;
+								entry.trans_tint[3] = (float)max_alpha_only / 255.0f;
+							}
+							else
+							{
+								entry.has_zero_pixel_constants = true;
+								entry.trans_tint[0] = entry.trans_tint[1] = entry.trans_tint[2] = entry.trans_tint[3] = 0.0f;
+							}
 						}
 						else if (found_tints == 1)
 						{
@@ -4244,6 +4554,47 @@ static s_cached_shader_mat const *resolve_shader_material(long shader_index, lon
 					}
 				}
 
+				/* 3c) Authentic Xbox hologram_simple screen-space overlay shader extraction */
+				if (has_hologram && pp && ((stem_name && str_contains_ci(stem_name, "hologram")) || pp->bitmaps.count >= 3))
+				{
+					entry.is_hologram_overlay = true;
+					entry.is_multi_layer_trans = false;
+					long h_g[3] = { NONE, NONE, NONE };
+					long h_s[3] = { 0, 0, 0 };
+					for (int hi = 0; hi < 3 && hi < pp->bitmaps.count; hi++)
+					{
+						get_pp_bm(hi, h_g[hi], h_s[hi], NULL, NULL);
+					}
+					if (h_g[0] != NONE) entry.holo_t1_vk = resolve_bitmap_group_vk_texture(h_g[0], h_s[0], true, true);
+					if (h_g[1] != NONE) entry.holo_t2_vk = resolve_bitmap_group_vk_texture(h_g[1], h_s[1], true, true);
+					if (h_g[2] != NONE) entry.holo_t3_vk = resolve_bitmap_group_vk_texture(h_g[2], h_s[2], true, true);
+					if (pp->pixel_constants.count >= 4 && pp->pixel_constants.address)
+					{
+						unsigned long c0 = *pp->get_pixel_constant(0);
+						unsigned long c1 = *pp->get_pixel_constant(1);
+						unsigned long c2 = *pp->get_pixel_constant(2);
+						unsigned long c3 = *pp->get_pixel_constant(3);
+						entry.holo_pc0_a = (float)((c0 >> 24) & 0xFFu) / 255.0f;
+						entry.holo_pc1_a = (float)((c1 >> 24) & 0xFFu) / 255.0f;
+						unpack_pixel32_rgb(c2, entry.holo_pc2_rgb);
+						entry.holo_pc3_a = (float)((c3 >> 24) & 0xFFu) / 255.0f;
+					}
+					if (pp->vertex_constants.address)
+					{
+						for (int hi = 0; hi < 3 && hi < pp->vertex_constants.count; hi++)
+						{
+							real_vector4d const *vc = pp->get_vertex_constant(hi);
+							if (vc && is_finite_float(vc->i) && is_finite_float(vc->j))
+							{
+								float sx = fabsf(vc->i);
+								float sy = fabsf(vc->j);
+								if (sx >= 0.5f && sx <= 32.0f) entry.holo_uv_scale[hi][0] = sx;
+								if (sy >= 0.5f && sy <= 32.0f) entry.holo_uv_scale[hi][1] = sy;
+							}
+						}
+					}
+				}
+
 				if (diff_grp != NONE)
 				{
 					entry.diffuse_vk = resolve_bitmap_group_vk_texture(diff_grp, diff_sub, true, true);
@@ -4352,7 +4703,7 @@ static s_cached_shader_mat const *resolve_shader_material(long shader_index, lon
 		{
 			out_pipe_mode = two_sided ? VK_WORLD_TRANSPARENT_ALPHA_TWOSIDED : VK_WORLD_TRANSPARENT_ALPHA;
 		}
-		if (trans_only)
+		if (trans_only && !(mat && mat->is_transparent_lit))
 		{
 			out_flags |= VK_WFLAG_UNLIT;
 		}
@@ -5096,6 +5447,149 @@ static bool eval_nearest_light_probe(
 	return true;
 }
 
+static void evaluate_hologram_shader_animation(
+	long shader_index,
+	float t_sec,
+	s_cached_shader_mat const *mat,
+	float out_rgb[3],
+	float &out_alpha_c1,
+	float out_uv0[4],
+	float out_uv1[4],
+	float out_uv2[4])
+{
+	out_rgb[0] = mat->holo_pc2_rgb[0];
+	out_rgb[1] = mat->holo_pc2_rgb[1];
+	out_rgb[2] = mat->holo_pc2_rgb[2];
+	out_alpha_c1 = mat->holo_pc3_a;
+	float *uvs[3] = { out_uv0, out_uv1, out_uv2 };
+	for (int s = 0; s < 3; s++)
+	{
+		uvs[s][0] = mat->holo_uv_scale[s][0];
+		uvs[s][1] = mat->holo_uv_scale[s][1];
+		uvs[s][2] = 0.0f;
+		uvs[s][3] = 0.0f;
+	}
+	if (shader_index == NONE) return;
+	s_shader_definition const *sh = (s_shader_definition const *)safe_tag_get(SHADER_DEFINITION_TAG, shader_index);
+	if (!sh || sh->postprocess_definition.count <= 0 || !sh->postprocess_definition.address) return;
+	s_shader_postprocess_definition_new const *pp =
+		TAG_BLOCK_GET_ELEMENT(&sh->postprocess_definition, 0, s_shader_postprocess_definition_new);
+	if (!pp || pp->parameters.count <= 0 || !pp->parameters.address ||
+		pp->overlays.count <= 0 || !pp->overlays.address ||
+		pp->overlay_references.count <= 0 || !pp->overlay_references.address)
+		return;
+
+	auto eval_ov = [&](s_shader_postprocess_overlay_new const *ov, float &out_val) -> bool
+	{
+		if (!ov) return false;
+		float period = (is_finite_float(ov->time_period) && ov->time_period > 0.0001f) ? ov->time_period : 1.0f;
+		float input = fmodf(t_sec / period, 1.0f);
+		if (input < 0.0f) input += 1.0f;
+		float v = ov->function.evaluate_and_map_to_output_range(input, 0.0f);
+		if (!is_finite_float(v)) return false;
+		out_val = v;
+		return true;
+	};
+
+	/* Param 0: Stage 2 color curve (C0.rgb) */
+	if (pp->parameters.count > 0)
+	{
+		s_shader_postprocess_animated_parameter const *ap = pp->get_parameter(0);
+		if (ap && ap->overlay_references.count > 0 && (long)ap->overlay_references.start_index < pp->overlay_references.count)
+		{
+			s_shader_postprocess_overlay_reference const *or0 = pp->get_overlay_reference(ap->overlay_references.start_index);
+			if (or0 && or0->overlay_index >= 0 && or0->overlay_index < pp->overlays.count)
+			{
+				s_shader_postprocess_overlay_new const *ov = pp->get_overlay(or0->overlay_index);
+				float period = (ov && is_finite_float(ov->time_period) && ov->time_period > 0.0001f) ? ov->time_period : 1.0f;
+				float input = fmodf(t_sec / period, 1.0f);
+				if (input < 0.0f) input += 1.0f;
+				real_rgb_color c = {};
+				ov->function.evaluate_color(input, &c);
+				if (is_finite_float(c.red) && is_finite_float(c.green) && is_finite_float(c.blue) &&
+					(c.red + c.green + c.blue) > 0.05f)
+				{
+					out_rgb[0] = std::min<float>(1.0f, std::max<float>(0.0f, c.red));
+					out_rgb[1] = std::min<float>(1.0f, std::max<float>(0.0f, c.green));
+					out_rgb[2] = std::min<float>(1.0f, std::max<float>(0.0f, c.blue));
+				}
+			}
+		}
+	}
+
+	/* Param 1: Stage 2 opacity pulse (C1.a) */
+	if (pp->parameters.count > 1)
+	{
+		s_shader_postprocess_animated_parameter const *ap = pp->get_parameter(1);
+		if (ap && ap->overlay_references.count > 0 && (long)ap->overlay_references.start_index < pp->overlay_references.count)
+		{
+			s_shader_postprocess_overlay_reference const *or1 = pp->get_overlay_reference(ap->overlay_references.start_index);
+			if (or1 && or1->overlay_index >= 0 && or1->overlay_index < pp->overlays.count)
+			{
+				float a_val = out_alpha_c1;
+				if (eval_ov(pp->get_overlay(or1->overlay_index), a_val))
+				{
+					out_alpha_c1 = std::min<float>(0.85f, std::max<float>(0.15f, a_val));
+				}
+			}
+		}
+	}
+
+	/* Map animated_parameters -> bitmap slots 0..2 via animated_parameter_references */
+	long slot_to_param[3] = { -1, -1, -1 };
+	if (pp->animated_parameter_references.count > 0 && pp->animated_parameter_references.address)
+	{
+		for (long ri = 0; ri < pp->animated_parameter_references.count; ri++)
+		{
+			s_shader_postprocess_animated_parameter_reference const *apr = pp->get_parameter_reference(ri);
+			if (!apr) continue;
+			unsigned long raw = 0;
+			memcpy(&raw, apr, sizeof(raw));
+			if ((raw & 0x00FFFF00u) == 0u && apr->bitmap.transform_index < 3 && apr->bitmap.parameter_index < pp->parameters.count)
+			{
+				slot_to_param[apr->bitmap.transform_index] = (long)apr->bitmap.parameter_index;
+			}
+		}
+	}
+	if (slot_to_param[0] < 0 && pp->parameters.count > 2) slot_to_param[0] = 2;
+	if (slot_to_param[1] < 0 && pp->parameters.count > 4) slot_to_param[1] = 4;
+	if (slot_to_param[2] < 0 && pp->parameters.count > 3) slot_to_param[2] = 3;
+
+	for (int s = 0; s < 3; s++)
+	{
+		long pidx = slot_to_param[s];
+		if (pidx < 0 || pidx >= pp->parameters.count) continue;
+		s_shader_postprocess_animated_parameter const *ap = pp->get_parameter(pidx);
+		if (!ap || ap->overlay_references.count == 0) continue;
+		for (long oi = 0; oi < (long)ap->overlay_references.count; oi++)
+		{
+			long rpos = (long)ap->overlay_references.start_index + oi;
+			if (rpos < 0 || rpos >= pp->overlay_references.count) break;
+			s_shader_postprocess_overlay_reference const *or_p = pp->get_overlay_reference(rpos);
+			if (!or_p || or_p->overlay_index < 0 || or_p->overlay_index >= pp->overlays.count) continue;
+			float v = 0.0f;
+			if (!eval_ov(pp->get_overlay(or_p->overlay_index), v)) continue;
+			switch (or_p->type)
+			{
+			case _shader_animation_type_bitmap_scale_x:
+				if (fabsf(v) >= 0.5f && fabsf(v) <= 32.0f) uvs[s][0] = fabsf(v);
+				break;
+			case _shader_animation_type_bitmap_scale_y:
+				if (fabsf(v) >= 0.5f && fabsf(v) <= 32.0f) uvs[s][1] = fabsf(v);
+				break;
+			case _shader_animation_type_bitmap_translation_x:
+				uvs[s][2] = fmodf(v, 1.0f);
+				break;
+			case _shader_animation_type_bitmap_translation_y:
+				uvs[s][3] = fmodf(v, 1.0f);
+				break;
+			default:
+				break;
+			}
+		}
+	}
+}
+
 static void submit_geometry_section_parts(
 	geometry_section const *gsec,
 	tag_block const *materials,
@@ -5111,7 +5605,8 @@ static void submit_geometry_section_parts(
 	bool is_active_camo = false,
 	long effect_shader_index = NONE,
 	bool check_breakable_surface = false,
-	long breakable_instance_index = NONE)
+	long breakable_instance_index = NONE,
+	bool is_hologram_sec = false)
 {
 	if (!gsec || !materials || gsec->parts.count <= 0 || !gsec->parts.address || !gsec->indices.address) return;
 	if (g_world_vert_scratch.empty()) return;
@@ -5228,7 +5723,7 @@ static void submit_geometry_section_parts(
 				{
 					dp.change_colors_packed[ci] = (ci < (int)extern_info->change_color_count)
 						? (extern_info->change_colors[ci] & 0x00FFFFFFu)
-						: 0x00FFFFFFu;
+						: 0x00000000u;
 				}
 			}
 			else
@@ -5236,6 +5731,14 @@ static void submit_geometry_section_parts(
 				dp.change_colors_packed[0] = 0x00566A4Au;
 				dp.change_colors_packed[1] = 0x004E5C45u;
 				dp.change_colors_packed[2] = 0x00808080u;
+			}
+			if (mat->change_color_channels == 1)
+			{
+				dp.extra_flags |= VK_WEXTRA_ONE_CHANGE_COLOR;
+			}
+			else if (mat->change_color_channels == 2)
+			{
+				dp.extra_flags |= VK_WEXTRA_TWO_CHANGE_COLOR;
 			}
 		}
 		bool emblem_flip_u = false;
@@ -5374,7 +5877,7 @@ static void submit_geometry_section_parts(
 				 * (there is no detail1 texture in multiLayer). Zero it before optional scroll. */
 				dp.detail_scales[2] = 0.0f;
 				dp.detail_scales[3] = 0.0f;
-				if (mat->has_overlays)
+				if (mat->has_uv_scroll)
 				{
 					float scroll = fmodf((float)render_time_get() * 0.045f, 1.0f);
 					bool has_mask_layer3 = ((dp.flags & VK_WFLAG_HAS_ILLUM) != 0u);
@@ -5598,10 +6101,86 @@ static void submit_geometry_section_parts(
 			dp.tint[0] = mat->sun_vol_tint[0];
 			dp.tint[1] = mat->sun_vol_tint[1];
 			dp.tint[2] = mat->sun_vol_tint[2];
-			dp.tint[3] = mat->sun_vol_tint[3] * alpha;
+			dp.tint[3] = mat->sun_vol_tint[3] * alpha * mat->vc_alpha_scale;
 			dp.casts_shadow = false;
 			submit_part(dp);
 			continue;
+		}
+
+		/* port: Xbox hologram_simple screen-space animated overlay pass */
+		if (mat && mat->is_hologram_overlay && not_sky)
+		{
+			float h_rgb[3], h_alpha_c1, h_uv0[4], h_uv1[4], h_uv2[4];
+			evaluate_hologram_shader_animation(shader_index, (float)render_time_get(), mat, h_rgb, h_alpha_c1, h_uv0, h_uv1, h_uv2);
+			float eff_scale = 1.0f;
+			if (extern_info && extern_info->effect_amount > 0)
+				eff_scale = (float)extern_info->effect_amount / 255.0f;
+			else if (alpha > 0.01f && alpha < 0.99f)
+				eff_scale = alpha;
+			dp.pipeline_mode = mat->is_two_sided ? VK_WORLD_TRANSPARENT_ALPHA_TWOSIDED : VK_WORLD_TRANSPARENT_ALPHA;
+			dp.extra_flags = VK_WEXTRA_HOLOGRAM_OVERLAY;
+			dp.flags = VK_WFLAG_UNLIT |
+				((mat->holo_t1_vk >= VK_TEX_USER_FIRST) ? VK_WFLAG_HAS_DIFFUSE : 0u) |
+				((mat->holo_t2_vk >= VK_TEX_USER_FIRST) ? VK_WFLAG_HAS_DETAIL0 : 0u) |
+				((mat->holo_t3_vk >= VK_TEX_USER_FIRST) ? VK_WFLAG_HAS_DETAIL_BLEND : 0u);
+			dp.tex_diffuse = mat->holo_t1_vk;
+			dp.tex_detail0 = mat->holo_t2_vk;
+			dp.tex_detail1 = mat->holo_t3_vk;
+			memcpy(dp.base_uv_scale, h_uv0, sizeof(dp.base_uv_scale));
+			memcpy(dp.detail_scales, h_uv1, sizeof(dp.detail_scales));
+			dp.bump_illum_scales[0] = h_uv2[0];
+			dp.bump_illum_scales[1] = h_uv2[1];
+			dp.bump_illum_scales[2] = h_uv2[2];
+			dp.bump_illum_scales[3] = h_uv2[3];
+			dp.tint[0] = h_rgb[0];
+			dp.tint[1] = h_rgb[1];
+			dp.tint[2] = h_rgb[2];
+			dp.tint[3] = h_alpha_c1 * eff_scale;
+			dp.spec_color_str[0] = mat->holo_pc0_a;
+			dp.spec_color_str[1] = mat->holo_pc1_a;
+			uint32_t w_n = (uint32_t)VK_TEX_ADDR_WRAP | ((uint32_t)VK_TEX_ADDR_WRAP << 2);
+			dp.sampler_addr_packed = 0x80000000u | (w_n << 0) | (w_n << 12) | (w_n << 16);
+			dp.casts_shadow = false;
+			submit_part(dp);
+			continue;
+		}
+
+		/* port: opaque self-illumination-only shaders (illum_bloom_opaque, illum, illum_bloom_3_channel_opaque) */
+		if (mat && mat->is_opaque_unlit_illum && not_sky)
+		{
+			dp.flags |= VK_WFLAG_UNLIT;
+			dp.extra_flags |= VK_WEXTRA_OPAQUE_BLOOM_ALPHA;
+			dp.emissive_color[3] = mat->opaque_bloom_scale > 0.01f ? mat->opaque_bloom_scale : 1.0f;
+			if (!mat->is_illum_3_channel)
+			{
+				dp.tint[0] = mat->emissive_color[0];
+				dp.tint[1] = mat->emissive_color[1];
+				dp.tint[2] = mat->emissive_color[2];
+			}
+			else
+			{
+				auto to_u8_3c = [](float x) -> uint32_t {
+					return (uint32_t)(std::min<float>(1.0f, std::max<float>(0.0f, x)) * 255.0f + 0.5f);
+				};
+				dp.extra_flags |= VK_WEXTRA_ILLUM_3_CHANNEL;
+				dp.emissive_color[0] = mat->emissive_color[0];
+				dp.emissive_color[1] = mat->emissive_color[1];
+				dp.emissive_color[2] = mat->emissive_color[2];
+				dp.change_colors_packed[0] = (to_u8_3c(mat->illum_ch1_rgb[0]) << 16) | (to_u8_3c(mat->illum_ch1_rgb[1]) << 8) | to_u8_3c(mat->illum_ch1_rgb[2]);
+				dp.change_colors_packed[1] = (to_u8_3c(mat->illum_ch2_rgb[0]) << 16) | (to_u8_3c(mat->illum_ch2_rgb[1]) << 8) | to_u8_3c(mat->illum_ch2_rgb[2]);
+			}
+			if (dp.tex_diffuse < VK_TEX_USER_FIRST && mat->illum_vk >= VK_TEX_USER_FIRST)
+			{
+				dp.tex_diffuse = mat->illum_vk;
+				dp.flags |= VK_WFLAG_HAS_DIFFUSE;
+			}
+		}
+
+		/* port: base model draw for a hologram group runs in Pass 2 after clean background capture */
+		if (is_hologram_sec && effect_shader_index == NONE && not_sky)
+		{
+			dp.extra_flags |= VK_WEXTRA_HOLOGRAM_BASE;
+			dp.casts_shadow = false;
 		}
 
 		if (not_sky && !is_active_camo && mat && !mat->is_plasma_shield)
@@ -5648,6 +6227,10 @@ static void submit_geometry_section_parts(
 			if (dp.pipeline_mode == VK_WORLD_OPAQUE || dp.pipeline_mode == VK_WORLD_OPAQUE_TWOSIDED || dp.pipeline_mode == VK_WORLD_ALPHA_TEST)
 			{
 				dp.extra_flags |= VK_WEXTRA_OPAQUE_BLOOM_ALPHA;
+			}
+			if (mat->is_transparent_lit)
+			{
+				dp.casts_shadow = false;
 			}
 
 			/* Optional depth-only z_prepass (writes front surface depth before transparent layers) */
@@ -5997,6 +6580,11 @@ static void submit_3d_scene(void)
 			float radius = ld->bounding_radius > 0.2f
 				? ld->bounding_radius
 				: (def ? (light_type_is_spherical(def->geometry.geometry_type) ? def->geometry.spherical.diffuse_radius : def->geometry.frustum.cutoff_distance) : 4.0f);
+			if (def && !light_type_is_spherical(def->geometry.geometry_type))
+			{
+				float fr_cut = def->geometry.frustum.cutoff_distance;
+				if (is_finite_float(fr_cut) && fr_cut > radius) radius = fr_cut;
+			}
 			if (!is_finite_float(radius) || radius < 0.5f) radius = 4.0f;
 			if (radius > 35.0f) radius = 35.0f;
 
@@ -6048,10 +6636,10 @@ static void submit_3d_scene(void)
 			float dist = sqrtf(dx * dx + dy * dy + dz * dz);
 			if (dist > radius + 65.0f) continue;
 
-			float gain = eff > 1.8f ? 1.8f : eff;
-			float cr_l = std::min<float>(1.8f, std::max<float>(0.0f, dr * gain));
-			float cg_l = std::min<float>(1.8f, std::max<float>(0.0f, dg * gain));
-			float cb_l = std::min<float>(1.8f, std::max<float>(0.0f, db * gain));
+			float gain = eff > 2.4f ? 2.4f : eff;
+			float cr_l = std::min<float>(2.4f, std::max<float>(0.0f, dr * gain));
+			float cg_l = std::min<float>(2.4f, std::max<float>(0.0f, dg * gain));
+			float cb_l = std::min<float>(2.4f, std::max<float>(0.0f, db * gain));
 			float score = eff * (dr + dg + db) / (1.0f + dist * 0.12f);
 
 			uint32_t ins = top_count;
@@ -6082,7 +6670,19 @@ static void submit_3d_scene(void)
 			cand.dl.dir_spot_cos[0] = lf.x;
 			cand.dl.dir_spot_cos[1] = lf.y;
 			cand.dl.dir_spot_cos[2] = lf.z;
-			cand.dl.dir_spot_cos[3] = 0.65f;
+			if (is_spot)
+			{
+				float fov = def->geometry.frustum.field_of_view;
+				float half_fov = (is_finite_float(fov) && fov > 0.05f && fov < 3.10f) ? (fov * 0.5f) : 0.7854f;
+				if (is_finite_float(def->geometry.frustum.near_width) && def->geometry.frustum.near_width > 0.05f)
+					half_fov = std::min<float>(1.45f, half_fov + 0.25f);
+				float spot_cos = cosf(std::min<float>(1.48f, half_fov * 1.15f));
+				cand.dl.dir_spot_cos[3] = std::max<float>(-0.2f, std::min<float>(0.92f, spot_cos));
+			}
+			else
+			{
+				cand.dl.dir_spot_cos[3] = 0.65f;
+			}
 
 			while (ins > 0 && score > top_lights[ins - 1].score)
 			{
@@ -6487,6 +7087,7 @@ static void submit_3d_scene(void)
 			}
 			bool strip_default = TEST_BIT(vs->flags, _render_visible_section_object_bit);
 			bool is_camo_sec = false;
+			bool is_hologram_sec = false;
 			if (is_obj && vs->model_group_index != k_render_visible_section_model_group_none)
 			{
 				long mg_type = render_section_visibility_get_model_group_type((long)vs->model_group_index);
@@ -6494,8 +7095,12 @@ static void submit_3d_scene(void)
 				{
 					is_camo_sec = true;
 				}
+				else if (mg_type == _model_group_type_hologram)
+				{
+					is_hologram_sec = true;
+				}
 			}
-			submit_geometry_section_parts(gsec, materials, sec_params, is_sky_sec, strip_default, lm_vk, hvl, hid, vs->alpha, false, vs->extern_info, is_camo_sec, effect_shader_index, !is_obj, is_inst ? (long)vs->lightmap_instance_index : NONE);
+			submit_geometry_section_parts(gsec, materials, sec_params, is_sky_sec, strip_default, lm_vk, hvl, hid, vs->alpha, false, vs->extern_info, is_camo_sec, effect_shader_index, !is_obj, is_inst ? (long)vs->lightmap_instance_index : NONE, is_hologram_sec);
 		}
 	}
 
@@ -7212,6 +7817,7 @@ void rasterizer_decals_dispose(void) { rasterizer_decals_flush(); }
 void rasterizer_decals_initialize_for_new_map(void)
 {
 	rasterizer_decals_flush();
+	ensure_persistent_loading_textures_cached();
 	vk_renderer_loading_update(port_get_config()->current_map, 0.88f, "INITIALIZING WORLD...");
 }
 void rasterizer_decals_dispose_from_old_map(void)
@@ -7913,6 +8519,7 @@ void rasterizer_bloom_override_brightness_alpha(real v) { g_bloom_override.brigh
 void rasterizer_bloom_override_max_factor_alpha(real v) { g_bloom_override.max_factor_alpha = v; g_bloom_override.has_max_factor_alpha = true; }
 void rasterizer_global_bloom_initialize_for_new_map(void)
 {
+	ensure_persistent_loading_textures_cached();
 	vk_renderer_loading_update(port_get_config()->current_map, 0.88f, "INITIALIZING WORLD...");
 	rasterizer_clear_map_caches();
 	oh2_bloom_override_reset_state(&g_bloom_override);
@@ -7926,11 +8533,13 @@ void rasterizer_global_bloom_initialize_for_new_map(void)
 
 void rasterizer_ui_progress_start(real duration)
 {
+	g_ui_prog_needs_reset = true;
 	oh2_ui_progress_begin_timed(&g_ui_progress, duration, get_rasterizer_time_sec());
 }
 
 void rasterizer_ui_progress_start_track(real const *progress_fraction_addr)
 {
+	g_ui_prog_needs_reset = true;
 	oh2_ui_progress_begin_tracked(&g_ui_progress, progress_fraction_addr, get_rasterizer_time_sec());
 }
 
@@ -7951,128 +8560,11 @@ bool rasterizer_ui_progress_draw(void)
 
 	if (vk_renderer_is_initialized())
 	{
+		ensure_persistent_loading_textures_cached();
 		float frac = oh2_ui_progress_sample(&g_ui_progress, now);
-		float fade_out = std::min<float>(1.0f, std::max<float>(0.0f, 1.0f - frac * frac));
-		uint32_t vw = 0, vh = 0;
-		vk_renderer_get_window_size(&vw, &vh);
-		float fw = vw > 0 ? (float)vw : 1280.0f;
-		float fh = vh > 0 ? (float)vh : 720.0f;
-		float cx = fw * 0.5f;
-		float cy = fh * 0.5f;
-
-		auto emit_tex_quad = [&](int tex_vk, float qx0, float qy0, float qx1, float qy1, float u0, float v0, float u1, float v1, int blend, float a)
-		{
-			vk_ui_quad_cmd cmd = {};
-			cmd.viewport_w = fw;
-			cmd.viewport_h = fh;
-			cmd.tex0_handle = tex_vk;
-			cmd.flags = 1u;
-			cmd.blend_mode = blend;
-			cmd.tint0[0] = cmd.tint0[1] = cmd.tint0[2] = cmd.tint0[3] = 1.0f;
-			cmd.verts[0] = { qx0, qy0, u0, v0, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f, a };
-			cmd.verts[1] = { qx1, qy0, u1, v0, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f, a };
-			cmd.verts[2] = { qx1, qy1, u1, v1, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f, a };
-			cmd.verts[3] = { qx0, qy1, u0, v1, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f, a };
-			vk_renderer_submit_2d_quad(&cmd);
-		};
-		auto emit_rot_quad = [&](int tex_vk, float rad, float ang, int blend, float a)
-		{
-			float c = cosf(ang), s = sinf(ang);
-			float dx[4] = { -rad, rad, rad, -rad };
-			float dy[4] = { -rad, -rad, rad, rad };
-			float us[4] = { 0.0f, 1.0f, 1.0f, 0.0f };
-			float vs[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
-			vk_ui_quad_cmd cmd = {};
-			cmd.viewport_w = fw;
-			cmd.viewport_h = fh;
-			cmd.tex0_handle = tex_vk;
-			cmd.flags = 1u;
-			cmd.blend_mode = blend;
-			cmd.tint0[0] = cmd.tint0[1] = cmd.tint0[2] = cmd.tint0[3] = 1.0f;
-			for (int k = 0; k < 4; k++)
-			{
-				cmd.verts[k] = { cx + dx[k] * c - dy[k] * s, cy + dx[k] * s + dy[k] * c, us[k], vs[k], 0.0f, 0.0f, 1.0f, 1.0f, 1.0f, a };
-			}
-			vk_renderer_submit_2d_quad(&cmd);
-		};
-		auto emit_solid_quad = [&](float qx0, float qy0, float qx1, float qy1, float r, float g, float b, float a)
-		{
-			vk_ui_quad_cmd cmd = {};
-			cmd.viewport_w = fw;
-			cmd.viewport_h = fh;
-			cmd.blend_mode = VK_BLEND_ALPHA;
-			cmd.tint0[0] = cmd.tint0[1] = cmd.tint0[2] = cmd.tint0[3] = 1.0f;
-			cmd.verts[0] = { qx0, qy0, 0.0f, 0.0f, 0.0f, 0.0f, r, g, b, a };
-			cmd.verts[1] = { qx1, qy0, 1.0f, 0.0f, 0.0f, 0.0f, r, g, b, a };
-			cmd.verts[2] = { qx1, qy1, 1.0f, 1.0f, 0.0f, 0.0f, r, g, b, a };
-			cmd.verts[3] = { qx0, qy1, 0.0f, 1.0f, 0.0f, 0.0f, r, g, b, a };
-			vk_renderer_submit_2d_quad(&cmd);
-		};
-
-		/* Mirror Xbox rasterizer_xbox_fog.cpp:1200-1385 using Halo 2's real loading screen bitmaps when resident */
-		bool drew_bg = false;
-		if (global_rasterizer_data)
-		{
-			int bg_vk = resolve_bitmap_group_vk_texture(global_rasterizer_data->loading_screen.index, 0, true, false);
-			int sp_fwd = resolve_bitmap_group_vk_texture(global_rasterizer_data->loading_screen_spinner.index, 0, true, false);
-			int sp_rev = resolve_bitmap_group_vk_texture(global_rasterizer_data->loading_screen_spinner.index, 1, true, false);
-			int sweep_vk = resolve_bitmap_group_vk_texture(global_rasterizer_data->loading_screen_sweep.index, 0, true, false);
-			int logo_vk = resolve_bitmap_group_vk_texture(global_rasterizer_data->loading_screen_logos.index, 0, true, false);
-			if (bg_vk >= VK_TEX_USER_FIRST)
-			{
-				emit_tex_quad(bg_vk, 0.0f, 0.0f, fw, fh, 0.0f, 0.0f, 1.0f, 1.0f, VK_BLEND_ALPHA, 1.0f);
-				drew_bg = true;
-			}
-			else
-			{
-				emit_solid_quad(0.0f, 0.0f, fw, fh, 0.01f, 0.025f, 0.055f, 1.0f);
-			}
-			float base_r = fh * 0.34f;
-			for (int si = 0; si < 3; si++)
-			{
-				float scale = 0.8f / (std::max<float>(0.3f, 1.0f - frac * 0.7f) * (2.0f * frac * (float)si + 1.0f));
-				float rad = base_r * scale;
-				float ang_f = (float)now * (6.2831853f / 15.0f) * ((float)si + 1.0f) * 1.1f;
-				float ang_r = -(float)now * (6.2831853f / 10.0f) * ((float)si + 1.0f) * 1.1f;
-				if (sp_fwd >= VK_TEX_USER_FIRST) emit_rot_quad(sp_fwd, rad, ang_f, VK_BLEND_ADDITIVE, (52.0f / 255.0f) * fade_out);
-				if (sp_rev >= VK_TEX_USER_FIRST) emit_rot_quad(sp_rev, rad, ang_r, VK_BLEND_ADDITIVE, (68.0f / 255.0f) * fade_out);
-			}
-			if (sweep_vk >= VK_TEX_USER_FIRST)
-			{
-				float sw_off = (1.0f - frac) * fw;
-				emit_tex_quad(sweep_vk, sw_off, 0.0f, fw + sw_off, fh, 0.0f, 0.0f, 1.0f, 1.0f, VK_BLEND_ADDITIVE, 0.85f);
-			}
-			if (logo_vk >= VK_TEX_USER_FIRST)
-			{
-				float lw = fw * 0.42f, lh = fh * 0.18f;
-				emit_tex_quad(logo_vk, cx - lw * 0.5f, cy - lh * 0.5f, cx + lw * 0.5f, cy + lh * 0.5f, 0.0f, 0.0f, 1.0f, 1.0f, VK_BLEND_ADDITIVE, fade_out);
-			}
-		}
-		else
-		{
-			emit_solid_quad(0.0f, 0.0f, fw, fh, 0.01f, 0.025f, 0.055f, 1.0f);
-		}
-		if (!drew_bg)
-		{
-			float base_r = fh * 0.18f;
-			int const k_segs = 32;
-			for (int si = 0; si < k_segs; si++)
-			{
-				float a = (float)now * 1.6f + (float)si * (6.2831853f / (float)k_segs);
-				float arc = (float)si / (float)k_segs;
-				bool lit = (arc <= frac);
-				float sz = lit ? 9.0f : 4.0f;
-				emit_solid_quad(cx + cosf(a) * base_r - sz * 0.5f, cy + sinf(a) * base_r - sz * 0.5f,
-					cx + cosf(a) * base_r + sz * 0.5f, cy + sinf(a) * base_r + sz * 0.5f,
-					0.30f, 0.72f, 1.0f, lit ? 0.90f : 0.18f);
-			}
-		}
-		float bar_w = fw * 0.40f;
-		float bar_h = 8.0f;
-		float x0 = (fw - bar_w) * 0.5f;
-		float y0 = fh * 0.87f;
-		emit_solid_quad(x0 - 2.0f, y0 - 2.0f, x0 + bar_w + 2.0f, y0 + bar_h + 2.0f, 0.02f, 0.05f, 0.10f, 0.85f);
-		emit_solid_quad(x0, y0, x0 + bar_w * frac, y0 + bar_h, 0.30f, 0.72f, 1.0f, 0.95f);
+		bool reset = g_ui_prog_needs_reset;
+		g_ui_prog_needs_reset = false;
+		vk_renderer_submit_ui_progress_loading(frac, (float)(now - g_ui_progress.start_time_sec), 1.0f, reset);
 	}
 	return true;
 }
@@ -8108,15 +8600,7 @@ void const *rasterizer_bink_allocate_frame(
 	{
 		return NULL;
 	}
-	for (int i = 0; i < 5; i++)
-	{
-		if (g_persist_load_tex[i] >= VK_TEX_USER_FIRST)
-		{
-			vk_texture_destroy(g_persist_load_tex[i]);
-			g_persist_load_tex[i] = 0;
-		}
-	}
-	vk_renderer_set_loading_textures(0, 0, 0, 0, 0);
+	/* port: preserve persistent loading screen textures across Bink playback */
 	if (g_active_bink_vk_tex >= VK_TEX_USER_FIRST)
 	{
 		vk_texture_destroy(g_active_bink_vk_tex);
@@ -9370,34 +9854,60 @@ void D3DDevice::End(void)
 			memcpy(cmd.tint0, g_se_tint, sizeof(cmd.tint0));
 			memcpy(cmd.tint1, g_se_tint1, sizeof(cmd.tint1));
 			s_se_vertex const *q[4] = { &v0, &v1, &v2, &v3 };
-			float cx_emb = 0.0f;
-			float anchor_x = 0.0f;
+			float min_x = q[0]->x - vp_x0, max_x = min_x;
+			float min_y = q[0]->y - vp_y0, max_y = min_y;
+			for (int i = 1; i < 4; i++)
+			{
+				float vx = q[i]->x - vp_x0;
+				float vy = q[i]->y - vp_y0;
+				if (vx < min_x) min_x = vx;
+				if (vx > max_x) max_x = vx;
+				if (vy < min_y) min_y = vy;
+				if (vy > max_y) max_y = vy;
+			}
+			float qw = max_x - min_x;
+			float qh = max_y - min_y;
+			float cx_emb = 0.5f * (min_x + max_x);
+			float cy_emb = 0.5f * (min_y + max_y);
+			float anchor_x = cx_emb;
+			float anchor_y = cy_emb;
 			float squash_x = 1.0f;
+			float scale_y = 1.0f;
+			float shift_y = 0.0f;
 			if (g_se_is_emblem_quad && game_is_ui_shell())
 			{
 				uint32_t win_w = 0, win_h = 0;
 				vk_renderer_get_window_size(&win_w, &win_h);
-				cx_emb = 0.25f * ((v0.x - vp_x0) + (v1.x - vp_x0) + (v2.x - vp_x0) + (v3.x - vp_x0));
-				anchor_x = cx_emb;
+				bool non_auth = !(port_get_config() && port_get_config()->xbox_authentic);
 				if (g_se_is_small_emblem_quad)
 				{
-					/* port: anchor small UI emblem (pregame lobby / player list) flush against speaker icon's right edge */
-					float min_x = q[0]->x - vp_x0;
-					for (int i = 1; i < 4; i++)
-					{
-						float vx = q[i]->x - vp_x0;
-						if (vx < min_x) min_x = vx;
-					}
-					anchor_x = min_x;
+					/* port: anchor small UI emblem (pregame lobby / PGCR) inside the row border */
+					anchor_x = min_x + (non_auth ? (0.04f * qw) : 0.0f);
 				}
-				if (!(port_get_config() && port_get_config()->xbox_authentic) &&
-					win_w > 0 && win_h > 0 && vp_w > 0 && vp_h > 0)
+				if (non_auth && win_w > 0 && win_h > 0 && vp_w > 0 && vp_h > 0)
 				{
 					float win_aspect = (float)win_w / (float)win_h;
 					float vp_aspect = (float)vp_w / (float)vp_h;
 					if (win_aspect > vp_aspect * 1.05f)
 					{
 						squash_x = vp_aspect / win_aspect;
+					}
+				}
+				/* port: FaberLive 64x64 emblems are edge-to-edge while native Xbox sprites include
+				 * transparent outer padding; inset UI emblems cleanly inside their frames/rows. */
+				if (non_auth && qh > 1.0f)
+				{
+					if (g_se_is_small_emblem_quad)
+					{
+						scale_y = 0.72f;
+						squash_x *= 0.72f;
+						shift_y = -0.14f * qh;
+					}
+					else
+					{
+						scale_y = 0.82f;
+						squash_x *= 0.82f;
+						shift_y = 0.04f * qh;
 					}
 				}
 			}
@@ -9408,6 +9918,10 @@ void D3DDevice::End(void)
 				if (squash_x < 0.999f)
 				{
 					px_v = anchor_x + (px_v - anchor_x) * squash_x;
+				}
+				if (scale_y < 0.999f || shift_y != 0.0f)
+				{
+					py_v = anchor_y + (py_v - anchor_y) * scale_y + shift_y;
 				}
 				cmd.verts[i].x = px_v;
 				cmd.verts[i].y = py_v;
@@ -10151,7 +10665,7 @@ void rasterizer_dispose(void)
 		if (kv.second >= VK_TEX_USER_FIRST) vk_texture_destroy(kv.second);
 	}
 	g_paletted_bm_map.clear();
-	for (int i = 0; i < 5; i++)
+	for (int i = 0; i < 10; i++)
 	{
 		if (g_persist_load_tex[i] >= VK_TEX_USER_FIRST)
 		{
@@ -10159,7 +10673,7 @@ void rasterizer_dispose(void)
 			g_persist_load_tex[i] = 0;
 		}
 	}
-	vk_renderer_set_loading_textures(0, 0, 0, 0, 0);
+	vk_renderer_set_loading_textures(0, 0, 0, 0, 0, NULL);
 	if (g_active_bink_vk_tex >= VK_TEX_USER_FIRST)
 	{
 		vk_texture_destroy(g_active_bink_vk_tex);
@@ -10765,8 +11279,8 @@ void rasterizer_postprocess_scene(long, bool, bool draw_bloom)
 
 	if (draw_bloom)
 	{
-		float base_thr = g_in_cinematic_bloom ? 0.72f : 0.78f;
-		float base_int = g_in_cinematic_bloom ? 0.24f : 0.18f;
+		float base_thr = g_in_cinematic_bloom ? 0.62f : 0.78f;
+		float base_int = g_in_cinematic_bloom ? 0.40f : 0.18f;
 		if (render.fog.bloom_override_amount > 0.001f)
 		{
 			float amt = std::min<float>(1.0f, std::max<float>(0.0f, render.fog.bloom_override_amount));
@@ -11301,7 +11815,7 @@ static void begin_hud_or_se_capture(long shader_index, bool reset_bitmap_ref)
 			}
 			g_se_tint[0] = sc_rgb[0]; g_se_tint[1] = sc_rgb[1]; g_se_tint[2] = sc_rgb[2]; g_se_tint[3] = a;
 		}
-		else if (stem_name && str_contains_ci(stem_name, "widget_legacy_meter"))
+		else if (stem_name && (str_contains_ci(stem_name, "widget_legacy_meter") || str_contains_ci(stem_name, "ammo_meter")))
 		{
 			g_se_hud_mode = 4;
 			float br[3] = { elite_hud ? 0.71f : 0.29f, elite_hud ? 0.47f : 0.58f, elite_hud ? 0.88f : 0.87f };
@@ -11477,3 +11991,203 @@ bool rasterizer_shader_submit_and_render_to_target(long shader_index, long, long
 	return g_se_active;
 }
 bool rasterizer_dump_target_to_bmp_file_safe(short, char const *) { return false; }
+
+/* port: expose retail mainmenu.map UI bitmaps & live Xbox/MCC map preview thumbnails to Server Browser */
+static void oh2_normalize_map_key(char const *src, char *out, size_t out_cap)
+{
+	if (!out || out_cap == 0) return;
+	out[0] = '\0';
+	if (!src || !src[0]) return;
+	char const *leaf = src;
+	for (char const *p = src; *p; p++)
+	{
+		if (*p == '\\' || *p == '/') leaf = p + 1;
+	}
+	size_t n = 0;
+	for (char const *p = leaf; *p && n + 1 < out_cap; p++)
+	{
+		if (*p == '.') break;
+		char c = *p;
+		if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+		if (c == ' ' || c == '-') c = '_';
+		out[n++] = c;
+	}
+	out[n] = '\0';
+}
+
+static char const *oh2_map_alias_stem(char const *norm)
+{
+	static struct { char const *alias; char const *stem; } const k_aliases[] = {
+		{ "beaver_creek", "beavercreek" },
+		{ "beavercreek", "beavercreek" },
+		{ "ivory_tower", "cyclotron" },
+		{ "ivorytower", "cyclotron" },
+		{ "midship", "midship" },
+		{ "lockout", "lockout" },
+		{ "ascension", "ascension" },
+		{ "zanzibar", "zanzibar" },
+		{ "coagulation", "coagulation" },
+		{ "colossus", "colossus" },
+		{ "foundation", "foundation" },
+		{ "headlong", "headlong" },
+		{ "waterworks", "waterworks" },
+		{ "burial_mounds", "burial_mounds" },
+		{ "containment", "containment" },
+		{ "warlock", "warlock" },
+		{ "sanctuary", "deltatap" },
+		{ "turf", "turf" },
+		{ "backwash", "backwash" },
+		{ "elongation", "elongation" },
+		{ "gemini", "gemini" },
+		{ "relic", "dune" },
+		{ "terminal", "triplicate" },
+		{ "desolation", "derelict" },
+		{ "tombstone", "highplains" },
+		{ "district", "street_sweeper" },
+		{ "uplift", "needle" },
+		{ "cyclotron", "cyclotron" },
+		{ "deltatap", "deltatap" },
+		{ "dune", "dune" },
+		{ "needle", "needle" },
+		{ "triplicate", "triplicate" },
+	};
+	for (size_t i = 0; i < sizeof(k_aliases) / sizeof(k_aliases[0]); i++)
+	{
+		if (strcmp(norm, k_aliases[i].alias) == 0) return k_aliases[i].stem;
+	}
+	return norm;
+}
+
+int oh2_rasterizer_resolve_ui_bitmap(char const *tag_path, int sub_index, int *out_w, int *out_h)
+{
+	if (out_w) *out_w = 0;
+	if (out_h) *out_h = 0;
+	if (!tag_path || !tag_path[0] || !vk_renderer_is_initialized()) return 0;
+	if (!cache_file_globals_get_tags_header()) return 0;
+	long tag_index = tag_loaded(BITMAP_GROUP_TAG, tag_path);
+	if (tag_index == NONE) return 0;
+	bitmap_group const *grp = (bitmap_group const *)safe_tag_get(BITMAP_GROUP_TAG, tag_index);
+	if (!grp || grp->bitmaps.count <= 0) return 0;
+	long si = sub_index;
+	if (si < 0) si = 0;
+	if (si >= grp->bitmaps.count) si = grp->bitmaps.count - 1;
+	bitmap_data const *bm = TAG_BLOCK_GET_ELEMENT(&grp->bitmaps, si, bitmap_data);
+	if (!bm) return 0;
+	int vk = resolve_bitmap_group_vk_texture(tag_index, si, true, false);
+	if (vk >= VK_TEX_USER_FIRST)
+	{
+		if (out_w) *out_w = bm->width;
+		if (out_h) *out_h = bm->height;
+		return vk;
+	}
+	return 0;
+}
+
+static bool oh2_map_name_matches_target(char const *candidate_raw, char const *norm_query, char const *stem_query)
+{
+	if (!candidate_raw || !candidate_raw[0]) return false;
+	char cand[128];
+	oh2_normalize_map_key(candidate_raw, cand, sizeof(cand));
+	if (!cand[0]) return false;
+	char const *cand_stem = oh2_map_alias_stem(cand);
+	return strcmp(cand, norm_query) == 0 ||
+		strcmp(cand, stem_query) == 0 ||
+		strcmp(cand_stem, norm_query) == 0 ||
+		strcmp(cand_stem, stem_query) == 0;
+}
+
+int oh2_rasterizer_resolve_map_preview(char const *map_name, char const *content_family, int *out_w, int *out_h)
+{
+	if (out_w) *out_w = 0;
+	if (out_h) *out_h = 0;
+	if (!vk_renderer_is_initialized() || !cache_file_globals_get_tags_header()) return 0;
+
+	if (map_name && map_name[0])
+	{
+		char norm[128];
+		oh2_normalize_map_key(map_name, norm, sizeof(norm));
+		char const *stem = oh2_map_alias_stem(norm);
+		bool prefer_mcc = (content_family && _stricmp(content_family, "mcc") == 0);
+
+		auto try_mcc = [&]() -> int
+		{
+			if (!mcc_content_is_active()) return 0;
+			s_mcc_mp_map_info const *mcc_maps[64];
+			int cnt = mcc_content_get_mp_maps(mcc_maps, 64);
+			for (int i = 0; i < cnt; i++)
+			{
+				if (!mcc_maps[i]) continue;
+				if (oh2_map_name_matches_target(mcc_maps[i]->file_stem, norm, stem) ||
+					oh2_map_name_matches_target(mcc_maps[i]->display_name, norm, stem))
+				{
+					bitmap_data const *bm = mcc_content_get_mp_map_preview_bitmap(mcc_maps[i]->synthetic_map_id);
+					if (bm)
+					{
+						int vk = resolve_bitmap_vk_texture(bm, true, false);
+						if (vk >= VK_TEX_USER_FIRST)
+						{
+							if (out_w) *out_w = bm->width;
+							if (out_h) *out_h = bm->height;
+							return vk;
+						}
+					}
+				}
+			}
+			return 0;
+		};
+
+		auto try_xbox = [&]() -> int
+		{
+			s_data_array *mp_maps = levels_get_multiplayer_map_handles();
+			if (!mp_maps) return 0;
+			for (long idx = data_next_index(mp_maps, NONE); idx != NONE; idx = data_next_index(mp_maps, idx))
+			{
+				s_level_handle_datum const *datum = (s_level_handle_datum const *)datum_try_and_get(mp_maps, idx);
+				if (!datum) continue;
+				s_multiplayer_ui_level_definition const *def = levels_get_multiplayer_ui_level(datum->map_id);
+				if (!def) continue;
+				char disp_ascii[64] = "";
+				size_t dn = 0;
+				for (size_t k = 0; k < k_level_name_length && def->name[0][k] && dn + 1 < sizeof(disp_ascii); k++)
+				{
+					wchar_t wc = def->name[0][k];
+					disp_ascii[dn++] = (wc >= 0x20 && wc < 0x7F) ? (char)wc : ' ';
+				}
+				disp_ascii[dn] = '\0';
+				if (oh2_map_name_matches_target(def->scenario_file, norm, stem) ||
+					oh2_map_name_matches_target(disp_ascii, norm, stem))
+				{
+					if (def->bitmap.index != NONE)
+					{
+						bitmap_group const *grp = (bitmap_group const *)safe_tag_get(BITMAP_GROUP_TAG, def->bitmap.index);
+						if (grp && grp->bitmaps.count > 0)
+						{
+							bitmap_data const *bm = TAG_BLOCK_GET_ELEMENT(&grp->bitmaps, 0, bitmap_data);
+							int vk = resolve_bitmap_group_vk_texture(def->bitmap.index, 0, true, false);
+							if (vk >= VK_TEX_USER_FIRST)
+							{
+								if (out_w && bm) *out_w = bm->width;
+								if (out_h && bm) *out_h = bm->height;
+								return vk;
+							}
+						}
+					}
+				}
+			}
+			return 0;
+		};
+
+		if (prefer_mcc)
+		{
+			if (int vk = try_mcc()) return vk;
+			if (int vk = try_xbox()) return vk;
+		}
+		else
+		{
+			if (int vk = try_xbox()) return vk;
+			if (int vk = try_mcc()) return vk;
+		}
+	}
+
+	return oh2_rasterizer_resolve_ui_bitmap("ui\\screens\\game_shell\\pregame_lobby\\unknown_map", 0, out_w, out_h);
+}

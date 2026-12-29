@@ -19,11 +19,12 @@ void main()
 {
 	const float w[5] = float[5](0.227027, 0.1945946, 0.1216216, 0.054054, 0.016216);
 	float rad = max(pc.uParams0.z, 1.0);
+	float blurRad = (pc.uParams0.y < 0.05 && pc.uDesatColor.w > 0.001) ? max(rad * 2.1, 4.2) : rad;
 
 	if (pc.uParams0.x < 0.5)
 	{
 		// Mode 0: Horizontal 9-tap Gaussian blur from uSrc0 (full-res scene RGBA incl. bloom alpha) into half-res blur target
-		vec2 stepX = vec2(pc.uTexelBloom.x * rad, 0.0);
+		vec2 stepX = vec2(pc.uTexelBloom.x * blurRad, 0.0);
 		vec4 sum = texture(uSrc0, vUv) * w[0];
 		for (int i = 1; i < 5; i++)
 		{
@@ -54,7 +55,7 @@ void main()
 		sharp = mix(sharp, zSum * (1.0 / 8.0), clamp(pc.uTexelBloom.w, 0.0, 1.0));
 	}
 
-	vec2 stepY = vec2(0.0, pc.uTexelBloom.y * rad);
+	vec2 stepY = vec2(0.0, pc.uTexelBloom.y * blurRad);
 	vec4 blurred = texture(uSrc1, vUv) * w[0];
 	for (int i = 1; i < 5; i++)
 	{
@@ -68,7 +69,7 @@ void main()
 	if (pc.uDesatColor.w > 0.001)
 	{
 		vec3 thrBloom = max(blurred.rgb - vec3(pc.uTexelBloom.z), vec3(0.0));
-		vec3 matBloom = blurred.rgb * clamp(blurred.a, 0.0, 1.0) * 1.15;
+		vec3 matBloom = blurred.rgb * clamp(blurred.a, 0.0, 1.0) * 1.35;
 		col += max(thrBloom, matBloom) * pc.uDesatColor.w;
 	}
 
@@ -84,6 +85,15 @@ void main()
 	if (pc.uOverlayColor.a > 0.001)
 	{
 		col = mix(col, pc.uOverlayColor.rgb, clamp(pc.uOverlayColor.a, 0.0, 1.0));
+	}
+
+	// Highlight-preserving Xbox CRT shadow/midtone lift (preserves pure black fades & letterbox bars)
+	float lumPost = clamp(dot(col, vec3(0.299, 0.587, 0.114)), 0.0, 1.0);
+	if (lumPost > 0.003 && pc.uOverlayColor.a < 0.95)
+	{
+		float shadowW = pow(1.0 - lumPost, 2.0);
+		vec3 lifted = pow(max(col, vec3(0.0)), vec3(0.82));
+		col = mix(col, lifted, 0.52 * shadowW + 0.10);
 	}
 
 	outColor = vec4(clamp(col, 0.0, 1.0), 1.0);

@@ -8,6 +8,9 @@
 #include "text/font_cache.h"
 #include "text/font_group.h"
 #include "text/unicode.h"
+#ifdef OPENH2_NATIVE
+#include "port/mcc_content.h"
+#endif
 
 /* ---------- constants */
 
@@ -425,6 +428,79 @@ bool precache_utf32_string(utf32 const *string)
 	return precache_utf32_string_for_font(string, font_drawing_globals.current_font);
 }
 
+#ifdef OPENH2_NATIVE
+/* port: remap MCC v13 dynamic action private-use codepoints (0xE448..0xE487) to Xbox TU1.5 glyphs/text. */
+static bool mcc_remap_utf32_pua(utf32 const *src, utf32 *dst, long max_dst)
+{
+	if (!src || !dst || max_dst <= 1) return false;
+	bool changed = false;
+	for (long scan = 0; src[scan].character != 0 && scan < max_dst; scan++)
+	{
+		unsigned long ch = (unsigned long)src[scan].character;
+		if ((ch >= 0xE448u && ch <= 0xE487u)) { changed = true; break; }
+	}
+	if (!changed) return false;
+
+	long out = 0;
+	auto emit_cp = [&](unsigned long cp) {
+		if (out + 1 < max_dst) dst[out++].character = (e_utf32)cp;
+	};
+	auto emit_ascii = [&](char const *s) {
+		while (*s && out + 1 < max_dst) dst[out++].character = (e_utf32)(unsigned char)*s++;
+	};
+
+	for (long i = 0; src[i].character != 0 && out + 1 < max_dst; i++)
+	{
+		unsigned long ch = (unsigned long)src[i].character;
+		switch (ch)
+		{
+		case 0xE47Cu: case 0xE47Du: case 0xE47Eu: case 0xE47Fu:
+			emit_ascii("Hold");
+			break;
+		case 0xE448u: case 0xE45Au: case 0xE45Bu: case 0xE461u:
+		case 0xE466u: case 0xE467u: case 0xE468u:
+			emit_cp((unsigned long)_unicode_private_font_icon_x_button);
+			break;
+		case 0xE449u: case 0xE46Au:
+			emit_cp((unsigned long)_unicode_private_font_icon_y_button);
+			break;
+		case 0xE44Au: case 0xE45Eu:
+			emit_cp((unsigned long)_unicode_private_font_icon_b_button);
+			break;
+		case 0xE44Bu: case 0xE45Fu: case 0xE460u:
+			emit_cp((unsigned long)_unicode_private_font_icon_white_button);
+			break;
+		case 0xE44Cu: case 0xE458u: case 0xE47Bu:
+			emit_cp((unsigned long)_unicode_private_font_icon_left_trigger);
+			break;
+		case 0xE44Du:
+			emit_cp((unsigned long)_unicode_private_font_icon_right_trigger);
+			break;
+		case 0xE450u:
+			emit_cp((unsigned long)_unicode_private_font_icon_left_thumb);
+			break;
+		case 0xE451u: case 0xE452u:
+			emit_cp((unsigned long)_unicode_private_font_icon_right_thumb);
+			break;
+		case 0xE456u: case 0xE482u:
+			emit_cp((unsigned long)_unicode_private_font_icon_left_stick);
+			break;
+		case 0xE457u: case 0xE474u: case 0xE487u:
+			emit_cp((unsigned long)_unicode_private_font_icon_right_stick);
+			break;
+		case 0xE486u:
+			emit_ascii(" ");
+			break;
+		default:
+			emit_cp(ch);
+			break;
+		}
+	}
+	dst[out].character = (e_utf32)0;
+	return true;
+}
+#endif
+
 void draw_utf32_string(
 	draw_character_proc draw_character,
 	rectangle2d const *bounds,
@@ -434,6 +510,13 @@ void draw_utf32_string(
 	real scale,
 	utf32 const *string)
 {
+#ifdef OPENH2_NATIVE
+	utf32 mcc_remapped[k_maximum_draw_string_buffer_size];
+	if (mcc_content_is_map_open() && mcc_remap_utf32_pua(string, mcc_remapped, NUMBEROF(mcc_remapped)))
+	{
+		string = mcc_remapped;
+	}
+#endif
 	s_parse_string_state parse_state;
 	real_point2d cursor;
 	short tab_stop_index = 0;

@@ -214,9 +214,9 @@ bool game_state_read_header_from_persistent_storage_nonblocking(long saved_game_
 
 bool game_state_write_to_persistent_storage_nonblocking(long saved_game_file_index, void *buffer, unsigned long header_size, unsigned long buffer_size, s_saved_game_io_completion *completion)
 {
-	if (!buffer || header_size > buffer_size) return false;
+	if (!oh2_persistent_storage_write_args_valid(buffer, header_size, buffer_size)) return false;
 	void *header_data = buffer;
-	void *remaining_data = offset_pointer(buffer, header_size);
+	void *remaining_data = buffer ? offset_pointer(buffer, header_size) : NULL;
 	return saved_game_file_write_auxilary_data_nonblocking(saved_game_file_index, header_data, header_size, remaining_data, buffer_size - header_size, completion);
 }
 

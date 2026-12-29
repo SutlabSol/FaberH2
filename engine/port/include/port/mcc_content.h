@@ -59,6 +59,14 @@ static inline bool mcc_strip_maps_subdir(char const *input, char *out, size_t ou
 	}
 	return false;
 }
+
+/* Pure helper: remap MCC v13 snd! flags to Xbox TU1.5 bit positions.
+ * Verified across all 1,314 differing snd! tags in MCC vs Xbox shared.map:
+ * bits 0..9 unchanged, bits 12..15 shift right by 2 to Xbox bits 10..13. */
+static inline uint16_t mcc_content_sound_flags_to_xbox(uint16_t mcc_flags)
+{
+	return (uint16_t)((mcc_flags & 0x03FFu) | ((mcc_flags & 0xF000u) >> 2));
+}
 void mcc_content_shutdown(void);
 bool mcc_content_is_active(void);
 bool mcc_content_is_map_open(void);
@@ -96,7 +104,13 @@ bool mcc_content_has_map(char const *scenario_or_short_name);
 bool mcc_content_has_bitmap_resource(void const *bitmap_data_ptr);
 bool mcc_content_get_bitmap_resource_dims(void const *bitmap_data_ptr, int *out_w, int *out_h);
 float mcc_content_get_hud_bitmap_scale(void const *bitmap_data_ptr);
+float mcc_content_get_ui_bitmap_scale(void const *bitmap_data_ptr);
 bool mcc_content_read_bitmap_pixels(void const *bitmap_data_ptr, void *out_buf, size_t out_cap, size_t *out_written);
+
+/* Returns a persistent synthesized bitmap_data pointing to the real MCC map preview
+ * bitmap inside MCC mainmenu.map / textures.dat for the given synthetic map_id. */
+struct bitmap_data;
+bitmap_data const *mcc_content_get_mp_map_preview_bitmap(int32_t map_id);
 
 /* Raw textures.dat / sounds_*.dat readers for M3 textures and M5 audio. */
 bool mcc_content_read_textures_dat_zlib(uint32_t offset, uint32_t comp_size, void *out_buf, size_t out_cap, size_t *out_written);

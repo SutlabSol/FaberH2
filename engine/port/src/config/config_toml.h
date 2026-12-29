@@ -41,6 +41,7 @@ struct oh2_user_settings
 	char player_name[64];
 	char network_compat_mode[16]; /* "retail" (type 4 default) or "profile" (type 3 fallback) */
 	uint16_t listen_port;
+	bool live_population_share; /* true = anonymous ~2 deg ping; false = view-only */
 
 	/* [content] */
 	char mcc_dir[512];

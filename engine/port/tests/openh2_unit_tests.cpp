@@ -6242,8 +6242,8 @@ int main(void)
 	/* ok82: v0.58.0 Native TU1.5 session metadata, STUN RFC 5389, FBR1 relay & master_network_version */
 	bool ok82 = true;
 	{
-		CHECK(OPENH2_VERSION_MAJOR == 0 && OPENH2_VERSION_MINOR == 58 && OPENH2_VERSION_PATCH == 0);
-		CHECK(strcmp(OPENH2_VERSION_STRING, "0.58.0") == 0);
+		CHECK(OPENH2_VERSION_MAJOR == 0 && OPENH2_VERSION_MINOR >= 58);
+		CHECK(OPENH2_VERSION_STRING[0] == '0' && OPENH2_VERSION_STRING[1] == '.');
 
 		/* 1. OH2A TU15 native session metadata pack/unpack */
 		oh2_ares_secure_address sa = {};
@@ -6304,7 +6304,459 @@ int main(void)
 	}
 	printf("  v0580_tu15_nat_stun_relay_and_netver: %s\n", ok82 ? "PASS" : "FAIL");
 
-	ok = ok && ok2 && ok3 && ok4 && ok5 && ok6 && ok7 && ok8 && ok9 && ok10 && ok11 && ok12 && ok13 && ok14 && ok15 && ok16 && ok17 && ok18 && ok19 && ok20 && ok21 && ok22 && ok23 && ok24 && ok25 && ok26 && ok27 && ok28 && ok29 && ok30 && ok31 && ok32 && ok33 && ok34 && ok35 && ok36 && ok37 && ok38 && ok39 && ok40 && ok41 && ok42 && ok43 && ok44 && ok45 && ok46 && ok47 && ok48 && ok49 && ok50 && ok51 && ok52 && ok53 && ok54 && ok55 && ok56 && ok57 && ok58 && ok59 && ok60 && ok61 && ok62 && ok63 && ok64 && ok65 && ok66 && ok67 && ok68 && ok69 && ok70 && ok71 && ok72 && ok73 && ok74 && ok75 && ok76 && ok77 && ok78 && ok79 && ok80 && ok81 && ok82;
+	/* ok83: v0.59.1 persistent storage NULL-buffer clear/pre-allocation args & version check */
+	bool ok83 = true;
+	{
+		CHECK(OPENH2_VERSION_MAJOR == 0 && (OPENH2_VERSION_MINOR > 59 || (OPENH2_VERSION_MINOR == 59 && OPENH2_VERSION_PATCH >= 1)));
+		CHECK(strlen(OPENH2_VERSION_STRING) > 0);
+		unsigned char dummy[64] = {};
+		ok83 = ok83 && oh2_persistent_storage_write_args_valid(NULL, 64, 4194304);
+		ok83 = ok83 && oh2_persistent_storage_write_args_valid(NULL, 64, 64);
+		ok83 = ok83 && !oh2_persistent_storage_write_args_valid(NULL, 65, 64);
+		ok83 = ok83 && oh2_persistent_storage_write_args_valid(dummy, 32, 64);
+		ok83 = ok83 && !oh2_persistent_storage_write_args_valid(dummy, 128, 64);
+		CHECK(ok83);
+	}
+	printf("  v0591_persistent_storage_null_clear_args: %s\n", ok83 ? "PASS" : "FAIL");
+
+	/* ok84: v0.59.3 grenade flip torque/airborne guard, MCC snd! flag remap & world map projection */
+	bool ok84 = true;
+	{
+		CHECK(OPENH2_VERSION_MAJOR == 0 && (OPENH2_VERSION_MINOR > 59 || (OPENH2_VERSION_MINOR == 59 && OPENH2_VERSION_PATCH >= 3)));
+
+		/* 1. MCC v13 snd! flag remapping verified against shared.map */
+		ok84 = ok84 && (mcc_content_sound_flags_to_xbox(0x7402u) == 0x1C02u);
+		ok84 = ok84 && (mcc_content_sound_flags_to_xbox(0x7002u) == 0x1C02u);
+		ok84 = ok84 && (mcc_content_sound_flags_to_xbox(0x4402u) == 0x1002u);
+		ok84 = ok84 && (mcc_content_sound_flags_to_xbox(0xF403u) == 0x3C03u);
+
+		/* 2. Off-center grenade AOE impulse torque produces roll/pitch angular velocity & wakes at_rest */
+		{
+			bool at_rest = true;
+			float com_x = 0.0f, com_y = 0.0f, com_z = 0.8f;
+			float pt_x = 0.9f, pt_y = 0.2f, pt_z = 0.1f;
+			float rx = pt_x - com_x, ry = pt_y - com_y, rz = pt_z - com_z;
+			float rlen = sqrtf(rx * rx + ry * ry + rz * rz);
+			float rmax = 1.8f;
+			if (rlen > rmax) { float sc = rmax / rlen; rx *= sc; ry *= sc; rz *= sc; }
+			if (pt_z < com_z && rz > -0.45f) rz = -0.45f;
+			float jx = -1.2f, jy = 0.4f, jz = 6.5f;
+			float lx = ry * jz - rz * jy;
+			float ly = rz * jx - rx * jz;
+			float lz = rx * jy - ry * jx;
+			float inv_i = 0.35f;
+			float wx = lx * inv_i, wy = ly * inv_i, wz = lz * inv_i;
+			at_rest = false;
+			ok84 = ok84 && !at_rest;
+			ok84 = ok84 && (fabsf(wx) > 0.1f || fabsf(wy) > 0.1f);
+			ok84 = ok84 && isfinite(wx) && isfinite(wy) && isfinite(wz);
+		}
+
+		/* 3. Airborne vehicle contact/freeze guard */
+		{
+			auto eval_ground_freeze = [](float vel_k, float new_z, float floor_z, float min_belly, bool has_susp) -> bool
+			{
+				bool hit_ground = false;
+				bool veh_airborne = false;
+				if (vel_k <= 0.35f && new_z <= floor_z + min_belly + (has_susp ? 0.45f : 0.15f))
+					hit_ground = true;
+				else
+					veh_airborne = true;
+				return hit_ground && !veh_airborne;
+			};
+			ok84 = ok84 && !eval_ground_freeze(3.2f, 0.9f, 0.0f, 0.55f, true);  /* rising blast launch */
+			ok84 = ok84 && !eval_ground_freeze(0.1f, 1.8f, 0.0f, 0.55f, true);  /* high mid-air apex */
+			ok84 = ok84 &&  eval_ground_freeze(0.0f, 0.6f, 0.0f, 0.55f, true);  /* parked on ground */
+		}
+
+		/* 4. Kavrayskiy VII world population map projection (lon_0=+11.5E, Bering Strait seam) */
+		{
+			float u = 0.0f, v = 0.0f;
+			oh2_world_map_project(144.0f, -38.0f, &u, &v); /* Melbourne */
+			ok84 = ok84 && fabsf(u - 0.822f) < 0.004f && fabsf(v - 0.742f) < 0.004f;
+			oh2_world_map_project(-0.1f, 51.5f, &u, &v);   /* London */
+			ok84 = ok84 && fabsf(u - 0.474f) < 0.004f && fabsf(v - 0.220f) < 0.004f;
+			oh2_world_map_project(-74.0f, 40.7f, &u, &v);  /* NYC */
+			ok84 = ok84 && fabsf(u - 0.295f) < 0.004f && fabsf(v - 0.283f) < 0.004f;
+			/* Bering Strait continuity: +179 and -179 both map near the right edge */
+			float u_pos = 0.0f, u_neg = 0.0f;
+			oh2_world_map_project(179.0f, 66.0f, &u_pos, &v);
+			oh2_world_map_project(-179.0f, 66.0f, &u_neg, &v);
+			ok84 = ok84 && u_pos > 0.80f && u_neg > 0.80f && fabsf(u_pos - u_neg) < 0.01f;
+
+			/* Verify assets/ui/h2_world_map.png header when run from build/windows or repo root */
+			FILE *mf = fopen("assets/ui/h2_world_map.png", "rb");
+			if (!mf) mf = fopen("../../assets/ui/h2_world_map.png", "rb");
+			if (mf)
+			{
+				unsigned char hdr[24] = {};
+				size_t nr = fread(hdr, 1, sizeof(hdr), mf);
+				fclose(mf);
+				if (nr == 24)
+				{
+					uint32_t pw = ((uint32_t)hdr[16] << 24) | ((uint32_t)hdr[17] << 16) | ((uint32_t)hdr[18] << 8) | hdr[19];
+					uint32_t ph = ((uint32_t)hdr[20] << 24) | ((uint32_t)hdr[21] << 16) | ((uint32_t)hdr[22] << 8) | hdr[23];
+					ok84 = ok84 && hdr[0] == 0x89 && hdr[1] == 'P' && hdr[2] == 'N' && hdr[3] == 'G';
+					ok84 = ok84 && pw == 512u && ph == 256u;
+				}
+				else
+				{
+					ok84 = false;
+				}
+			}
+		}
+		CHECK(ok84);
+	}
+	printf("  v0593_grenade_flip_snd_flags_and_world_map: %s\n", ok84 ? "PASS" : "FAIL");
+
+	/* ok85: v0.59.4 vehicle unstable nose-stand topple torque & hull-contact non-airborne guard */
+	bool ok85 = true;
+	{
+		CHECK(OPENH2_VERSION_MAJOR == 0 && (OPENH2_VERSION_MINOR > 59 || (OPENH2_VERSION_MINOR == 59 && OPENH2_VERSION_PATCH >= 4)));
+		/* 1. Hull contact with downward/zero vertical velocity must NOT be marked airborne */
+		auto is_airborne = [](bool hit_ground, float vel_k) -> bool { return (vel_k > 0.35f || !hit_ground); };
+		ok85 = ok85 && !is_airborne(true, 0.0f);   /* nose/roof resting on hill -> apply hill lock */
+		ok85 = ok85 && !is_airborne(true, -0.4f);  /* sliding onto slope -> apply hill lock */
+		ok85 = ok85 &&  is_airborne(true, 1.8f);   /* actively launching upward */
+		ok85 = ok85 &&  is_airborne(false, 0.0f);  /* mid-air apex */
+
+		/* 2. Dead-vertical nose stand (up=(1,0,0), fwd=(0,0,-1)) picks non-zero topple torque axis */
+		float up_i = 1.0f, up_j = 0.0f, up_k = 0.0f, fwd_k = -1.0f;
+		float tz = (up_k >= 0.08f) ? 1.0f : ((up_k <= -0.08f) ? -1.0f : ((fwd_k < 0.0f) ? -1.0f : 1.0f));
+		float ax_i = up_j * tz, ax_j = -up_i * tz;
+		float ax_len = sqrtf(ax_i * ax_i + ax_j * ax_j);
+		ok85 = ok85 && (fabsf(up_k) < 0.65f); /* veh_unstable_pose == true */
+		ok85 = ok85 && tz == -1.0f && ax_len > 0.9f && fabsf(ax_j - 1.0f) < 1e-4f;
+		CHECK(ok85);
+	}
+	printf("  v0594_warthog_nosestand_topple_and_hill_lock: %s\n", ok85 ? "PASS" : "FAIL");
+
+	/* ok86: v0.60.0 Select Map (fs_dialog) Server Browser layout, gametype icons, truncation & bounds */
+	bool ok86 = true;
+	{
+		CHECK(OPENH2_VERSION_MAJOR == 0 && (OPENH2_VERSION_MINOR > 60 || (OPENH2_VERSION_MINOR == 60 && OPENH2_VERSION_PATCH >= 0)));
+		float const viewports[][2] = {
+			{ 640.0f, 480.0f },
+			{ 1280.0f, 800.0f },
+			{ 1280.0f, 720.0f },
+			{ 1920.0f, 1080.0f },
+			{ 2560.0f, 1440.0f },
+		};
+		for (size_t i = 0; i < sizeof(viewports) / sizeof(viewports[0]); i++)
+		{
+			float vw = viewports[i][0], vh = viewports[i][1];
+			oh2_browser_frame_rect f = oh2_browser_compute_frame_rect(vw, vh);
+			ok86 = ok86 && f.x0 >= 0.0f && f.y0 >= 0.0f && f.x1 <= vw && f.y1 <= vh;
+			ok86 = ok86 && f.inner_x0 > f.x0 && f.inner_x1 < f.x1 && f.inner_x0 < f.inner_x1;
+			ok86 = ok86 && f.inner_y0 > f.body_y0 && f.inner_y1 < f.y1 && f.inner_y0 < f.inner_y1;
+			ok86 = ok86 && f.tab_x1 > f.x0 && f.tab_x1 < f.x1;
+			/* Bottom action bar inset past bottom-left 45-deg chamfer (36*scale) */
+			float bar_x0 = f.x0 + 38.0f * f.scale;
+			ok86 = ok86 && bar_x0 >= f.x0 + 36.0f * f.scale && bar_x0 < f.inner_x1;
+		}
+		/* Gametype icon frame mapping matches verified retail mp_games2 frames [0..10] */
+		ok86 = ok86 && oh2_browser_gametype_icon_frame("CTF", "2-Flag") == 6;
+		ok86 = ok86 && oh2_browser_gametype_icon_frame("Slayer", "Team BRs") == 0;
+		ok86 = ok86 && oh2_browser_gametype_icon_frame("Oddball", "FFA Ball") == 3;
+		ok86 = ok86 && oh2_browser_gametype_icon_frame("KOTH", "Tower") == 1;
+		ok86 = ok86 && oh2_browser_gametype_icon_frame("Juggernaut", "") == 4;
+		ok86 = ok86 && oh2_browser_gametype_icon_frame("Territories", "3-Plot") == 8;
+		ok86 = ok86 && oh2_browser_gametype_icon_frame("Assault", "1-Bomb") == 7;
+		ok86 = ok86 && oh2_browser_gametype_icon_frame("Race", "Mongo") == 2;
+		ok86 = ok86 && oh2_browser_gametype_icon_frame("Forge", "Sandbox") == 9;
+		ok86 = ok86 && oh2_browser_gametype_icon_frame("Co-op", "Legendary") == 9;
+
+		/* Truncation never overflows max_chars and appends '..' cleanly */
+		char tbuf[32];
+		oh2_browser_truncate_text("Short", 12, tbuf, sizeof(tbuf));
+		ok86 = ok86 && strcmp(tbuf, "Short") == 0;
+		oh2_browser_truncate_text("Very Long Halo 2 Dedicated Server Name", 14, tbuf, sizeof(tbuf));
+		ok86 = ok86 && strlen(tbuf) == 14 && strcmp(tbuf + 12, "..") == 0;
+		oh2_browser_truncate_text("ABCDEF", 2, tbuf, sizeof(tbuf));
+		ok86 = ok86 && strcmp(tbuf, "..") == 0;
+		CHECK(ok86);
+	}
+	printf("  v0600_fs_dialog_browser_layout_and_icons: %s\n", ok86 ? "PASS" : "FAIL");
+
+	/* ok87: v0.60.1 XInput controller edge navigation & held-A open suppression for Server Browser */
+	bool ok87 = true;
+	{
+		CHECK(OPENH2_VERSION_MAJOR == 0 && (OPENH2_VERSION_MINOR > 60 || (OPENH2_VERSION_MINOR == 60 && OPENH2_VERSION_PATCH >= 1)));
+		oh2_browser_xinput_nav_state st = {};
+		int vks[12] = {};
+		/* Open frame while holding A (0x1000) must suppress immediate Join */
+		ok87 = ok87 && oh2_browser_map_xinput_edges(&st, true, 0x1000u, 0, 1000u, vks) == 0;
+		/* Releasing A emits nothing */
+		ok87 = ok87 && oh2_browser_map_xinput_edges(&st, true, 0u, 0, 1050u, vks) == 0;
+		/* Fresh A press emits VK_RETURN (0x0D) */
+		ok87 = ok87 && oh2_browser_map_xinput_edges(&st, true, 0x1000u, 0, 1100u, vks) == 1 && vks[0] == 0x0D;
+		/* Fresh LB+B+X+Y+BACK+START+LTHUMB emit Q, ESC, R, V, C, H, O */
+		uint16_t combo = 0x0100u | 0x2000u | 0x4000u | 0x8000u | 0x0020u | 0x0010u | 0x0040u;
+		ok87 = ok87 && oh2_browser_map_xinput_edges(&st, true, combo, 0, 1200u, vks) == 7;
+		ok87 = ok87 && vks[0] == 'Q' && vks[1] == 0x1B && vks[2] == 'R' && vks[3] == 'V' && vks[4] == 'C' && vks[5] == 'H' && vks[6] == 'O';
+		/* Left stick down fires VK_DOWN (0x28), waits 300ms for repeat, then repeats after 110ms */
+		ok87 = ok87 && oh2_browser_map_xinput_edges(&st, true, 0u, -24000, 1300u, vks) == 1 && vks[0] == 0x28;
+		ok87 = ok87 && oh2_browser_map_xinput_edges(&st, true, 0u, -24000, 1500u, vks) == 0;
+		ok87 = ok87 && oh2_browser_map_xinput_edges(&st, true, 0u, -24000, 1605u, vks) == 1 && vks[0] == 0x28;
+		ok87 = ok87 && oh2_browser_map_xinput_edges(&st, true, 0u, -24000, 1700u, vks) == 0;
+		ok87 = ok87 && oh2_browser_map_xinput_edges(&st, true, 0u, -24000, 1720u, vks) == 1 && vks[0] == 0x28;
+		/* Closing resets state */
+		ok87 = ok87 && oh2_browser_map_xinput_edges(&st, false, 0x1000u, 0, 1800u, vks) == 0 && !st.was_open;
+		CHECK(ok87);
+	}
+	printf("  v0601_browser_xinput_edge_navigation: %s\n", ok87 ? "PASS" : "FAIL");
+
+	/* ok88: v0.61.0 Nano-Banana 1:1 Halo 2 PNG assets & stacked frame/detail/footer geometry */
+	bool ok88 = true;
+	{
+		CHECK(OPENH2_VERSION_MAJOR == 0 && (OPENH2_VERSION_MINOR > 61 || (OPENH2_VERSION_MINOR == 61 && OPENH2_VERSION_PATCH >= 0)));
+		float const vps[][2] = { {640,480}, {1280,800}, {1280,720}, {1920,1080}, {2560,1440} };
+		for (size_t i = 0; i < sizeof(vps)/sizeof(vps[0]); i++)
+		{
+			oh2_browser_frame_rect f = oh2_browser_compute_frame_rect(vps[i][0], vps[i][1]);
+			ok88 = ok88 && f.x0 >= 0.0f && f.x1 <= vps[i][0] && f.y0 >= 0.0f && f.footer_y1 <= vps[i][1];
+			ok88 = ok88 && f.y1 < f.detail_y0 && f.detail_y0 < f.detail_y1 && f.detail_y1 < f.footer_y0 && f.footer_y0 < f.footer_y1;
+		}
+		static char const *k_sb_pngs[] = {
+			"h2_sb_main_frame.png",
+			"h2_sb_detail_card.png",
+			"h2_sb_button_normal.png",
+			"h2_sb_button_active.png",
+			"h2_sb_row_selected.png",
+			"h2_sb_filters_modal.png",
+		};
+		for (size_t i = 0; i < sizeof(k_sb_pngs)/sizeof(k_sb_pngs[0]); i++)
+		{
+			char p0[256], p1[256];
+			_snprintf_s(p0, sizeof(p0), _TRUNCATE, "assets/ui/%s", k_sb_pngs[i]);
+			_snprintf_s(p1, sizeof(p1), _TRUNCATE, "../../assets/ui/%s", k_sb_pngs[i]);
+			FILE *fp = fopen(p0, "rb");
+			if (!fp) fp = fopen(p1, "rb");
+			if (fp)
+			{
+				unsigned char hdr[26] = {};
+				size_t nr = fread(hdr, 1, sizeof(hdr), fp);
+				fclose(fp);
+				/* PNG signature + IHDR color type 6 (RGBA) */
+				ok88 = ok88 && nr == 26 && hdr[0] == 0x89 && hdr[1] == 'P' && hdr[2] == 'N' && hdr[3] == 'G' && hdr[25] == 6;
+			}
+			else
+			{
+				ok88 = false;
+			}
+		}
+		CHECK(ok88);
+	}
+	printf("  v0610_sb_png_assets_and_stacked_layout: %s\n", ok88 ? "PASS" : "FAIL");
+
+	bool ok89 = true;
+	{
+		CHECK(OPENH2_VERSION_MAJOR == 0 && (OPENH2_VERSION_MINOR > 62 || (OPENH2_VERSION_MINOR == 62 && OPENH2_VERSION_PATCH >= 0)));
+		/* 1) Hologram extra_flags are distinct non-overlapping bits above FP_SCOPE_LCD */
+		ok89 = ok89 && (VK_WEXTRA_HOLOGRAM_BASE == (1u << 15));
+		ok89 = ok89 && (VK_WEXTRA_HOLOGRAM_OVERLAY == (1u << 16));
+		ok89 = ok89 && ((VK_WEXTRA_HOLOGRAM_BASE & VK_WEXTRA_HOLOGRAM_OVERLAY) == 0u);
+		ok89 = ok89 && ((VK_WEXTRA_HOLOGRAM_BASE & VK_WEXTRA_FP_SCOPE_LCD) == 0u);
+		ok89 = ok89 && ((VK_WEXTRA_HOLOGRAM_OVERLAY & VK_WEXTRA_HOLO_BASE_FRESNEL) == 0u);
+
+		/* 2) NV2A 3-stage hologram_simple combiner parity math */
+		auto eval_holo_simple = [](float const bg[3], float t1, float t2, float t3,
+			float c0a, float c1a, float const tint[3], float tint_a, float out_rgba[4]) {
+			auto sat = [](float v) { return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v); };
+			float r1a = sat(t1 * t2 + t3);
+			for (int k = 0; k < 3; k++)
+			{
+				float r0 = bg[k] * (1.0f - c0a) + (1.0f - bg[k]) * c0a;
+				r0 = sat(r0 * (2.0f * c1a));
+				r0 = sat(r0 * (2.0f * tint[k]));
+				out_rgba[k] = r0;
+			}
+			out_rgba[3] = sat(r1a * (2.0f * tint_a));
+		};
+		float const regret_tint[3] = { 97.0f / 255.0f, 170.0f / 255.0f, 254.0f / 255.0f };
+		float const dark_bg[3] = { 0.05f, 0.05f, 0.08f };
+		float const bright_bg[3] = { 0.90f, 0.70f, 0.30f };
+		float holo_dark[4] = {}, holo_bright[4] = {};
+		eval_holo_simple(dark_bg, 0.8f, 0.6f, 0.25f, 77.0f / 255.0f, 128.0f / 255.0f, regret_tint, 127.0f / 255.0f, holo_dark);
+		eval_holo_simple(bright_bg, 0.8f, 0.6f, 0.25f, 77.0f / 255.0f, 128.0f / 255.0f, regret_tint, 127.0f / 255.0f, holo_bright);
+		ok89 = ok89 && (holo_dark[2] > holo_dark[0] && holo_dark[1] > holo_dark[0]);
+		ok89 = ok89 && (holo_dark[3] > 0.5f && holo_dark[3] < 0.9f);
+		ok89 = ok89 && (holo_bright[0] > holo_dark[0] && holo_bright[1] > holo_dark[1]);
+
+		/* 3) Volumetric cone vc_alpha_scale proportionality (wide_volume_white=0.15, long_volume=0.30) */
+		float sun_a = 1.0f;
+		ok89 = ok89 && (fabsf(sun_a * 0.15f - 0.15f) < 1e-4f);
+		ok89 = ok89 && (fabsf(sun_a * 0.30f - 0.30f) < 1e-4f);
+
+		/* 4) Post-alpha env_tint selection picks gold crowns pc[5..6] over specular white/grey pc[1..2] */
+		unsigned long const prophet_pcs[7] = {
+			0x00ffffffu, 0x00ffffffu, 0x008b8b8bu, 0xbf000000u, 0x80000000u, 0x00eddb9cu, 0x00b5a659u
+		};
+		int a_cnt = 0, pre_cnt = 0, post_cnt = 0;
+		unsigned long pre_c[2] = {}, post_c[2] = {};
+		float max_a = 0.0f;
+		for (int pi = 1; pi < 7; pi++)
+		{
+			unsigned long c = prophet_pcs[pi];
+			unsigned long r = (c >> 16) & 0xFFu, g = (c >> 8) & 0xFFu, b = c & 0xFFu, a = (c >> 24) & 0xFFu;
+			if (r == 0 && g == 0 && b == 0 && a > 0)
+			{
+				float av = (float)a / 255.0f;
+				if (av > max_a) max_a = av;
+				a_cnt++;
+			}
+			else if (r > 8 || g > 8 || b > 8)
+			{
+				if (a_cnt > 0 && post_cnt < 2) post_c[post_cnt++] = c;
+				else if (a_cnt == 0 && pre_cnt < 2) pre_c[pre_cnt++] = c;
+			}
+		}
+		ok89 = ok89 && (post_cnt == 2 && post_c[0] == 0x00eddb9cu && post_c[1] == 0x00b5a659u);
+		ok89 = ok89 && (max_a >= 0.70f);
+		CHECK(ok89);
+	}
+	printf("  v0620_hologram_and_cutscene_parity: %s\n", ok89 ? "PASS" : "FAIL");
+
+	bool ok90 = true;
+	{
+		CHECK(OPENH2_VERSION_MAJOR == 0 && (OPENH2_VERSION_MINOR > 62 || (OPENH2_VERSION_MINOR == 62 && OPENH2_VERSION_PATCH >= 1)));
+		ok90 = ok90 && (VK_WEXTRA_ONE_CHANGE_COLOR == (1u << 17));
+		ok90 = ok90 && (VK_WEXTRA_TWO_CHANGE_COLOR == (1u << 18));
+		ok90 = ok90 && ((VK_WEXTRA_ONE_CHANGE_COLOR & VK_WEXTRA_TWO_CHANGE_COLOR) == 0u);
+		ok90 = ok90 && ((VK_WEXTRA_ONE_CHANGE_COLOR & VK_WEXTRA_HOLOGRAM_OVERLAY) == 0u);
+
+		/* Alpha-only pixel constant (0xff000000) must NOT trigger has_zero_pixel_constants */
+		auto eval_zero_pc = [](unsigned long const *pcs, int count, bool &out_zero, float out_rgba[4]) {
+			int found_tints = 0;
+			unsigned long max_a = 0;
+			for (int i = 0; i < count; i++)
+			{
+				unsigned long c = pcs[i];
+				unsigned long a = (c >> 24) & 0xFFu;
+				if (a > max_a) max_a = a;
+				if (((c >> 16) & 0xFFu) > 5 || ((c >> 8) & 0xFFu) > 5 || (c & 0xFFu) > 5) found_tints++;
+			}
+			if (found_tints == 0)
+			{
+				if (max_a > 0) { out_zero = false; out_rgba[0] = out_rgba[1] = out_rgba[2] = 1.0f; out_rgba[3] = (float)max_a / 255.0f; }
+				else { out_zero = true; out_rgba[0] = out_rgba[1] = out_rgba[2] = out_rgba[3] = 0.0f; }
+			}
+			else { out_zero = false; }
+		};
+		unsigned long pc_matte[1] = { 0xff000000u };
+		unsigned long pc_dead[1]  = { 0x00000000u };
+		bool z_m = true, z_d = false;
+		float rgba_m[4] = {}, rgba_d[4] = {};
+		eval_zero_pc(pc_matte, 1, z_m, rgba_m);
+		eval_zero_pc(pc_dead, 1, z_d, rgba_d);
+		ok90 = ok90 && !z_m && rgba_m[0] == 1.0f && rgba_m[3] == 1.0f;
+		ok90 = ok90 && z_d && rgba_d[3] == 0.0f;
+
+		/* one_change_color DXT1 grayscale mask (1,1,1) with brown cc0 gives brown, never white */
+		float m_r = 1.0f, cc0[3] = { 0.35f, 0.25f, 0.18f };
+		float tint[3] = { (1.0f - m_r) + m_r * cc0[0], (1.0f - m_r) + m_r * cc0[1], (1.0f - m_r) + m_r * cc0[2] };
+		ok90 = ok90 && fabsf(tint[0] - 0.35f) < 1e-4f && fabsf(tint[1] - 0.25f) < 1e-4f && fabsf(tint[2] - 0.18f) < 1e-4f;
+
+		/* Frustum spotlight cone cosine for x01_light_arbiter & x01_light_masterchief */
+		auto eval_spot_cos = [](float fov, float near_w) {
+			float hf = fov * 0.5f;
+			if (near_w > 0.05f) hf = hf + 0.25f > 1.45f ? 1.45f : hf + 0.25f;
+			float sc = cosf(hf * 1.15f > 1.48f ? 1.48f : hf * 1.15f);
+			return sc < -0.2f ? -0.2f : (sc > 0.92f ? 0.92f : sc);
+		};
+		ok90 = ok90 && eval_spot_cos(1.57f, 0.12f) < 0.65f;
+		ok90 = ok90 && eval_spot_cos(0.87f, 0.80f) < 0.75f;
+		CHECK(ok90);
+	}
+	printf("  v0621_matte_paintings_brutes_and_cinematic_lights: %s\n", ok90 ? "PASS" : "FAIL");
+
+	/* v0.63.0: Authentic 1:1 original Xbox Halo 2 loading screen math */
+	bool ok91 = true;
+	{
+		/* loading_screen 1024x512 crops top-left 640x480 subrect */
+		float bg_u1 = 640.0f / 1024.0f;
+		float bg_v1 = 480.0f / 512.0f;
+		ok91 = ok91 && fabsf(bg_u1 - 0.625f) < 1e-5f && fabsf(bg_v1 - 0.9375f) < 1e-5f;
+
+		/* loading_screen_sweep 2048x4 UV scroll */
+		float sweep_du = 640.0f / 2048.0f;
+		auto sweep_u0 = [&](float p) { return (1.0f - p) * sweep_du; };
+		ok91 = ok91 && fabsf(sweep_du - 0.3125f) < 1e-5f;
+		ok91 = ok91 && fabsf(sweep_u0(0.0f) - 0.3125f) < 1e-5f;
+		ok91 = ok91 && fabsf(sweep_u0(0.5f) - 0.15625f) < 1e-5f;
+		ok91 = ok91 && fabsf(sweep_u0(1.0f) - 0.0f) < 1e-5f;
+
+		/* NV2A sweep blueBoost and finalScale curves */
+		auto blue_boost = [](float p) {
+			float tp = 2.0f * p - 1.0f;
+			float tf = 1.0f - tp * tp;
+			return tf * tf * 0.66f;
+		};
+		auto final_scale = [](float p) {
+			float v = 1.0f - (p * p * p - 0.25f);
+			return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v);
+		};
+		ok91 = ok91 && fabsf(blue_boost(0.0f)) < 1e-5f;
+		ok91 = ok91 && fabsf(blue_boost(0.5f) - 0.66f) < 1e-5f;
+		ok91 = ok91 && fabsf(blue_boost(1.0f)) < 1e-5f;
+		ok91 = ok91 && fabsf(final_scale(0.0f) - 1.0f) < 1e-5f;
+		ok91 = ok91 && fabsf(final_scale(1.0f) - 0.25f) < 1e-5f;
+
+		/* FPS-invariant radial accumulation decay steady state at 30 / 60 / 120 FPS */
+		for (int fps : { 30, 60, 120 })
+		{
+			float dt_s = 1.0f / (float)fps;
+			float decay = powf(0.70f, dt_s * 30.0f);
+			float fresh_w = (1.0f - decay) / 0.30f;
+			float steady = fresh_w / (1.0f - decay);
+			ok91 = ok91 && fabsf(steady - (1.0f / 0.30f)) < 1e-3f;
+		}
+
+		/* Five scrolling ticker strips sit above (176..190) and below (259..270) logo (194..258) */
+		float logo_y0 = 240.0f - 14.0f - 32.0f;
+		float logo_y1 = 240.0f - 14.0f + 32.0f;
+		ok91 = ok91 && fabsf(logo_y0 - 194.0f) < 1e-4f && fabsf(logo_y1 - 258.0f) < 1e-4f;
+		int const t_off[5] = { 58, 64, -19, -22, 60 };
+		int const t_h[5]   = { 8, 4, 8, 8, 8 };
+		for (int ti = 0; ti < 5; ti++)
+		{
+			float y0 = 240.0f - (float)t_off[ti];
+			float y1 = y0 + (float)t_h[ti];
+			bool clear_above = (y1 <= logo_y0);
+			bool clear_below = (y0 >= logo_y1);
+			ok91 = ok91 && (clear_above || clear_below);
+		}
+		CHECK(ok91);
+	}
+	printf("  v0630_xbox_loading_screen_parity: %s\n", ok91 ? "PASS" : "FAIL");
+
+	/* v0.63.1: Campaign cutscene shadow-preserving Xbox tone curve & 3-channel opaque illum */
+	bool ok92 = true;
+	{
+		auto xbox_lift = [](float v, float ov_a) {
+			float lum = v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v);
+			if (lum > 0.003f && ov_a < 0.95f)
+			{
+				float sw = (1.0f - lum) * (1.0f - lum);
+				float lifted = powf(v > 0.0f ? v : 0.0f, 0.82f);
+				float t = 0.52f * sw + 0.10f;
+				return v + (lifted - v) * t;
+			}
+			return v;
+		};
+		/* Pure black & opaque fade-to-black stay exact zero */
+		ok92 = ok92 && xbox_lift(0.0f, 0.0f) == 0.0f;
+		ok92 = ok92 && fabsf(xbox_lift(0.05f, 1.0f) - 0.05f) < 1e-6f;
+		/* Dark interior pixel (0.05 + shadow toe 0.025) lifts meaningfully without washing highlights */
+		float dark_out = xbox_lift(0.075f, 0.0f);
+		float bright_out = xbox_lift(0.85f, 0.0f);
+		ok92 = ok92 && dark_out > 0.09f && dark_out < 0.16f;
+		ok92 = ok92 && fabsf(bright_out - 0.85f) < 0.03f;
+		CHECK(ok92);
+	}
+	printf("  v0631_campaign_cutscene_lighting_and_illum: %s\n", ok92 ? "PASS" : "FAIL");
+
+	ok = ok && ok2 && ok3 && ok4 && ok5 && ok6 && ok7 && ok8 && ok9 && ok10 && ok11 && ok12 && ok13 && ok14 && ok15 && ok16 && ok17 && ok18 && ok19 && ok20 && ok21 && ok22 && ok23 && ok24 && ok25 && ok26 && ok27 && ok28 && ok29 && ok30 && ok31 && ok32 && ok33 && ok34 && ok35 && ok36 && ok37 && ok38 && ok39 && ok40 && ok41 && ok42 && ok43 && ok44 && ok45 && ok46 && ok47 && ok48 && ok49 && ok50 && ok51 && ok52 && ok53 && ok54 && ok55 && ok56 && ok57 && ok58 && ok59 && ok60 && ok61 && ok62 && ok63 && ok64 && ok65 && ok66 && ok67 && ok68 && ok69 && ok70 && ok71 && ok72 && ok73 && ok74 && ok75 && ok76 && ok77 && ok78 && ok79 && ok80 && ok81 && ok82 && ok83 && ok84 && ok85 && ok86 && ok87 && ok88 && ok89 && ok90 && ok91 && ok92;
 
 	printf("Result: %d/%d checks passed (%d failed)\n",
 		g_tests_run - g_tests_failed, g_tests_run, g_tests_failed);

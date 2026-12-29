@@ -28,6 +28,7 @@
 #include <map>
 #include <math.h>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -515,6 +516,8 @@ static bool dedicated_publish(bool closing)
 	body += ",\"listing\":" + json_escape(listing_b64);
 	body += ",\"variant\":" + json_escape(variant);
 	body += ",\"dedicated\":true";
+	body += ",\"content\":";
+	body += (mcc_content_is_active() && oh2_map_source_get() == k_oh2_map_source_mcc) ? "\"mcc\"" : "\"xbox\"";
 	body += ",\"build\":" + json_escape(OPENH2_VERSION_STRING);
 	body += ",\"region\":\"us\"";
 	body += ",\"tunnel_port\":" + std::to_string(g_ded.port);
@@ -953,6 +956,8 @@ bool oh2_browser_fetch_servers(
 			e.reachable = item.get("reachable") ? item.get("reachable")->as_bool() : false;
 			e.in_progress = (li.flags & k_listing_flag_in_progress) != 0;
 			e.password = (li.flags & k_listing_flag_password) != 0;
+			e.publisher_name = "";
+			e.content_family = item.get("content") ? item.get("content")->as_str("xbox") : "xbox";
 			jval const *pub = item.get("publisher");
 			if (pub && pub->get("name")) e.publisher_name = pub->get("name")->as_str();
 			char hkid[17];
@@ -1265,6 +1270,8 @@ void oh2_listen_host_tick(void)
 			json += ",\"variant\":" + json_escape(g_listen_host.variant_name);
 			json += ",\"players\":1,\"max_players\":16,\"dedicated\":false";
 			json += ",\"game_id\":" + std::to_string(k_openh2_game_id_openh2);
+			json += ",\"content\":";
+			json += (mcc_content_is_active() && oh2_map_source_get() == k_oh2_map_source_mcc) ? "\"mcc\"" : "\"xbox\"";
 			json += ",\"game_port\":" + std::to_string(tu_port);
 			json += ",\"native_tu15\":" + std::string(has_tu15 ? "true" : "false");
 			if (has_tu15)
@@ -1292,14 +1299,31 @@ struct s_ares_ui_entry
 	uint32_t filled_slots = 0;
 };
 
+struct s_ui_hit_rect
+{
+	float x0, y0, x1, y1;
+	int kind; /* 1=tab, 2=source, 3=filter, 4=header, 5=row, 6=star, 7=action, 8=search, 9=page_prev, 10=page_next, 11=view_tab */
+	int arg;
+};
+
 struct s_browser_ui_state
 {
 	bool visible = false;
 	bool loaded = false;
 	bool ares_loaded = false;
-	int view_mode = 0;    /* 0=Server Browser (6-tab), 1=Matchmaking (Ares), 2=Service Record & Stats */
-	int browser_tab = 0;  /* 0=ALL, 1=DEDICATED, 2=MULTIPLAYER, 3=CO-OP, 4=FORGE, 5=LAN */
+	bool test_seeded = false;
+	bool favs_loaded = false;
+	int view_mode = 0;       /* 0=Server Browser, 1=Matchmaking (Ares), 2=Service Record & Stats */
+	int browser_tab = 0;     /* 0=ALL, 1=DEDICATED, 2=MULTIPLAYER, 3=CO-OP, 4=FORGE, 5=LAN, 6=FAVOURITES */
+	int source_filter = 0;   /* 0=ALL MAPS, 1=XBOX, 2=MCC */
+	int sort_col = 3;        /* 0=NAME, 1=MAP, 2=GAME, 3=PLAYERS, 4=REGION, 5=PING */
+	bool sort_asc = false;   /* false=descending (default players desc) */
 	int selected = 0;
+	int scroll_offset = 0;
+	int hovered_row = -1;
+	int hovered_hit = -1;
+	float mouse_x = -1.0f;
+	float mouse_y = -1.0f;
 	int ares_selected = 0;
 	int font_tex = 0;
 	bool font_is_ttf = false;
@@ -1310,8 +1334,19 @@ struct s_browser_ui_state
 	int font_cell_h = 32;
 	bool hide_full = false;
 	bool hide_empty = false;
+	bool hide_locked = false;
+	bool installed_only = false;
+	bool filters_modal_open = false;
+	bool search_focused = false;
+	std::string search_query;
+	bool direct_ip_open = false;
+	std::string direct_ip_text;
+	std::string status_notice;
+	ULONGLONG status_notice_until_ms = 0;
 	bool quit_prompt_open = false;
 	int quit_choice = 0; /* 0 = Quit, 1 = Cancel */
+	std::set<std::string> favourites;
+	std::vector<s_ui_hit_rect> hit_rects;
 	std::vector<oh2_server_entry> servers;
 	oh2_browser_stats stats;
 	std::vector<s_ares_ui_entry> ares_sessions;
@@ -1336,6 +1371,13 @@ struct h2_ui_chrome
 	int dialog_frame = 0;
 	int world_map = 0;
 	int dot_glow = 0;
+	/* v0.21.0 real Nano-Banana Halo 2 Server Browser PNG assets */
+	int sb_main_frame = 0;
+	int sb_detail_card = 0;
+	int sb_btn_normal = 0;
+	int sb_btn_active = 0;
+	int sb_row_selected = 0;
+	int sb_filters_modal = 0;
 };
 
 static s_browser_ui_state g_ui;
@@ -1344,8 +1386,8 @@ static h2_ui_chrome g_chrome;
 static int load_chrome_png(char const *exe_dir, char const *filename)
 {
 	char paths[2][1024];
-	snprintf(paths[0], sizeof(paths[0]), "%s\\ui\\%s", exe_dir, filename);
-	snprintf(paths[1], sizeof(paths[1]), "%s\\assets\\ui\\%s", exe_dir, filename);
+	snprintf(paths[0], sizeof(paths[0]), "%s\\assets\\ui\\%s", exe_dir, filename);
+	snprintf(paths[1], sizeof(paths[1]), "%s\\ui\\%s", exe_dir, filename);
 	for (int i = 0; i < 2; i++)
 	{
 		FILE *fp = fopen(paths[i], "rb");
@@ -1387,12 +1429,18 @@ static void ensure_chrome_textures(void)
 	g_chrome.dialog_frame    = load_chrome_png(exe_path, "h2_dialog_frame.png");
 	g_chrome.world_map       = load_chrome_png(exe_path, "h2_world_map.png");
 	g_chrome.dot_glow        = load_chrome_png(exe_path, "h2_dot_glow.png");
-	port_log("browser: loaded H2 native UI chrome (frm=%d bg=%d hdr=%d pill=%d/%d row=%d card=%d ftr=%d dlg=%d wmap=%d dot=%d)",
-		g_chrome.browser_frame, g_chrome.backdrop, g_chrome.header_bar, g_chrome.tab_pill, g_chrome.tab_pill_active,
-		g_chrome.row_select, g_chrome.info_card, g_chrome.footer_bar, g_chrome.dialog_frame, g_chrome.world_map, g_chrome.dot_glow);
+	g_chrome.sb_main_frame   = load_chrome_png(exe_path, "h2_sb_main_frame.png");
+	g_chrome.sb_detail_card  = load_chrome_png(exe_path, "h2_sb_detail_card.png");
+	g_chrome.sb_btn_normal   = load_chrome_png(exe_path, "h2_sb_button_normal.png");
+	g_chrome.sb_btn_active   = load_chrome_png(exe_path, "h2_sb_button_active.png");
+	g_chrome.sb_row_selected = load_chrome_png(exe_path, "h2_sb_row_selected.png");
+	g_chrome.sb_filters_modal= load_chrome_png(exe_path, "h2_sb_filters_modal.png");
+	port_log("browser: loaded H2 UI PNGs (sb_frm=%d sb_det=%d sb_btn=%d/%d sb_row=%d sb_flt=%d wmap=%d dot=%d)",
+		g_chrome.sb_main_frame, g_chrome.sb_detail_card, g_chrome.sb_btn_normal, g_chrome.sb_btn_active,
+		g_chrome.sb_row_selected, g_chrome.sb_filters_modal, g_chrome.world_map, g_chrome.dot_glow);
 }
 
-static void submit_textured_rect(float vw, float vh, float x, float y, float w, float h, int tex_handle, float r, float g, float b, float a)
+static void submit_textured_rect(float vw, float vh, float x, float y, float w, float h, int tex_handle, float r, float g, float b, float a, bool ignore_pillarbox = true)
 {
 	vk_ui_quad_cmd q = {};
 	q.verts[0] = { x,     y,     0, 0, 0, 0, r, g, b, a };
@@ -1407,7 +1455,7 @@ static void submit_textured_rect(float vw, float vh, float x, float y, float w, 
 	q.flags = 1u;
 	q.blend_mode = VK_BLEND_ALPHA;
 	q.point_sampled = false;
-	q.ignore_pillarbox = true;
+	q.ignore_pillarbox = ignore_pillarbox;
 	vk_renderer_submit_2d_quad(&q);
 }
 
@@ -1578,6 +1626,31 @@ static void ensure_font_tex(void)
 	g_ui.font_cell_h = 8;
 }
 
+/* Textured quad with explicit UV crop for retail mainmenu.map bitmaps (fs_dialog, item_background, etc.) */
+static void submit_textured_uv_rect(
+	float vw, float vh, float x, float y, float w, float h,
+	float u0, float v0, float u1, float v1,
+	int tex_handle, float r, float g, float b, float a,
+	bool point_sampled = false, bool ignore_pillarbox = true)
+{
+	if (w <= 0.1f || h <= 0.1f || tex_handle < VK_TEX_USER_FIRST) return;
+	vk_ui_quad_cmd q = {};
+	q.verts[0] = { x,     y,     u0, v0, 0, 0, r, g, b, a };
+	q.verts[1] = { x + w, y,     u1, v0, 0, 0, r, g, b, a };
+	q.verts[2] = { x + w, y + h, u1, v1, 0, 0, r, g, b, a };
+	q.verts[3] = { x,     y + h, u0, v1, 0, 0, r, g, b, a };
+	q.tex0_handle = tex_handle;
+	q.tint0[0] = q.tint0[1] = q.tint0[2] = q.tint0[3] = 1.0f;
+	q.tint1[0] = q.tint1[1] = q.tint1[2] = q.tint1[3] = 1.0f;
+	q.viewport_w = vw;
+	q.viewport_h = vh;
+	q.flags = 1u;
+	q.blend_mode = VK_BLEND_ALPHA;
+	q.point_sampled = point_sampled;
+	q.ignore_pillarbox = ignore_pillarbox;
+	vk_renderer_submit_2d_quad(&q);
+}
+
 static void submit_rect(float vw, float vh, float x, float y, float w, float h, float r, float g, float b, float a)
 {
 	vk_ui_quad_cmd q = {};
@@ -1595,7 +1668,120 @@ static void submit_rect(float vw, float vh, float x, float y, float w, float h, 
 	vk_renderer_submit_2d_quad(&q);
 }
 
-/* 1:1 classic 2004 Xbox Halo 2 wireframe panel: translucent deep navy fill + thin cyan border + subtle corner ticks */
+static int resolve_native_ui_tex(char const *tag_path, int sub_index, int *out_w = nullptr, int *out_h = nullptr)
+{
+#if defined(OPENH2_UNIT_TEST)
+	(void)tag_path; (void)sub_index;
+	if (out_w) *out_w = 0;
+	if (out_h) *out_h = 0;
+	return 0;
+#else
+	return oh2_rasterizer_resolve_ui_bitmap(tag_path, sub_index, out_w, out_h);
+#endif
+}
+
+static int resolve_native_map_preview_tex(char const *map_name, char const *content_family, int *out_w = nullptr, int *out_h = nullptr)
+{
+#if defined(OPENH2_UNIT_TEST)
+	(void)map_name; (void)content_family;
+	if (out_w) *out_w = 0;
+	if (out_h) *out_h = 0;
+	return 0;
+#else
+	return oh2_rasterizer_resolve_map_preview(map_name, content_family, out_w, out_h);
+#endif
+}
+
+/* Draws Halo 2's real Select Map dialog frame (ui\global_bitmaps\fs_dialog frame 0, 1024x512 DXT5,
+ * content [0..540]x[0..404]) using exact 3-slice UV mapping so the angled top-left tab and
+ * bottom-left 45-degree chamfer stay razor-sharp at every aspect ratio (4:3, 16:10, 16:9). */
+static void draw_h2_fs_dialog_frame(float vw, float vh, oh2_browser_frame_rect const &f)
+{
+	int fs_tex = resolve_native_ui_tex("ui\\global_bitmaps\\fs_dialog", 0);
+	float const s = f.scale;
+	float const fw = f.x1 - f.x0;
+	float const fh = f.y1 - f.y0;
+	float const tab_w = f.tab_x1 - f.x0;
+	float const body_y = f.body_y0;
+	float const body_h = f.y1 - body_y;
+	float const chamf = 32.0f * s;
+
+	/* Subtle dark backing strictly inside the dialog silhouette to guarantee razor-sharp text contrast
+	 * over the live Xbox Live background without altering the native frame border look. */
+	submit_rect(vw, vh, f.x0 + 6.0f * s, body_y + 4.0f * s, fw - 12.0f * s, body_h - chamf - 4.0f * s, 0.015f, 0.042f, 0.095f, 0.68f);
+	submit_rect(vw, vh, f.x0 + chamf, f.y1 - chamf, fw - chamf - 6.0f * s, chamf - 4.0f * s, 0.015f, 0.042f, 0.095f, 0.68f);
+
+	if (fs_tex >= VK_TEX_USER_FIRST)
+	{
+		float const aw = 1024.0f, ah = 512.0f;
+		float const v_top = 0.0f;
+		float const v_mid = 36.0f / ah;
+		float const v_bot = 404.0f / ah;
+		float const u_l0 = 0.0f;
+		float const u_tab = 344.0f / aw;
+		float const u_l1 = 36.0f / aw;
+		float const u_r0 = 516.0f / aw;
+		float const u_r1 = 540.0f / aw;
+		float const left_w = 36.0f * s;
+		float const right_w = 24.0f * s;
+		float const mid_w = std::max(1.0f, fw - left_w - right_w);
+
+		/* Top-left angled Halo 2 header tab */
+		submit_textured_uv_rect(vw, vh, f.x0, f.y0, tab_w, body_y - f.y0,
+			u_l0, v_top, u_tab, v_mid, fs_tex, 1.0f, 1.0f, 1.0f, 0.98f);
+		/* Main dialog body: 3-slice preserves left border + 45-deg bottom-left chamfer + right border */
+		submit_textured_uv_rect(vw, vh, f.x0, body_y, left_w, body_h,
+			u_l0, v_mid, u_l1, v_bot, fs_tex, 1.0f, 1.0f, 1.0f, 0.98f);
+		submit_textured_uv_rect(vw, vh, f.x0 + left_w, body_y, mid_w, body_h,
+			u_l1, v_mid, u_r0, v_bot, fs_tex, 1.0f, 1.0f, 1.0f, 0.98f);
+		submit_textured_uv_rect(vw, vh, f.x0 + left_w + mid_w, body_y, right_w, body_h,
+			u_r0, v_mid, u_r1, v_bot, fs_tex, 1.0f, 1.0f, 1.0f, 0.98f);
+
+		/* Subtle top metallic sheen line completing the shelf right of the header tab */
+		float t = std::max(1.0f, 1.25f * s);
+		submit_rect(vw, vh, f.tab_x1 - 4.0f * s, body_y, (f.x1 - f.tab_x1) + 4.0f * s, t, 0.56f, 0.78f, 0.98f, 0.72f);
+		return;
+	}
+
+	/* Fallback (only when a non-menu map is loaded and fs_dialog is not in tag cache) */
+	float t = std::max(1.0f, 1.4f * s);
+	submit_rect(vw, vh, f.x0, f.y0, tab_w, body_y - f.y0, 0.05f, 0.14f, 0.28f, 0.94f);
+	submit_rect(vw, vh, f.x0, f.y0, tab_w, t, 0.52f, 0.80f, 1.0f, 0.90f);
+	submit_rect(vw, vh, f.x0, f.y0, t, fh - chamf, 0.44f, 0.74f, 0.98f, 0.84f);
+	submit_rect(vw, vh, f.x0, body_y, fw, body_h, 0.03f, 0.09f, 0.19f, 0.92f);
+	submit_rect(vw, vh, f.x0, body_y, fw, t, 0.46f, 0.78f, 1.0f, 0.86f);
+	submit_rect(vw, vh, f.x0 + chamf, f.y1 - t, fw - chamf, t, 0.46f, 0.78f, 1.0f, 0.86f);
+	submit_rect(vw, vh, f.x1 - t, body_y, t, body_h, 0.44f, 0.74f, 0.98f, 0.84f);
+}
+
+/* Crisp Halo 2 metallic horizontal divider using real settings_framing bitmap when available */
+static void draw_h2_divider(float vw, float vh, float x, float y, float w, float h, float alpha = 0.78f)
+{
+	int tex = resolve_native_ui_tex("ui\\screens\\game_shell\\pregame_lobby\\settings_framing", 0);
+	if (tex >= VK_TEX_USER_FIRST)
+	{
+		submit_textured_uv_rect(vw, vh, x, y, w, std::max(1.5f, h), 0.0f, 0.0f, 1.0f, 1.0f, tex, 0.74f, 0.90f, 1.0f, alpha);
+	}
+	else
+	{
+		submit_rect(vw, vh, x, y, w, std::max(1.0f, h * 0.6f), 0.38f, 0.72f, 0.96f, alpha * 0.75f);
+	}
+}
+
+/* Small sort-direction triangle drawn with horizontal scanline bars */
+static void draw_h2_triangle(float vw, float vh, float cx, float cy, float sz, bool up, float r, float g, float b, float a)
+{
+	int steps = 4;
+	float row_h = sz / (float)steps;
+	for (int i = 0; i < steps; i++)
+	{
+		float frac = up ? ((float)(i + 1) / (float)steps) : ((float)(steps - i) / (float)steps);
+		float rw = sz * frac * 1.4f;
+		submit_rect(vw, vh, cx - rw * 0.5f, cy - sz * 0.5f + (float)i * row_h, rw, std::max(1.0f, row_h + 0.3f), r, g, b, a);
+	}
+}
+
+/* Classic 2004 Xbox Halo 2 wireframe panel retained for the Quit Confirmation modal fallback */
 static void draw_h2_classic_panel(float vw, float vh, float x, float y, float w, float h, float s, float bg_alpha, bool header_band)
 {
 	float t = std::max(1.0f, 1.25f * s);
@@ -1606,12 +1792,10 @@ static void draw_h2_classic_panel(float vw, float vh, float x, float y, float w,
 		submit_rect(vw, vh, x + t, y + t, w - t * 2.0f, std::min(h * 0.45f, 34.0f * s), 0.06f, 0.17f, 0.34f, std::min(0.95f, bg_alpha + 0.08f));
 		submit_rect(vw, vh, x + t, y + std::min(h * 0.45f, 34.0f * s), w - t * 2.0f, t, 0.34f, 0.72f, 0.98f, 0.55f);
 	}
-	/* Outer cyan wireframe */
 	submit_rect(vw, vh, x, y, w, t, 0.36f, 0.76f, 1.0f, 0.78f);
 	submit_rect(vw, vh, x, y + h - t, w, t, 0.36f, 0.76f, 1.0f, 0.78f);
 	submit_rect(vw, vh, x, y, t, h, 0.36f, 0.76f, 1.0f, 0.68f);
 	submit_rect(vw, vh, x + w - t, y, t, h, 0.36f, 0.76f, 1.0f, 0.68f);
-	/* Bright 2004 Xbox corner ticks */
 	float ct = std::max(1.5f, 2.0f * s);
 	submit_rect(vw, vh, x, y, tick, ct, 0.72f, 0.92f, 1.0f, 0.95f);
 	submit_rect(vw, vh, x, y, ct, tick, 0.72f, 0.92f, 1.0f, 0.95f);
@@ -1625,11 +1809,71 @@ static void draw_h2_classic_panel(float vw, float vh, float x, float y, float w,
 
 static void draw_h2_classic_row_sel(float vw, float vh, float x, float y, float w, float h, float s)
 {
+	int row_tex = resolve_native_ui_tex("ui\\list_skins\\game_browser\\item_background", 2);
+	if (row_tex >= VK_TEX_USER_FIRST)
+	{
+		submit_textured_uv_rect(vw, vh, x, y, w, h, 0.0f, 0.0f, 1.0f, 1.0f, row_tex, 0.88f, 0.96f, 1.0f, 0.92f);
+	}
+	else
+	{
+		submit_rect(vw, vh, x, y, w, h, 0.14f, 0.40f, 0.68f, 0.72f);
+	}
 	float t = std::max(1.0f, 1.1f * s);
-	submit_rect(vw, vh, x, y, w, h, 0.14f, 0.40f, 0.68f, 0.72f);
-	submit_rect(vw, vh, x, y, 4.0f * s, h, 0.68f, 0.92f, 1.0f, 0.96f);
-	submit_rect(vw, vh, x, y, w, t, 0.56f, 0.86f, 1.0f, 0.88f);
+	submit_rect(vw, vh, x, y, 3.5f * s, h, 0.72f, 0.94f, 1.0f, 0.98f);
+	submit_rect(vw, vh, x, y, w, t, 0.56f, 0.86f, 1.0f, 0.86f);
 	submit_rect(vw, vh, x, y + h - t, w, t, 0.36f, 0.72f, 0.96f, 0.65f);
+}
+
+static void draw_h2_arrow_horiz(float vw, float vh, float cx, float cy, float sz, bool left, float r, float g, float b, float a)
+{
+	/* Draw crisp Halo 2 horizontal chevron triangle pointing left or right */
+	int steps = 6;
+	float col_w = sz / (float)steps;
+	for (int i = 0; i < steps; i++)
+	{
+		float frac = left ? ((float)(i + 1) / (float)steps) : ((float)(steps - i) / (float)steps);
+		float ch = sz * frac * 1.15f;
+		float x = cx - sz * 0.5f + (float)i * col_w;
+		submit_rect(vw, vh, x, cy - ch * 0.5f, std::max(1.0f, col_w + 0.35f), std::max(1.0f, ch), r, g, b, a);
+	}
+}
+
+static void draw_h2_star(float vw, float vh, float cx, float cy, float sz, bool filled, float r, float g, float b, float a)
+{
+	/* Crisp 5-point Halo 2 favourite star built from rotated quad points */
+	float outer_r = sz * 0.52f;
+	float inner_r = sz * 0.22f;
+	float const pi = 3.14159265f;
+	float core_sz = filled ? (outer_r * 0.85f) : (outer_r * 0.55f);
+	if (filled)
+	{
+		submit_rect(vw, vh, cx - core_sz * 0.5f, cy - core_sz * 0.42f, core_sz, core_sz * 0.82f, r, g, b, a);
+	}
+	for (int p = 0; p < 5; p++)
+	{
+		float ang = -pi * 0.5f + (float)p * (2.0f * pi / 5.0f);
+		float px = cx + cosf(ang) * outer_r;
+		float py = cy + sinf(ang) * outer_r;
+		float bx = cx + cosf(ang) * (filled ? inner_r * 0.3f : inner_r * 0.7f);
+		float by = cy + sinf(ang) * (filled ? inner_r * 0.3f : inner_r * 0.7f);
+		float dx = px - bx, dy = py - by;
+		float len = sqrtf(dx * dx + dy * dy);
+		if (len < 0.1f) continue;
+		float nx = -dy / len, ny = dx / len;
+		float hw_tip = 0.35f;
+		float hw_base = filled ? (sz * 0.16f) : (sz * 0.08f);
+		vk_ui_quad_cmd q = {};
+		q.verts[0] = { bx + nx * hw_base, by + ny * hw_base, 0, 0, 0, 0, r, g, b, a };
+		q.verts[1] = { px + nx * hw_tip,  py + ny * hw_tip,  1, 0, 0, 0, r, g, b, a };
+		q.verts[2] = { px - nx * hw_tip,  py - ny * hw_tip,  1, 1, 0, 0, r, g, b, a };
+		q.verts[3] = { bx - nx * hw_base, by - ny * hw_base, 0, 1, 0, 0, r, g, b, a };
+		q.tint0[0] = q.tint0[1] = q.tint0[2] = q.tint0[3] = 1.0f;
+		q.tint1[0] = q.tint1[1] = q.tint1[2] = q.tint1[3] = 1.0f;
+		q.viewport_w = vw; q.viewport_h = vh;
+		q.blend_mode = VK_BLEND_ALPHA;
+		q.ignore_pillarbox = true;
+		vk_renderer_submit_2d_quad(&q);
+	}
 }
 
 static float measure_text_width(float scale, char const *text)
@@ -1646,7 +1890,7 @@ static float measure_text_width(float scale, char const *text)
 	return w;
 }
 
-static void submit_text(float vw, float vh, float x, float y, float scale, char const *text, float r, float g, float b, float a)
+static void submit_text(float vw, float vh, float x, float y, float scale, char const *text, float r, float g, float b, float a, bool ignore_pillarbox = true)
 {
 	if (!text || g_ui.font_tex <= 0) return;
 	float k = g_ui.font_is_ttf ? (scale * 0.48f) : scale;
@@ -1684,7 +1928,7 @@ static void submit_text(float vw, float vh, float x, float y, float scale, char 
 			q.blend_mode = VK_BLEND_ALPHA;
 			q.point_sampled = !g_ui.font_is_ttf;
 			q.is_text = true;
-			q.ignore_pillarbox = true;
+			q.ignore_pillarbox = ignore_pillarbox;
 			vk_renderer_submit_2d_quad(&q);
 		}
 		px += (g_ui.font_is_ttf ? g_ui.font_adv[idx] : 6.0f) * k;
@@ -1834,33 +2078,205 @@ static std::string to_lower_copy(std::string const &s)
 	return out;
 }
 
-static bool server_matches_tab(oh2_server_entry const &srv, int tab, bool hide_full, bool hide_empty)
+static std::string server_fav_key(oh2_server_entry const &srv)
+{
+	if (!srv.host_key_id.empty()) return srv.host_key_id;
+	if (!srv.address.empty()) return srv.address;
+	return srv.id.empty() ? srv.name : srv.id;
+}
+
+static void browser_favs_path(char *out, size_t out_cap)
+{
+	if (!out || out_cap == 0) return;
+	out[0] = '\0';
+	char la[MAX_PATH] = "";
+	if (GetEnvironmentVariableA("LOCALAPPDATA", la, (DWORD)sizeof(la)) > 0)
+	{
+		char dir[MAX_PATH];
+		_snprintf_s(dir, sizeof(dir), _TRUNCATE, "%s\\FaberOnline", la);
+		CreateDirectoryA(dir, NULL);
+		_snprintf_s(out, out_cap, _TRUNCATE, "%s\\faberh2_favourites.txt", dir);
+	}
+}
+
+static void load_browser_favourites(void)
+{
+	if (g_ui.favs_loaded) return;
+	g_ui.favs_loaded = true;
+	g_ui.favourites.clear();
+	char path[MAX_PATH];
+	browser_favs_path(path, sizeof(path));
+	if (!path[0]) return;
+	FILE *fp = fopen(path, "r");
+	if (!fp) return;
+	char line[256];
+	while (fgets(line, sizeof(line), fp))
+	{
+		size_t n = strlen(line);
+		while (n > 0 && (line[n - 1] == '\r' || line[n - 1] == '\n' || line[n - 1] == ' ' || line[n - 1] == '\t')) line[--n] = '\0';
+		if (n > 0) g_ui.favourites.insert(line);
+	}
+	fclose(fp);
+}
+
+static void save_browser_favourites(void)
+{
+	char path[MAX_PATH];
+	browser_favs_path(path, sizeof(path));
+	if (!path[0]) return;
+	FILE *fp = fopen(path, "w");
+	if (!fp) return;
+	for (std::string const &k : g_ui.favourites)
+	{
+		fprintf(fp, "%s\n", k.c_str());
+	}
+	fclose(fp);
+}
+
+static bool server_is_favourite(oh2_server_entry const &srv)
+{
+	load_browser_favourites();
+	return srv.favourite || g_ui.favourites.find(server_fav_key(srv)) != g_ui.favourites.end();
+}
+
+static void toggle_server_favourite(oh2_server_entry &srv)
+{
+	load_browser_favourites();
+	std::string key = server_fav_key(srv);
+	auto it = g_ui.favourites.find(key);
+	if (it != g_ui.favourites.end())
+	{
+		g_ui.favourites.erase(it);
+		srv.favourite = false;
+	}
+	else
+	{
+		g_ui.favourites.insert(key);
+		srv.favourite = true;
+	}
+	save_browser_favourites();
+}
+
+static void set_browser_notice(char const *msg, ULONGLONG duration_ms = 4000ULL)
+{
+	g_ui.status_notice = msg ? msg : "";
+	g_ui.status_notice_until_ms = GetTickCount64() + duration_ms;
+}
+
+static bool server_map_is_installed(oh2_server_entry const &srv)
+{
+#if defined(OPENH2_UNIT_TEST)
+	(void)srv;
+	return true;
+#else
+	bool is_mcc = (_stricmp(srv.content_family.c_str(), "mcc") == 0);
+	if (is_mcc) return mcc_content_is_active();
+	port_config const *pcfg = port_get_config();
+	if (pcfg && pcfg->game_dir[0])
+	{
+		char p[768];
+		_snprintf_s(p, sizeof(p), _TRUNCATE, "%s\\maps\\%s.map", pcfg->game_dir, srv.map.c_str());
+		DWORD attr = GetFileAttributesA(p);
+		if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) == 0) return true;
+	}
+	return (pcfg && pcfg->game_dir[0]);
+#endif
+}
+
+static bool server_matches_filters(
+	oh2_server_entry const &srv, int tab, int source_filter,
+	bool hide_full, bool hide_empty, bool hide_locked, bool installed_only,
+	std::string const &search_lower)
 {
 	if (hide_full && srv.max_players > 0 && srv.players >= srv.max_players) return false;
 	if (hide_empty && srv.players <= 0) return false;
-	if (tab == 0) return true; /* ALL */
-	if (tab == 1) return srv.dedicated; /* DEDICATED */
-	std::string mode = to_lower_copy(srv.gametype + " " + srv.variant + " " + srv.name);
-	if (tab == 2) return (mode.find("coop") == std::string::npos && mode.find("co-op") == std::string::npos && mode.find("forge") == std::string::npos); /* MULTIPLAYER */
-	if (tab == 3) return (mode.find("coop") != std::string::npos || mode.find("co-op") != std::string::npos || mode.find("campaign") != std::string::npos); /* CO-OP */
-	if (tab == 4) return (mode.find("forge") != std::string::npos || mode.find("sandbox") != std::string::npos); /* FORGE */
-	if (tab == 5) return (srv.address.compare(0, 4, "127.") == 0 || srv.address.compare(0, 8, "192.168.") == 0 || srv.address.compare(0, 3, "10.") == 0); /* LAN */
+	if (hide_locked && srv.password) return false;
+	if (installed_only && !server_map_is_installed(srv)) return false;
+
+	bool is_mcc = (_stricmp(srv.content_family.c_str(), "mcc") == 0);
+	if (source_filter == 1 && is_mcc) return false;   /* XBOX only */
+	if (source_filter == 2 && !is_mcc) return false;  /* MCC only */
+
+	if (tab == 1 && !srv.dedicated) return false;
+	if (tab == 2)
+	{
+		std::string mode = to_lower_copy(srv.gametype + " " + srv.variant + " " + srv.name);
+		if (mode.find("coop") != std::string::npos || mode.find("co-op") != std::string::npos || mode.find("forge") != std::string::npos) return false;
+	}
+	else if (tab == 3)
+	{
+		std::string mode = to_lower_copy(srv.gametype + " " + srv.variant + " " + srv.name);
+		if (mode.find("coop") == std::string::npos && mode.find("co-op") == std::string::npos && mode.find("campaign") == std::string::npos) return false;
+	}
+	else if (tab == 4)
+	{
+		std::string mode = to_lower_copy(srv.gametype + " " + srv.variant + " " + srv.name);
+		if (mode.find("forge") == std::string::npos && mode.find("sandbox") == std::string::npos) return false;
+	}
+	else if (tab == 5)
+	{
+		if (srv.address.compare(0, 4, "127.") != 0 &&
+			srv.address.compare(0, 8, "192.168.") != 0 &&
+			srv.address.compare(0, 3, "10.") != 0 &&
+			to_lower_copy(srv.region) != "lan") return false;
+	}
+	else if (tab == 6)
+	{
+		if (!server_is_favourite(srv)) return false;
+	}
+
+	if (!search_lower.empty())
+	{
+		std::string hay = to_lower_copy(srv.name + " " + srv.map + " " + srv.gametype + " " + srv.variant + " " + srv.region + " " + srv.publisher_name);
+		if (hay.find(search_lower) == std::string::npos) return false;
+	}
 	return true;
 }
 
-static std::vector<oh2_server_entry const *> get_filtered_servers(int *out_total_players, int *out_dedi_count)
+static std::vector<int> get_filtered_server_indices(int *out_total_players, int *out_dedi_count)
 {
-	std::vector<oh2_server_entry const *> out;
+	std::vector<int> out;
 	int tp = 0, dc = 0;
-	for (auto const &srv : g_ui.servers)
+	std::string sl = to_lower_copy(g_ui.search_query);
+	for (size_t i = 0; i < g_ui.servers.size(); i++)
 	{
-		if (server_matches_tab(srv, g_ui.browser_tab, g_ui.hide_full, g_ui.hide_empty))
+		oh2_server_entry const &srv = g_ui.servers[i];
+		if (server_matches_filters(srv, g_ui.browser_tab, g_ui.source_filter,
+			g_ui.hide_full, g_ui.hide_empty, g_ui.hide_locked, g_ui.installed_only, sl))
 		{
-			out.push_back(&srv);
+			out.push_back((int)i);
 			tp += srv.players;
 			if (srv.dedicated) dc++;
 		}
 	}
+	auto cmp_str = [](std::string const &a, std::string const &b) {
+		return _stricmp(a.c_str(), b.c_str());
+	};
+	int scol = g_ui.sort_col;
+	bool sasc = g_ui.sort_asc;
+	std::stable_sort(out.begin(), out.end(), [&](int ia, int ib) {
+		oh2_server_entry const &a = g_ui.servers[ia];
+		oh2_server_entry const &b = g_ui.servers[ib];
+		int d = 0;
+		switch (scol)
+		{
+		case 0: d = cmp_str(a.name, b.name); break;
+		case 1: d = cmp_str(a.map, b.map); break;
+		case 2: d = cmp_str(a.variant.empty() ? a.gametype : a.variant, b.variant.empty() ? b.gametype : b.variant); break;
+		case 3: d = (a.players != b.players) ? (a.players - b.players) : (a.max_players - b.max_players); break;
+		case 4: d = cmp_str(a.region, b.region); break;
+		case 5:
+		{
+			int pa = (a.ping_ms >= 0) ? a.ping_ms : 99999;
+			int pb = (b.ping_ms >= 0) ? b.ping_ms : 99999;
+			d = pa - pb;
+			break;
+		}
+		default: d = cmp_str(a.name, b.name); break;
+		}
+		if (d == 0) d = cmp_str(a.name, b.name);
+		return sasc ? (d < 0) : (d > 0);
+	});
 	if (out_total_players) *out_total_players = tp;
 	if (out_dedi_count) *out_dedi_count = dc;
 	return out;
@@ -1868,19 +2284,78 @@ static std::vector<oh2_server_entry const *> get_filtered_servers(int *out_total
 
 static void refresh_ui_servers(void)
 {
+	if (g_ui.test_seeded) return; /* preserve --test-browser-preview fixture entries */
 	port_config const *pcfg = port_get_config();
 	g_ui.loaded = true;
 	g_ui.selected = 0;
+	g_ui.scroll_offset = 0;
 	if (!pcfg || !pcfg->master_url[0])
 	{
 		g_ui.servers.clear();
 		g_ui.stats = oh2_browser_stats{};
-		g_ui.stats.error = "NO --MASTER URL CONFIGURED";
+		g_ui.stats.error = "NO MASTER SERVER CONFIGURED";
 		return;
 	}
 	oh2_browser_fetch_servers(pcfg->master_url, pcfg->master_key, &g_ui.servers, &g_ui.stats);
+	load_browser_favourites();
+	for (auto &srv : g_ui.servers)
+	{
+		srv.favourite = (g_ui.favourites.find(server_fav_key(srv)) != g_ui.favourites.end());
+	}
 	port_log("browser: overlay refreshed (overlay_servers=%u, rejected_p2p=%d, rejected_wrong_game=%d, sig_ok=%d)",
 		(unsigned)g_ui.servers.size(), g_ui.stats.rejected_p2p, g_ui.stats.rejected_wrong_game, (int)g_ui.stats.master_sig_verified);
+}
+
+void oh2_browser_seed_test_preview_entries(void)
+{
+	g_ui.test_seeded = true;
+	g_ui.loaded = true;
+	g_ui.servers.clear();
+	g_ui.stats = oh2_browser_stats{};
+	g_ui.stats.master_sig_verified = true;
+	g_ui.stats.master_key_id = "faber-prod-ed25519";
+
+	auto add = [&](char const *name, char const *map, char const *gt, char const *var,
+		char const *addr, char const *reg, char const *pub, char const *cf,
+		int p, int mp, int ping, bool dedi, bool in_prog, bool pw, bool fav)
+	{
+		oh2_server_entry s;
+		s.id = name;
+		s.name = name;
+		s.map = map;
+		s.gametype = gt;
+		s.variant = var;
+		s.address = addr;
+		s.region = reg;
+		s.publisher_name = pub;
+		s.host_key_id = name;
+		s.content_family = cf;
+		s.game_id = k_openh2_game_id_openh2;
+		s.players = p;
+		s.max_players = mp;
+		s.ping_ms = ping;
+		s.dedicated = dedi;
+		s.reachable = true;
+		s.in_progress = in_prog;
+		s.password = pw;
+		s.favourite = fav;
+		g_ui.servers.push_back(std::move(s));
+	};
+
+	add("FaberAU 24/7 Team Slayer",   "Lockout",      "Slayer",      "Team BRs",      "103.4.18.22:27015", "OCE", "FaberAU",      "xbox", 14, 16,  24, true,  true,  false, true);
+	add("MCC Classic Big Team CTF",   "Coagulation",  "CTF",         "2-Flag BTB",    "45.118.4.91:27016", "US-W","BungieNet",    "mcc",  12, 16,  68, true,  true,  false, false);
+	add("MLG Hardcore Midship 4v4",   "Midship",      "Slayer",      "MLG TS",        "172.81.20.4:27015", "US-E","TeamLegacy",   "xbox",  8,  8, 112, true,  false, false, true);
+	add("Zanzibar One-Bomb Assault",  "Zanzibar",     "Assault",     "1-Bomb",        "198.54.12.7:27015", "EU",  "HaloRevival",  "xbox", 10, 12, 148, true,  true,  false, false);
+	add("Turf Fiesta Funhouse",       "Turf",         "Slayer",      "Fiesta",        "103.4.18.99:27018", "OCE", "Spartan117",   "mcc",   6, 12,  32, false, false, false, false);
+	add("Headlong Tower of Power",    "Headlong",     "KOTH",        "Tower Power",   "91.199.42.8:27015", "EU",  "ClassicHub",   "xbox", 11, 16, 179, true,  true,  false, false);
+	add("Sanctuary Snipers Private",  "Sanctuary",    "Slayer",      "Team Snipers",  "52.64.11.20:27015", "OCE", "Nightfall",    "mcc",   4,  8,  41, true,  false, true,  false);
+	add("LAN Co-op Legendary Run",    "Outskirts",    "Co-op",       "Legendary",     "192.168.1.42:27015","LAN", "LocalHost",    "xbox",  2,  4,   2, false, true,  false, false);
+	add("Ascension Forge Sandbox",    "Ascension",    "Forge",       "Superbounce",   "127.0.0.1:27019",   "LAN", "FaberStudio",  "xbox",  3,  8,   1, false, false, false, false);
+	add("Ivory Tower Oddball",        "Ivory Tower",  "Oddball",     "FFA Ball",      "66.42.77.12:27015", "US-C","OrbitGaming",  "mcc",   5,  8,  95, true,  false, false, false);
+	add("Burial Mounds Territories",  "Burial Mounds","Territories", "3-Plot",        "144.217.8.3:27015", "US-E","DeltaHalo",    "xbox",  0, 16, 134, true,  false, false, false);
+	add("Containment BTB Slayer",     "Containment",  "Slayer",      "Heavy BTB",     "185.199.8.4:27015", "EU",  "IronForge",    "mcc",  15, 16, 205, true,  true,  false, false);
+	g_ui.selected = 0;
+	g_ui.scroll_offset = 0;
 }
 
 void oh2_browser_set_visible(bool visible)
@@ -1888,9 +2363,16 @@ void oh2_browser_set_visible(bool visible)
 	port_config const *pcfg = port_get_config();
 	if (visible && pcfg && pcfg->xbox_authentic) return;
 	g_ui.visible = visible;
-	if (!visible) g_ui.quit_prompt_open = false;
+	if (!visible)
+	{
+		g_ui.quit_prompt_open = false;
+		g_ui.filters_modal_open = false;
+		g_ui.search_focused = false;
+		g_ui.direct_ip_open = false;
+	}
 	if (visible)
 	{
+		load_browser_favourites();
 		if (g_ui.view_mode == 0 && !g_ui.loaded) refresh_ui_servers();
 		if (g_ui.view_mode == 1 && !g_ui.ares_loaded) refresh_ui_ares();
 	}
@@ -1904,6 +2386,9 @@ void oh2_browser_open_mode(int mode)
 	g_ui.view_mode = mode;
 	g_ui.visible = true;
 	g_ui.quit_prompt_open = false;
+	g_ui.search_focused = false;
+	g_ui.direct_ip_open = false;
+	load_browser_favourites();
 	if (mode == 0 && !g_ui.loaded) refresh_ui_servers();
 	if (mode == 1 && !g_ui.ares_loaded) refresh_ui_ares();
 	if (mode == 2 && !g_ui.ares_stats_queried) refresh_ui_ares_stats();
@@ -1958,6 +2443,300 @@ static void launch_joined_match(oh2_join_result const &jr, char const *addr)
 	}
 }
 
+static void join_selected_server(void)
+{
+	auto filtered = get_filtered_server_indices(nullptr, nullptr);
+	if (g_ui.selected < 0 || g_ui.selected >= (int)filtered.size()) return;
+	oh2_server_entry const &srv = g_ui.servers[filtered[g_ui.selected]];
+	if (srv.address.empty())
+	{
+		set_browser_notice("SERVER HAS NO ADDRESS");
+		return;
+	}
+	oh2_join_result jr;
+	if (oh2_client_connect_udp(srv.address.c_str(), "Spartan", &jr, srv.host_key_id.c_str()))
+	{
+		launch_joined_match(jr, srv.address.c_str());
+	}
+	else
+	{
+		set_browser_notice(jr.error.empty() ? "COULD NOT REACH SERVER" : jr.error.c_str());
+	}
+}
+
+static void join_direct_ip(std::string const &addr)
+{
+	if (addr.empty()) return;
+	oh2_join_result jr;
+	if (oh2_client_connect_udp(addr.c_str(), "Spartan", &jr))
+	{
+		g_ui.direct_ip_open = false;
+		launch_joined_match(jr, addr.c_str());
+	}
+	else
+	{
+		set_browser_notice(jr.error.empty() ? "DIRECT CONNECT FAILED" : jr.error.c_str());
+	}
+}
+
+static void toggle_host_lobby(void)
+{
+	if (oh2_listen_host_is_active())
+	{
+		port_config const *hp = port_get_config();
+		if (hp && hp->ares_url[0]) oh2_ares_host_shutdown();
+		oh2_listen_host_stop();
+		set_browser_notice("HOST LOBBY STOPPED");
+	}
+	else
+	{
+		port_config const *hp = port_get_config();
+		char const *hmap = (hp && hp->current_map[0] && _stricmp(hp->current_map, "mainmenu") != 0) ? hp->current_map : "lockout";
+		char const *hvar = (hp && hp->variant_name[0]) ? hp->variant_name : "slayer";
+		if (oh2_listen_host_start(hmap, hvar, nullptr))
+		{
+			if (hp && hp->ares_url[0]) oh2_ares_host_start();
+			set_browser_notice("HOSTING LOBBY");
+		}
+		else
+		{
+			set_browser_notice("HOST START FAILED");
+		}
+	}
+}
+
+static void clamp_browser_scroll(int count, int visible_rows)
+{
+	if (visible_rows < 1) visible_rows = 1;
+	if (count <= 0) { g_ui.selected = 0; g_ui.scroll_offset = 0; return; }
+	if (g_ui.selected < 0) g_ui.selected = 0;
+	if (g_ui.selected >= count) g_ui.selected = count - 1;
+	if (g_ui.selected < g_ui.scroll_offset) g_ui.scroll_offset = g_ui.selected;
+	if (g_ui.selected >= g_ui.scroll_offset + visible_rows) g_ui.scroll_offset = g_ui.selected - visible_rows + 1;
+	int max_off = std::max(0, count - visible_rows);
+	if (g_ui.scroll_offset > max_off) g_ui.scroll_offset = max_off;
+	if (g_ui.scroll_offset < 0) g_ui.scroll_offset = 0;
+}
+
+static void trigger_browser_action(int act_id)
+{
+	switch (act_id)
+	{
+	case 0: /* JOIN */
+		if (g_ui.view_mode == 0) join_selected_server();
+		else if (g_ui.view_mode == 1) oh2_browser_on_key(VK_RETURN);
+		break;
+	case 1: /* REFRESH */
+		if (g_ui.view_mode == 0) refresh_ui_servers();
+		else if (g_ui.view_mode == 1) refresh_ui_ares();
+		else refresh_ui_ares_stats();
+		break;
+	case 2: /* FAV */
+		if (g_ui.view_mode == 0)
+		{
+			auto filtered = get_filtered_server_indices(nullptr, nullptr);
+			if (g_ui.selected >= 0 && g_ui.selected < (int)filtered.size())
+			{
+				toggle_server_favourite(g_ui.servers[filtered[g_ui.selected]]);
+				set_browser_notice(g_ui.servers[filtered[g_ui.selected]].favourite ? "ADDED TO FAVOURITES" : "REMOVED FROM FAVOURITES");
+			}
+		}
+		break;
+	case 3: /* HOST */
+		toggle_host_lobby();
+		break;
+	case 4: /* DIRECT IP / FILTERS toggle */
+		g_ui.search_focused = false;
+		g_ui.direct_ip_open = !g_ui.direct_ip_open;
+		break;
+	case 8: /* OPEN/CLOSE FILTERS MODAL */
+		g_ui.filters_modal_open = !g_ui.filters_modal_open;
+		g_ui.search_focused = false;
+		g_ui.direct_ip_open = false;
+		break;
+	case 9: /* DIRECT IP CONNECT SUBMIT */
+		join_direct_ip(g_ui.direct_ip_text);
+		break;
+	case 5: /* MATCHMAKING */
+		g_ui.view_mode = (g_ui.view_mode == 1) ? 0 : 1;
+		g_ui.filters_modal_open = false;
+		g_ui.search_focused = false;
+		g_ui.direct_ip_open = false;
+		if (g_ui.view_mode == 1 && !g_ui.ares_loaded) refresh_ui_ares();
+		break;
+	case 6: /* SERVICE RECORD */
+		g_ui.view_mode = (g_ui.view_mode == 2) ? 0 : 2;
+		g_ui.filters_modal_open = false;
+		g_ui.search_focused = false;
+		g_ui.direct_ip_open = false;
+		if (g_ui.view_mode == 2) refresh_ui_ares_stats();
+		break;
+	case 7: /* BACK */
+		if (g_ui.filters_modal_open) { g_ui.filters_modal_open = false; g_ui.search_focused = false; g_ui.direct_ip_open = false; }
+		else if (g_ui.view_mode != 0) { g_ui.view_mode = 0; }
+		else { g_ui.visible = false; g_ui.search_focused = false; g_ui.direct_ip_open = false; }
+		break;
+	default:
+		break;
+	}
+}
+
+bool oh2_browser_on_char(unsigned int ch)
+{
+	port_config const *pcfg_chk = port_get_config();
+	if (pcfg_chk && pcfg_chk->xbox_authentic) return false;
+	if (!g_ui.visible || g_ui.quit_prompt_open) return false;
+	if (g_ui.direct_ip_open)
+	{
+		if (ch >= 32 && ch < 127 && g_ui.direct_ip_text.size() < 64)
+		{
+			g_ui.direct_ip_text.push_back((char)ch);
+		}
+		return true;
+	}
+	if (g_ui.search_focused)
+	{
+		if (ch >= 32 && ch < 127 && g_ui.search_query.size() < 40)
+		{
+			g_ui.search_query.push_back((char)ch);
+			g_ui.selected = 0;
+			g_ui.scroll_offset = 0;
+		}
+		return true;
+	}
+	return false;
+}
+
+void oh2_browser_on_mouse_move(float x, float y)
+{
+	if (!g_ui.visible) return;
+	g_ui.mouse_x = x;
+	g_ui.mouse_y = y;
+	g_ui.hovered_row = -1;
+	g_ui.hovered_hit = -1;
+	for (int i = (int)g_ui.hit_rects.size() - 1; i >= 0; i--)
+	{
+		s_ui_hit_rect const &hr = g_ui.hit_rects[i];
+		if (x >= hr.x0 && x <= hr.x1 && y >= hr.y0 && y <= hr.y1)
+		{
+			g_ui.hovered_hit = i;
+			if (hr.kind == 5 || hr.kind == 6) g_ui.hovered_row = hr.arg;
+			break;
+		}
+	}
+}
+
+bool oh2_browser_on_mouse_button(int button, bool down, bool double_click, float x, float y)
+{
+	if (!g_ui.visible || button != 0 || !down) return g_ui.visible;
+	oh2_browser_on_mouse_move(x, y);
+	if (g_ui.quit_prompt_open)
+	{
+		g_ui.quit_prompt_open = false;
+		return true;
+	}
+	bool hit_search = false;
+	bool hit_direct = false;
+	for (int i = (int)g_ui.hit_rects.size() - 1; i >= 0; i--)
+	{
+		s_ui_hit_rect const &hr = g_ui.hit_rects[i];
+		if (x < hr.x0 || x > hr.x1 || y < hr.y0 || y > hr.y1) continue;
+		switch (hr.kind)
+		{
+		case 1: /* category tab */
+			g_ui.view_mode = 0;
+			g_ui.browser_tab = hr.arg;
+			g_ui.selected = 0;
+			g_ui.scroll_offset = 0;
+			g_ui.search_focused = false;
+			return true;
+		case 2: /* content source pill */
+			g_ui.source_filter = (hr.arg >= 0 && hr.arg < 3) ? hr.arg : ((g_ui.source_filter + 1) % 3);
+			g_ui.selected = 0;
+			g_ui.scroll_offset = 0;
+			return true;
+		case 3: /* filter chip */
+			if (hr.arg == 0) g_ui.hide_full = !g_ui.hide_full;
+			else if (hr.arg == 1) g_ui.hide_empty = !g_ui.hide_empty;
+			else if (hr.arg == 2) g_ui.hide_locked = !g_ui.hide_locked;
+			else if (hr.arg == 3) g_ui.installed_only = !g_ui.installed_only;
+			else if (hr.arg == 4) { g_ui.sort_col = (g_ui.sort_col + 1) % 6; g_ui.sort_asc = (g_ui.sort_col != 3); }
+			g_ui.selected = 0;
+			g_ui.scroll_offset = 0;
+			return true;
+		case 4: /* sortable column header */
+			if (g_ui.sort_col == hr.arg) g_ui.sort_asc = !g_ui.sort_asc;
+			else { g_ui.sort_col = hr.arg; g_ui.sort_asc = (hr.arg != 3); }
+			g_ui.selected = 0;
+			g_ui.scroll_offset = 0;
+			return true;
+		case 5: /* server row */
+			g_ui.search_focused = false;
+			g_ui.direct_ip_open = false;
+			g_ui.selected = hr.arg;
+			if (double_click && g_ui.view_mode == 0) join_selected_server();
+			return true;
+		case 6: /* favourite star */
+		{
+			auto filtered = get_filtered_server_indices(nullptr, nullptr);
+			if (hr.arg >= 0 && hr.arg < (int)filtered.size())
+			{
+				toggle_server_favourite(g_ui.servers[filtered[hr.arg]]);
+			}
+			return true;
+		}
+		case 7: /* footer / modal action button */
+			trigger_browser_action(hr.arg);
+			return true;
+		case 8: /* search box */
+			hit_search = true;
+			g_ui.direct_ip_open = false;
+			g_ui.search_focused = true;
+			return true;
+		case 12: /* direct IP input box inside FILTERS modal */
+			hit_direct = true;
+			g_ui.search_focused = false;
+			g_ui.direct_ip_open = true;
+			return true;
+		case 9: /* page prev */
+			g_ui.scroll_offset = std::max(0, g_ui.scroll_offset - 11);
+			return true;
+		case 10: /* page next */
+		{
+			auto filtered = get_filtered_server_indices(nullptr, nullptr);
+			int max_off = std::max(0, (int)filtered.size() - 11);
+			g_ui.scroll_offset = std::min(max_off, g_ui.scroll_offset + 11);
+			return true;
+		}
+		case 11: /* header view switcher */
+			g_ui.view_mode = hr.arg;
+			if (hr.arg == 1 && !g_ui.ares_loaded) refresh_ui_ares();
+			if (hr.arg == 2) refresh_ui_ares_stats();
+			return true;
+		}
+	}
+	if (!hit_search) g_ui.search_focused = false;
+	if (!hit_direct) g_ui.direct_ip_open = false;
+	return true;
+}
+
+bool oh2_browser_on_mouse_wheel(int delta)
+{
+	if (!g_ui.visible) return false;
+	int step = (delta > 0) ? -1 : 1;
+	if (g_ui.view_mode == 0)
+	{
+		auto filtered = get_filtered_server_indices(nullptr, nullptr);
+		g_ui.selected += step;
+		clamp_browser_scroll((int)filtered.size(), 11);
+	}
+	else if (g_ui.view_mode == 1 && !g_ui.ares_sessions.empty())
+	{
+		g_ui.ares_selected = std::max(0, std::min((int)g_ui.ares_sessions.size() - 1, g_ui.ares_selected + step));
+	}
+	return true;
+}
+
 bool oh2_browser_on_key(int vk_code)
 {
 	port_config const *pcfg_chk = port_get_config();
@@ -1999,6 +2778,33 @@ bool oh2_browser_on_key(int vk_code)
 		}
 		return true;
 	}
+	/* Inline text input capture for Direct IP or Search box */
+	if (g_ui.direct_ip_open)
+	{
+		if (vk_code == VK_ESCAPE) { g_ui.direct_ip_open = false; return true; }
+		if (vk_code == VK_BACK) { if (!g_ui.direct_ip_text.empty()) g_ui.direct_ip_text.pop_back(); return true; }
+		if (vk_code == VK_RETURN) { join_direct_ip(g_ui.direct_ip_text); return true; }
+		return true;
+	}
+	if (g_ui.search_focused)
+	{
+		if (vk_code == VK_ESCAPE)
+		{
+			if (!g_ui.search_query.empty()) g_ui.search_query.clear();
+			else g_ui.search_focused = false;
+			g_ui.selected = 0; g_ui.scroll_offset = 0;
+			return true;
+		}
+		if (vk_code == VK_BACK)
+		{
+			if (!g_ui.search_query.empty()) g_ui.search_query.pop_back();
+			g_ui.selected = 0; g_ui.scroll_offset = 0;
+			return true;
+		}
+		if (vk_code == VK_RETURN) { g_ui.search_focused = false; return true; }
+		return true;
+	}
+
 	if (vk_code == VK_F10 || vk_code == 'X')
 	{
 		g_ui.quit_prompt_open = true;
@@ -2007,41 +2813,31 @@ bool oh2_browser_on_key(int vk_code)
 	}
 	if (vk_code == VK_ESCAPE || vk_code == VK_BACK)
 	{
-		g_ui.visible = false;
+		trigger_browser_action(7);
 		return true;
 	}
-	if (vk_code == 'S') { g_ui.view_mode = (g_ui.view_mode == 2) ? 0 : 2; if (g_ui.view_mode == 2) refresh_ui_ares_stats(); return true; }
-	if (vk_code == 'M') { g_ui.view_mode = (g_ui.view_mode == 1) ? 0 : 1; if (g_ui.view_mode == 1 && !g_ui.ares_loaded) refresh_ui_ares(); return true; }
-	if (vk_code == 'H')
+	if (vk_code == VK_OEM_2 && g_ui.view_mode == 0) { g_ui.filters_modal_open = true; g_ui.search_focused = true; return true; } /* '/' */
+	if (vk_code == 'D' && g_ui.view_mode == 0) { g_ui.filters_modal_open = true; g_ui.direct_ip_open = true; return true; }
+	if (vk_code == 'S') { trigger_browser_action(6); return true; }
+	if (vk_code == 'M') { trigger_browser_action(5); return true; }
+	if (vk_code == 'H') { trigger_browser_action(3); return true; }
+	if (vk_code == 'V' && g_ui.view_mode == 0) { trigger_browser_action(2); return true; }
+	if (vk_code == 'C' && g_ui.view_mode == 0) { g_ui.source_filter = (g_ui.source_filter + 1) % 3; g_ui.selected = 0; g_ui.scroll_offset = 0; return true; }
+	if (vk_code == 'F' && g_ui.view_mode == 0) { trigger_browser_action(8); return true; }
+	if (vk_code == 'G' && g_ui.view_mode == 0) { g_ui.hide_empty = !g_ui.hide_empty; g_ui.selected = 0; g_ui.scroll_offset = 0; return true; }
+	if (vk_code == 'L' && g_ui.view_mode == 0) { g_ui.hide_locked = !g_ui.hide_locked; g_ui.selected = 0; g_ui.scroll_offset = 0; return true; }
+	if (vk_code == 'I' && g_ui.view_mode == 0) { g_ui.installed_only = !g_ui.installed_only; g_ui.selected = 0; g_ui.scroll_offset = 0; return true; }
+	if (vk_code == 'O' && g_ui.view_mode == 0) { g_ui.sort_col = (g_ui.sort_col + 1) % 6; g_ui.sort_asc = (g_ui.sort_col != 3); g_ui.selected = 0; g_ui.scroll_offset = 0; return true; }
+	if (vk_code >= '1' && vk_code <= '7')
 	{
-		if (oh2_listen_host_is_active())
-		{
-			port_config const *hp = port_get_config();
-			if (hp && hp->ares_url[0]) oh2_ares_host_shutdown();
-			oh2_listen_host_stop();
-		}
-		else
-		{
-			port_config const *hp = port_get_config();
-			char const *hmap = (hp && hp->current_map[0]) ? hp->current_map : "lockout";
-			char const *hvar = (hp && hp->variant_name[0]) ? hp->variant_name : "slayer";
-			if (oh2_listen_host_start(hmap, hvar, nullptr) && hp && hp->ares_url[0])
-			{
-				oh2_ares_host_start();
-			}
-		}
+		g_ui.view_mode = 0;
+		g_ui.browser_tab = vk_code - '1';
+		g_ui.selected = 0;
+		g_ui.scroll_offset = 0;
 		return true;
 	}
-	if (vk_code == 'F' && g_ui.view_mode == 0) { g_ui.hide_full = !g_ui.hide_full; g_ui.selected = 0; return true; }
-	if (vk_code == 'G' && g_ui.view_mode == 0) { g_ui.hide_empty = !g_ui.hide_empty; g_ui.selected = 0; return true; }
-	if (vk_code == '1') { g_ui.view_mode = 0; g_ui.browser_tab = 0; g_ui.selected = 0; return true; }
-	if (vk_code == '2') { g_ui.view_mode = 0; g_ui.browser_tab = 1; g_ui.selected = 0; return true; }
-	if (vk_code == '3') { g_ui.view_mode = 0; g_ui.browser_tab = 2; g_ui.selected = 0; return true; }
-	if (vk_code == '4') { g_ui.view_mode = 0; g_ui.browser_tab = 3; g_ui.selected = 0; return true; }
-	if (vk_code == '5') { g_ui.view_mode = 0; g_ui.browser_tab = 4; g_ui.selected = 0; return true; }
-	if (vk_code == '6') { g_ui.view_mode = 0; g_ui.browser_tab = 5; g_ui.selected = 0; return true; }
-	if (vk_code == 'Q') { g_ui.view_mode = 0; g_ui.browser_tab = (g_ui.browser_tab + 5) % 6; g_ui.selected = 0; return true; }
-	if (vk_code == 'E') { g_ui.view_mode = 0; g_ui.browser_tab = (g_ui.browser_tab + 1) % 6; g_ui.selected = 0; return true; }
+	if (vk_code == 'Q') { g_ui.view_mode = 0; g_ui.browser_tab = (g_ui.browser_tab + 6) % 7; g_ui.selected = 0; g_ui.scroll_offset = 0; return true; }
+	if (vk_code == 'E') { g_ui.view_mode = 0; g_ui.browser_tab = (g_ui.browser_tab + 1) % 7; g_ui.selected = 0; g_ui.scroll_offset = 0; return true; }
 	if (vk_code == VK_TAB)
 	{
 		g_ui.view_mode = (g_ui.view_mode + 1) % 3;
@@ -2050,31 +2846,17 @@ bool oh2_browser_on_key(int vk_code)
 		if (g_ui.view_mode == 2 && !g_ui.ares_stats_queried) refresh_ui_ares_stats();
 		return true;
 	}
-	if (vk_code == VK_F5 || vk_code == 'R')
-	{
-		if (g_ui.view_mode == 0) refresh_ui_servers();
-		else if (g_ui.view_mode == 1) refresh_ui_ares();
-		else refresh_ui_ares_stats();
-		return true;
-	}
+	if (vk_code == VK_F5 || vk_code == 'R') { trigger_browser_action(1); return true; }
 	if (g_ui.view_mode == 0)
 	{
-		auto filtered = get_filtered_servers(nullptr, nullptr);
-		if (vk_code == VK_UP && g_ui.selected > 0) { g_ui.selected--; return true; }
-		if (vk_code == VK_DOWN && g_ui.selected + 1 < (int)filtered.size()) { g_ui.selected++; return true; }
-		if (vk_code == VK_RETURN && g_ui.selected >= 0 && g_ui.selected < (int)filtered.size())
-		{
-			oh2_server_entry const *srv = filtered[g_ui.selected];
-			if (!srv->address.empty())
-			{
-				oh2_join_result jr;
-				if (oh2_client_connect_udp(srv->address.c_str(), "Spartan", &jr, srv->host_key_id.c_str()))
-				{
-					launch_joined_match(jr, srv->address.c_str());
-				}
-			}
-			return true;
-		}
+		auto filtered = get_filtered_server_indices(nullptr, nullptr);
+		if (vk_code == VK_UP) { g_ui.selected--; clamp_browser_scroll((int)filtered.size(), 11); return true; }
+		if (vk_code == VK_DOWN) { g_ui.selected++; clamp_browser_scroll((int)filtered.size(), 11); return true; }
+		if (vk_code == VK_PRIOR) { g_ui.selected -= 11; clamp_browser_scroll((int)filtered.size(), 11); return true; }
+		if (vk_code == VK_NEXT) { g_ui.selected += 11; clamp_browser_scroll((int)filtered.size(), 11); return true; }
+		if (vk_code == VK_HOME) { g_ui.selected = 0; clamp_browser_scroll((int)filtered.size(), 11); return true; }
+		if (vk_code == VK_END) { g_ui.selected = (int)filtered.size() - 1; clamp_browser_scroll((int)filtered.size(), 11); return true; }
+		if (vk_code == VK_RETURN) { join_selected_server(); return true; }
 	}
 	else if (g_ui.view_mode == 1)
 	{
@@ -2115,261 +2897,427 @@ bool oh2_browser_on_key(int vk_code)
 	return false;
 }
 
+static void draw_centered_text(float vw, float vh, float x, float y, float w, float h, float scale, char const *txt, float r, float g, float b, float a)
+{
+	float tw = measure_text_width(scale, txt);
+	float tx = x + std::max(2.0f, (w - tw) * 0.5f);
+	float ty = y + (h - 9.5f * scale) * 0.5f;
+	submit_text(vw, vh, tx, ty, scale, txt, r, g, b, a);
+}
+
+static void draw_content_badge(float vw, float vh, float x, float y, float h, float s, bool is_mcc)
+{
+	char const *lbl = is_mcc ? "MCC" : "XBOX";
+	float sc = 1.02f * s;
+	float bw = is_mcc ? (38.0f * s) : (42.0f * s);
+	float bh = h;
+	if (is_mcc)
+	{
+		submit_rect(vw, vh, x, y, bw, bh, 0.34f, 0.25f, 0.06f, 0.90f);
+		submit_rect(vw, vh, x, y, bw, 1.0f, 0.88f, 0.70f, 0.26f, 0.85f);
+		submit_rect(vw, vh, x, y + bh - 1.0f, bw, 1.0f, 0.88f, 0.70f, 0.26f, 0.65f);
+		draw_centered_text(vw, vh, x, y, bw, bh, sc, lbl, 0.98f, 0.86f, 0.44f, 1.0f);
+	}
+	else
+	{
+		submit_rect(vw, vh, x, y, bw, bh, 0.07f, 0.27f, 0.14f, 0.90f);
+		submit_rect(vw, vh, x, y, bw, 1.0f, 0.36f, 0.82f, 0.48f, 0.82f);
+		submit_rect(vw, vh, x, y + bh - 1.0f, bw, 1.0f, 0.36f, 0.82f, 0.48f, 0.62f);
+		draw_centered_text(vw, vh, x, y, bw, bh, sc, lbl, 0.56f, 0.94f, 0.64f, 1.0f);
+	}
+}
+
+/* Draws a crisp Halo 2 chamfered button using real Nano-Banana PNG textures (zero code-drawn fake chrome!). */
+static void draw_h2_button(float vw, float vh, float x, float y, float w, float h, float s,
+	char const *label, bool primary, bool hovered, int hit_kind, int hit_arg, float font_scale_override = 0.0f)
+{
+	int btn_tex = (primary || hovered) ? g_chrome.sb_btn_active : g_chrome.sb_btn_normal;
+	if (btn_tex >= VK_TEX_USER_FIRST)
+	{
+		float tint = (hovered && !primary) ? 1.0f : (primary ? 1.0f : 0.96f);
+		float al   = primary ? 0.98f : (hovered ? 0.96f : 0.94f);
+		submit_textured_uv_rect(vw, vh, x, y, w, h, 0.0f, 0.0f, 1.0f, 1.0f, btn_tex, tint, tint, tint, al);
+	}
+	else
+	{
+		int fb_tex = resolve_native_ui_tex("ui\\screens\\game_shell\\pregame_lobby\\button", (primary || hovered) ? 1 : 0);
+		if (fb_tex >= VK_TEX_USER_FIRST)
+			submit_textured_uv_rect(vw, vh, x, y, w, h, 0.0f, 0.0f, 1.0f, 1.0f, fb_tex, 0.9f, 0.95f, 1.0f, 0.92f);
+	}
+	float fsc = (font_scale_override > 0.0f) ? font_scale_override : (1.36f * s);
+	draw_centered_text(vw, vh, x, y, w, h, fsc, label,
+		(primary || hovered) ? 1.0f : 0.92f,
+		(primary || hovered) ? 1.0f : 0.95f,
+		(primary || hovered) ? 1.0f : 0.99f, 1.0f);
+	g_ui.hit_rects.push_back({ x, y, x + w, y + h, hit_kind, hit_arg });
+}
+
+/* Compact server-rack icon matching the approved Halo 2 mockup row dedicated icon */
+static void draw_h2_server_icon(float vw, float vh, float cx, float cy, float sz, float r, float g, float b, float a)
+{
+	float w = sz * 0.92f;
+	float h = sz * 0.25f;
+	float gap = sz * 0.09f;
+	float y0 = cy - (h * 3.0f + gap * 2.0f) * 0.5f;
+	float x0 = cx - w * 0.5f;
+	for (int k = 0; k < 3; k++)
+	{
+		float y = y0 + (float)k * (h + gap);
+		submit_rect(vw, vh, x0, y, w, h, r, g, b, a * 0.85f);
+		submit_rect(vw, vh, x0 + 1.5f, y + h * 0.35f, h * 0.6f, h * 0.35f, 0.02f, 0.08f, 0.16f, a);
+	}
+}
+
+/* Small circular Xbox yellow Y badge matching the approved render's bottom-center nav prompt */
+static void draw_h2_y_badge(float vw, float vh, float cx, float cy, float d, float s)
+{
+	/* Crisp bright Halo 2 Xbox yellow circular Y button */
+	if (g_chrome.dot_glow >= VK_TEX_USER_FIRST)
+	{
+		submit_textured_rect(vw, vh, cx - d * 0.62f, cy - d * 0.62f, d * 1.24f, d * 1.24f,
+			g_chrome.dot_glow, 1.0f, 0.86f, 0.16f, 0.72f);
+		submit_textured_rect(vw, vh, cx - d * 0.5f, cy - d * 0.5f, d, d,
+			g_chrome.dot_glow, 1.0f, 0.88f, 0.22f, 1.0f);
+		submit_textured_rect(vw, vh, cx - d * 0.44f, cy - d * 0.44f, d * 0.88f, d * 0.88f,
+			g_chrome.dot_glow, 1.0f, 0.88f, 0.22f, 1.0f);
+	}
+	else
+	{
+		submit_rect(vw, vh, cx - d * 0.46f, cy - d * 0.46f, d * 0.92f, d * 0.92f, 0.98f, 0.84f, 0.20f, 1.0f);
+	}
+	draw_centered_text(vw, vh, cx - d * 0.5f, cy - d * 0.5f, d, d, 1.12f * s, "Y", 0.04f, 0.06f, 0.02f, 1.0f);
+}
+
+static void uppercase_copy(char const *src, char *dst, size_t cap)
+{
+	if (!dst || cap == 0) return;
+	size_t i = 0;
+	if (src)
+	{
+		for (; src[i] && i + 1 < cap; i++)
+		{
+			unsigned char c = (unsigned char)src[i];
+			dst[i] = (c >= 'a' && c <= 'z') ? (char)(c - 'a' + 'A') : (char)c;
+		}
+	}
+	dst[i] = '\0';
+}
+
 void oh2_browser_render_overlay(float viewport_w, float viewport_h)
 {
 	port_config const *pcfg_r = port_get_config();
 	if (pcfg_r && pcfg_r->xbox_authentic) return;
 	if (!g_ui.visible || !vk_renderer_is_initialized()) return;
+	load_browser_favourites();
 	if (!g_ui.loaded && g_ui.view_mode == 0) refresh_ui_servers();
 	if (!g_ui.ares_loaded && g_ui.view_mode == 1) refresh_ui_ares();
 	ensure_font_tex();
 	ensure_chrome_textures();
 
-	float s = viewport_h / 640.0f;
-	if (s < 0.70f) s = 0.70f;
-	if (s > 2.25f) s = 2.25f;
+	g_ui.hit_rects.clear();
 
-	/* Classic 2004 Xbox Halo 2 wireframe frame + translucent navy fill (no clashing high-res PNG chrome) */
-	submit_rect(viewport_w, viewport_h, 0.0f, 0.0f, viewport_w, viewport_h, 0.01f, 0.03f, 0.08f, 0.76f);
+	/* Soft atmospheric dim over the live Halo 2 main menu backdrop (suppresses underlying menu text bleed) */
+	submit_rect(viewport_w, viewport_h, 0.0f, 0.0f, viewport_w, viewport_h, 0.008f, 0.025f, 0.065f, 0.80f);
 
-	float px = 32.0f * s;
-	float py = 40.0f * s;
-	float pw = viewport_w - px * 2.0f;
-	float ph = viewport_h - py - 20.0f * s;
-	draw_h2_classic_panel(viewport_w, viewport_h, px, py, pw, ph, s, 0.84f, false);
+	oh2_browser_frame_rect f = oh2_browser_compute_frame_rect(viewport_w, viewport_h);
+	float const s = f.scale;
+	float const fw = f.x1 - f.x0;
+	float const fh = f.y1 - f.y0;
 
-	/* Classic thin-lined Halo 2 header bar */
-	float hdr_x = px + 24.0f * s;
-	float hdr_y = py + 14.0f * s;
-	float hdr_w = pw - 48.0f * s;
-	float hdr_h = 46.0f * s;
-	draw_h2_classic_panel(viewport_w, viewport_h, hdr_x, hdr_y, hdr_w, hdr_h, s, 0.90f, true);
+	/* 1. Main Halo 2 Select Map Frame (real extracted Nano-Banana PNG asset) */
+	if (g_chrome.sb_main_frame >= VK_TEX_USER_FIRST)
+	{
+		submit_textured_uv_rect(viewport_w, viewport_h, f.x0, f.y0, fw, fh, 0.0f, 0.0f, 1.0f, 1.0f,
+			g_chrome.sb_main_frame, 1.0f, 1.0f, 1.0f, 0.98f);
+	}
+	else
+	{
+		draw_h2_fs_dialog_frame(viewport_w, viewport_h, f);
+	}
 
+	/* Title inside raised top-left angled tab */
 	char const *title = (g_ui.view_mode == 0) ? "SERVER BROWSER"
 		: (g_ui.view_mode == 1) ? "MATCHMAKING"
 		: "SERVICE RECORD";
-	submit_text(viewport_w, viewport_h, hdr_x + 21.0f * s, hdr_y + 13.0f * s, 2.2f * s, title, 0.02f, 0.05f, 0.10f, 0.90f);
-	submit_text(viewport_w, viewport_h, hdr_x + 20.0f * s, hdr_y + 12.0f * s, 2.2f * s, title, 0.92f, 0.97f, 1.0f, 1.0f);
+	float title_sc = 3.20f * s;
+	float title_y = f.y0 + 18.0f * s;
+	submit_text(viewport_w, viewport_h, f.x0 + 30.0f * s, title_y + 1.5f * s, title_sc, title, 0.01f, 0.04f, 0.09f, 0.85f);
+	submit_text(viewport_w, viewport_h, f.x0 + 29.0f * s, title_y, title_sc, title, 0.95f, 0.98f, 1.0f, 1.0f);
 
+	/* Right-aligned live population counter sitting cleanly on the open shelf above the right shoulder */
 	int total_players = 0, dedi_count = 0;
-	auto filtered = get_filtered_servers(&total_players, &dedi_count);
-	if (g_ui.view_mode == 0)
+	auto filtered = get_filtered_server_indices(&total_players, &dedi_count);
 	{
-		char counts[128];
-		_snprintf_s(counts, sizeof(counts), _TRUNCATE, "%d SERVERS  |  %d PLAYERS  |  %d DEDICATED",
-			(int)filtered.size(), total_players, dedi_count);
-		submit_text(viewport_w, viewport_h, hdr_x + hdr_w - 365.0f * s, hdr_y + 16.0f * s, 1.25f * s, counts, 0.62f, 0.88f, 1.0f, 0.95f);
-	}
-	else
-	{
-		submit_text(viewport_w, viewport_h, hdr_x + hdr_w - 200.0f * s, hdr_y + 16.0f * s, 1.3f * s, "HALO 2 // LIVE", 0.62f, 0.88f, 1.0f, 0.95f);
-	}
-
-	/* 6 Rounded-chamfer Halo 2 pill tabs */
-	float bar_y = hdr_y + hdr_h + 6.0f * s;
-	float bar_h = 30.0f * s;
-	if (g_ui.view_mode == 0)
-	{
-		static char const *k_tabs[6] = { "ALL", "DEDICATED", "MULTIPLAYER", "CO-OP", "FORGE", "LAN" };
-		submit_text(viewport_w, viewport_h, hdr_x + 6.0f * s, bar_y + 9.0f * s, 1.2f * s, "[Q]", 0.68f, 0.88f, 1.0f, 0.90f);
-		submit_text(viewport_w, viewport_h, hdr_x + hdr_w - 32.0f * s, bar_y + 9.0f * s, 1.2f * s, "[E]", 0.68f, 0.88f, 1.0f, 0.90f);
-		float tx0 = hdr_x + 40.0f * s;
-		float avail_tw = hdr_w - 80.0f * s;
-		float tw = avail_tw / 6.0f;
-		for (int t = 0; t < 6; t++)
+		if (g_ui.view_mode == 0)
 		{
-			bool act = (g_ui.browser_tab == t);
-			float tx = tx0 + (float)t * tw + 2.0f * s;
-			float pill_w = tw - 4.0f * s;
-			if (act)
-			{
-				draw_h2_classic_row_sel(viewport_w, viewport_h, tx, bar_y + 2.0f * s, pill_w, bar_h - 4.0f * s, s);
-			}
+			char top_ln[64], bot_ln[96];
+			if (filtered.size() != g_ui.servers.size())
+				_snprintf_s(top_ln, sizeof(top_ln), _TRUNCATE, "%d OF %d SERVERS", (int)filtered.size(), (int)g_ui.servers.size());
 			else
-			{
-				submit_rect(viewport_w, viewport_h, tx, bar_y + 2.0f * s, pill_w, bar_h - 4.0f * s, 0.03f, 0.09f, 0.18f, 0.72f);
-				submit_rect(viewport_w, viewport_h, tx, bar_y + 2.0f * s, pill_w, 1.0f * s, 0.26f, 0.56f, 0.84f, 0.42f);
-				submit_rect(viewport_w, viewport_h, tx, bar_y + bar_h - 3.0f * s, pill_w, 1.0f * s, 0.26f, 0.56f, 0.84f, 0.32f);
-			}
-			float lbl_len = measure_text_width(1.15f * s, k_tabs[t]);
-			float lbl_x = tx + (pill_w - lbl_len) * 0.5f;
-			if (lbl_x < tx + 6.0f * s) lbl_x = tx + 6.0f * s;
-			submit_text(viewport_w, viewport_h, lbl_x, bar_y + 10.0f * s, 1.15f * s, k_tabs[t],
-				act ? 1.0f : 0.72f, act ? 1.0f : 0.84f, act ? 1.0f : 0.95f, 1.0f);
+				_snprintf_s(top_ln, sizeof(top_ln), _TRUNCATE, "%d %s", (int)filtered.size(), filtered.size() == 1 ? "SERVER" : "SERVERS");
+			_snprintf_s(bot_ln, sizeof(bot_ln), _TRUNCATE, "%d PLAYERS   |   %d DEDICATED", total_players, dedi_count);
+			float tw1 = measure_text_width(1.92f * s, top_ln);
+			float tw2 = measure_text_width(1.32f * s, bot_ln);
+			submit_text(viewport_w, viewport_h, f.x1 - tw1 - 12.0f * s, f.y0 + 16.0f * s, 1.92f * s, top_ln, 0.97f, 0.99f, 1.0f, 1.0f);
+			submit_text(viewport_w, viewport_h, f.x1 - tw2 - 12.0f * s, f.y0 + 44.0f * s, 1.32f * s, bot_ln, 0.72f, 0.85f, 0.96f, 0.94f);
+		}
+		else
+		{
+			char const *rtag = "FABERLIVE NETWORK";
+			float tw = measure_text_width(1.42f * s, rtag);
+			submit_text(viewport_w, viewport_h, f.x1 - tw - 12.0f * s, f.y0 + 36.0f * s, 1.42f * s, rtag, 0.72f, 0.88f, 0.98f, 0.94f);
 		}
 	}
-	else
-	{
-		submit_rect(viewport_w, viewport_h, hdr_x, bar_y, hdr_w, bar_h, 0.03f, 0.08f, 0.16f, 0.78f);
-		char const *hint = (g_ui.view_mode == 1)
-			? "[TAB] VIEW  |  [1-6] SERVER BROWSER  |  [S] SERVICE RECORD  |  [R/F5] REFRESH"
-			: "[TAB] VIEW  |  [1-6] SERVER BROWSER  |  [M] MATCHMAKING  |  [R/F5] REFRESH STATS";
-		submit_text(viewport_w, viewport_h, hdr_x + 14.0f * s, bar_y + 10.0f * s, 1.15f * s, hint, 0.68f, 0.86f, 1.0f, 0.95f);
-	}
 
-	/* 2-Column Halo 2 body: Left list (~64%) + Right beveled info card (~34%) */
-	float content_y = bar_y + bar_h + 10.0f * s;
-	float footer_h = 40.0f * s;
-	float footer_y = py + ph - footer_h - 8.0f * s;
-	float body_h = footer_y - content_y - 10.0f * s;
-	float left_x = hdr_x;
-	float left_w = hdr_w * 0.635f;
-	float card_x = left_x + left_w + hdr_w * 0.02f;
-	float card_w = hdr_x + hdr_w - card_x;
-
-	draw_h2_classic_panel(viewport_w, viewport_h, card_x, content_y, card_w, body_h, s, 0.84f, true);
+	float const ix = f.inner_x0;
+	float const iy = f.inner_y0;
+	float const iw = f.inner_x1 - f.inner_x0;
+	float const ih = f.inner_y1 - f.inner_y0;
+	int lock_tex = resolve_native_ui_tex("ui\\list_skins\\variants\\lock", 0);
+	int const visible_rows = 11;
 
 	if (g_ui.view_mode == 0)
 	{
-		float col_h = 26.0f * s;
-		float col0_x = left_x + 14.0f * s;
-		float col1_x = left_x + left_w * 0.48f;
-		float col2_x = left_x + left_w * 0.70f;
-		float col3_x = left_x + left_w * 0.88f;
-		submit_rect(viewport_w, viewport_h, left_x, content_y, left_w, col_h, 0.08f, 0.18f, 0.32f, 0.88f);
-		submit_text(viewport_w, viewport_h, col0_x, content_y + 7.0f * s, 1.12f * s, "SERVER NAME", 0.78f, 0.92f, 1.0f, 1.0f);
-		submit_text(viewport_w, viewport_h, col1_x, content_y + 7.0f * s, 1.12f * s, "MAP",         0.78f, 0.92f, 1.0f, 1.0f);
-		submit_text(viewport_w, viewport_h, col2_x, content_y + 7.0f * s, 1.12f * s, "MODE",        0.78f, 0.92f, 1.0f, 1.0f);
-		submit_text(viewport_w, viewport_h, col3_x, content_y + 7.0f * s, 1.12f * s, "PLY",         0.78f, 0.92f, 1.0f, 1.0f);
+		/* ---- Column Header Strip (exact clean OpenCE/Halo 2 proportion) ---- */
+		float const hdr_h = 30.0f * s;
+		float const hdr_y = iy;
+		static float const k_col_pct[7] = { 0.00f, 0.31f, 0.54f, 0.72f, 0.82f, 0.90f, 1.00f };
+		static char const *k_col_titles[6] = { "SERVER NAME", "MAP", "GAME", "PLAYERS", "REGION", "PING" };
+		float col_x[7];
+		for (int k = 0; k < 7; k++) col_x[k] = ix + iw * k_col_pct[k];
 
-		float row_y = content_y + col_h + 6.0f * s;
+		submit_rect(viewport_w, viewport_h, ix, hdr_y, iw, hdr_h, 0.06f, 0.16f, 0.28f, 0.52f);
+		submit_rect(viewport_w, viewport_h, ix, hdr_y, iw, 1.0f, 0.58f, 0.76f, 0.92f, 0.42f);
+		submit_rect(viewport_w, viewport_h, ix, hdr_y + hdr_h - 1.2f, iw, 1.2f, 0.68f, 0.84f, 0.96f, 0.62f);
+
+		for (int c = 0; c < 6; c++)
+		{
+			bool sorted = (g_ui.sort_col == c);
+			float x0 = col_x[c];
+			float x1 = col_x[c + 1];
+			float cw = x1 - x0;
+			float sc = 1.38f * s;
+			float tw = measure_text_width(sc, k_col_titles[c]);
+			float tx = (c < 3) ? (x0 + (c == 0 ? 50.0f * s : 6.0f * s))
+				: (c == 5 ? (x1 - tw - (sorted ? 18.0f * s : 12.0f * s))
+				          : (x0 + (cw - tw - (sorted ? 12.0f * s : 0.0f)) * 0.5f));
+			submit_text(viewport_w, viewport_h, tx, hdr_y + (hdr_h - 13.0f * s) * 0.5f, sc, k_col_titles[c],
+				sorted ? 0.98f : 0.78f, sorted ? 1.0f : 0.88f, 1.0f, 1.0f);
+			if (sorted)
+			{
+				draw_h2_triangle(viewport_w, viewport_h, tx + tw + 13.0f * s, hdr_y + hdr_h * 0.52f, 8.0f * s, g_ui.sort_asc, 0.82f, 0.94f, 1.0f, 1.0f);
+			}
+			g_ui.hit_rects.push_back({ x0, hdr_y, x1, hdr_y + hdr_h, 4, c });
+		}
+
+		/* ---- 11 Spacious Server Rows + Bottom Navigation Strip inside Main Frame ---- */
+		float const nav_h = 40.0f * s;
+		float const nav_y = f.inner_y1 - nav_h + 2.0f * s;
+		float const rows_y = hdr_y + hdr_h + 3.0f * s;
+		float const rows_h = std::max(80.0f, nav_y - rows_y - 6.0f * s);
+		float const row_h = rows_h / (float)visible_rows;
+		clamp_browser_scroll((int)filtered.size(), visible_rows);
+
 		if (filtered.empty())
 		{
-			char const *msg = g_ui.stats.error.empty()
-				? "NO MATCHING SERVERS ONLINE."
+			char const *empty_title = g_ui.stats.error.empty()
+				? (g_ui.browser_tab == 6 ? "NO FAVOURITE SERVERS SAVED YET." : "NO SERVERS MATCH YOUR CURRENT FILTERS.")
 				: g_ui.stats.error.c_str();
-			submit_text(viewport_w, viewport_h, left_x + 18.0f * s, row_y + 28.0f * s, 1.25f * s, msg, 0.96f, 0.80f, 0.36f, 1.0f);
-			submit_text(viewport_w, viewport_h, left_x + 18.0f * s, row_y + 52.0f * s, 1.1f * s,
-				"PRESS [R/F5] TO REFRESH OR [M] MATCHMAKING.", 0.72f, 0.86f, 0.98f, 0.90f);
+			draw_centered_text(viewport_w, viewport_h, ix, rows_y + rows_h * 0.34f, iw, 28.0f * s, 1.72f * s, empty_title, 0.96f, 0.84f, 0.42f, 1.0f);
+			draw_centered_text(viewport_w, viewport_h, ix, rows_y + rows_h * 0.50f, iw, 22.0f * s, 1.32f * s,
+				"CLICK REFRESH, OR OPEN FILTERS FOR DIRECT IP AND HOST.", 0.72f, 0.86f, 0.98f, 0.90f);
 		}
 		else
 		{
-			float row_h = 28.0f * s;
-			for (size_t i = 0; i < filtered.size() && row_y + row_h < footer_y - 36.0f * s; i++)
+			for (int vi = 0; vi < visible_rows; vi++)
 			{
-				oh2_server_entry const &srv = *filtered[i];
-				bool sel = ((int)i == g_ui.selected);
-				if (sel)
+				int fi = g_ui.scroll_offset + vi;
+				if (fi >= (int)filtered.size()) break;
+				oh2_server_entry const &srv = g_ui.servers[filtered[fi]];
+				float ry = rows_y + (float)vi * row_h;
+				bool sel = (fi == g_ui.selected);
+				bool hov = (fi == g_ui.hovered_row && !sel);
+				bool is_fav = server_is_favourite(srv);
+				bool is_mcc = (_stricmp(srv.content_family.c_str(), "mcc") == 0);
+
+				if (sel && g_chrome.sb_row_selected >= VK_TEX_USER_FIRST)
 				{
-					draw_h2_classic_row_sel(viewport_w, viewport_h, left_x, row_y - 2.0f * s, left_w, row_h, s);
+					submit_textured_uv_rect(viewport_w, viewport_h, ix, ry, iw, row_h, 0.0f, 0.0f, 1.0f, 1.0f,
+						g_chrome.sb_row_selected, 1.0f, 1.0f, 1.0f, 0.96f);
 				}
-				else if (i & 1)
+				else if (hov && g_chrome.sb_row_selected >= VK_TEX_USER_FIRST)
 				{
-					submit_rect(viewport_w, viewport_h, left_x, row_y - 2.0f * s, left_w, row_h, 0.05f, 0.12f, 0.22f, 0.42f);
+					submit_textured_uv_rect(viewport_w, viewport_h, ix, ry, iw, row_h, 0.0f, 0.0f, 1.0f, 1.0f,
+						g_chrome.sb_row_selected, 0.92f, 0.96f, 1.0f, 0.36f);
+				}
+				else if (vi < visible_rows - 1)
+				{
+					submit_rect(viewport_w, viewport_h, ix + 6.0f * s, ry + row_h - 1.0f, iw - 12.0f * s, 1.0f,
+						0.45f, 0.66f, 0.86f, 0.22f);
 				}
 
-				char c_name[32], c_map[20], c_mode[16], c_ply[16];
-				_snprintf_s(c_name, sizeof(c_name), _TRUNCATE, "%.24s", srv.name.c_str());
-				_snprintf_s(c_map, sizeof(c_map), _TRUNCATE, "%.13s", srv.map.c_str());
-				_snprintf_s(c_mode, sizeof(c_mode), _TRUNCATE, "%.11s", srv.variant.c_str());
-				_snprintf_s(c_ply, sizeof(c_ply), _TRUNCATE, "%d/%d", srv.players, srv.max_players);
-				float tr_r = sel ? 1.0f : 0.86f, tr_g = sel ? 1.0f : 0.92f, tr_b = sel ? 1.0f : 0.98f;
-				submit_text(viewport_w, viewport_h, col0_x, row_y + 6.0f * s, 1.08f * s, c_name, tr_r, tr_g, tr_b, 1.0f);
-				submit_text(viewport_w, viewport_h, col1_x, row_y + 6.0f * s, 1.08f * s, c_map,  tr_r, tr_g, tr_b, 1.0f);
-				submit_text(viewport_w, viewport_h, col2_x, row_y + 6.0f * s, 1.08f * s, c_mode, tr_r, tr_g, tr_b, 1.0f);
-				submit_text(viewport_w, viewport_h, col3_x, row_y + 6.0f * s, 1.08f * s, c_ply,  tr_r, tr_g, tr_b, 1.0f);
-				row_y += row_h + 2.0f * s;
+				float rsc = 1.44f * s;
+				float text_y = ry + (row_h - 14.0f * s) * 0.5f;
+				float tr = sel ? 1.0f : 0.90f, tg = sel ? 1.0f : 0.94f, tb = sel ? 1.0f : 0.98f;
+
+				/* Star (gold filled when favourited, outline on selected/hovered) */
+				if (is_fav || sel || hov)
+				{
+					draw_h2_star(viewport_w, viewport_h, col_x[0] + 15.0f * s, ry + row_h * 0.5f, 13.5f * s, is_fav,
+						is_fav ? 0.98f : 0.78f, is_fav ? 0.80f : 0.90f, is_fav ? 0.24f : 1.0f, is_fav ? 1.0f : 0.90f);
+				}
+				g_ui.hit_rects.push_back({ col_x[0], ry, col_x[0] + 28.0f * s, ry + row_h, 6, fi });
+
+				/* Lock or dedicated server-rack icon */
+				float icon_cx = col_x[0] + 35.0f * s;
+				if (srv.password)
+				{
+					float lw = 11.0f * s, lh = 14.5f * s;
+					if (lock_tex >= VK_TEX_USER_FIRST)
+						submit_textured_uv_rect(viewport_w, viewport_h, icon_cx - lw * 0.5f, ry + (row_h - lh) * 0.5f, lw, lh, 0, 0, 1, 1, lock_tex, 0.86f, 0.92f, 0.98f, 0.95f);
+					else
+						submit_rect(viewport_w, viewport_h, icon_cx - 5.0f * s, ry + (row_h - 11.0f * s) * 0.5f, 10.0f * s, 11.0f * s, 0.90f, 0.92f, 0.96f, 0.95f);
+				}
+				else if (srv.dedicated && sel)
+				{
+					draw_h2_server_icon(viewport_w, viewport_h, icon_cx, ry + row_h * 0.5f, 14.0f * s, 0.72f, 0.88f, 1.0f, 0.96f);
+				}
+
+				char name_buf[48];
+				int max_name_c = std::max(10, (int)((col_x[1] - (col_x[0] + 50.0f * s)) / (7.5f * s)));
+				oh2_browser_truncate_text(srv.name.c_str(), max_name_c, name_buf, sizeof(name_buf));
+				submit_text(viewport_w, viewport_h, col_x[0] + 50.0f * s, text_y, rsc, name_buf, tr, tg, tb, 1.0f);
+
+				/* Map badge + Map name */
+				float badge_h = 17.5f * s;
+				draw_content_badge(viewport_w, viewport_h, col_x[1] + 4.0f * s, ry + (row_h - badge_h) * 0.5f, badge_h, s, is_mcc);
+				float map_tx = col_x[1] + (is_mcc ? 50.0f : 54.0f) * s;
+				char map_buf[32];
+				int max_map_c = std::max(8, (int)((col_x[2] - map_tx - 6.0f * s) / (7.5f * s)));
+				oh2_browser_truncate_text(srv.map.c_str(), max_map_c, map_buf, sizeof(map_buf));
+				submit_text(viewport_w, viewport_h, map_tx, text_y, rsc, map_buf, tr, tg, tb, 1.0f);
+
+				/* Uppercase Mode name */
+				char mode_up[28];
+				char const *mode_src = srv.gametype.empty() ? srv.variant.c_str() : srv.gametype.c_str();
+				uppercase_copy(mode_src, mode_up, sizeof(mode_up));
+				if (strcmp(mode_up, "KOTH") == 0) strcpy_s(mode_up, "KING OF THE HILL");
+				char mode_buf[24];
+				int max_mode_c = std::max(6, (int)((col_x[3] - col_x[2] - 8.0f * s) / (7.2f * s)));
+				oh2_browser_truncate_text(mode_up, max_mode_c, mode_buf, sizeof(mode_buf));
+				submit_text(viewport_w, viewport_h, col_x[2] + 6.0f * s, text_y, 1.38f * s, mode_buf, tr, tg, tb, 1.0f);
+
+				/* Players (centered) */
+				char ply_buf[20];
+				_snprintf_s(ply_buf, sizeof(ply_buf), _TRUNCATE, "%d / %d", srv.players, srv.max_players);
+				draw_centered_text(viewport_w, viewport_h, col_x[3], ry, col_x[4] - col_x[3], row_h, 1.40f * s, ply_buf, tr, tg, tb, 1.0f);
+
+				/* Region (centered) */
+				char reg_buf[12];
+				oh2_browser_truncate_text(srv.region.empty() ? "---" : srv.region.c_str(), 6, reg_buf, sizeof(reg_buf));
+				draw_centered_text(viewport_w, viewport_h, col_x[4], ry, col_x[5] - col_x[4], row_h, 1.38f * s, reg_buf, 0.80f, 0.90f, 0.98f, 0.96f);
+
+				/* Color-coded Ping (right-aligned) */
+				char ping_buf[16];
+				float pr = 0.70f, pg = 0.82f, pb = 0.94f;
+				if (srv.ping_ms >= 0)
+				{
+					_snprintf_s(ping_buf, sizeof(ping_buf), _TRUNCATE, "%d ms", srv.ping_ms);
+					if (srv.ping_ms < 80)       { pr = 0.36f; pg = 0.86f; pb = 0.56f; }
+					else if (srv.ping_ms < 160) { pr = 0.94f; pg = 0.78f; pb = 0.28f; }
+					else                        { pr = 0.93f; pg = 0.42f; pb = 0.35f; }
+				}
+				else
+				{
+					_snprintf_s(ping_buf, sizeof(ping_buf), _TRUNCATE, "---");
+				}
+				float ptw = measure_text_width(1.40f * s, ping_buf);
+				submit_text(viewport_w, viewport_h, col_x[6] - ptw - 10.0f * s, text_y, 1.40f * s, ping_buf, pr, pg, pb, 1.0f);
+
+				g_ui.hit_rects.push_back({ col_x[0] + 28.0f * s, ry, col_x[6], ry + row_h, 5, fi });
 			}
 		}
 
-		/* Right Info Card content inset safely inside h2_info_card.png inner border */
-		float ic_x = card_x + 24.0f * s;
-		float ic_w = card_w - 48.0f * s;
-		submit_text(viewport_w, viewport_h, ic_x, content_y + 24.0f * s, 1.25f * s, "GAME DETAILS", 0.90f, 0.96f, 1.0f, 1.0f);
-		submit_rect(viewport_w, viewport_h, ic_x, content_y + 46.0f * s, ic_w, 1.0f * s, 0.30f, 0.72f, 0.98f, 0.48f);
-		float cy = content_y + 62.0f * s;
+		/* ---- Bottom Navigation Strip inside Main Frame: < ALL GAMES >  |  (Y) ADD FAVOURITE  |  < PAGE 1 / 3 > ---- */
+		static char const *k_tab_names[7] = { "ALL GAMES", "DEDICATED", "MULTIPLAYER", "CO-OP", "FORGE", "LAN", "FAVOURITES" };
+		char const *tab_lbl = k_tab_names[g_ui.browser_tab];
+		float nav_mid_y = nav_y + nav_h * 0.5f;
+		float lx = ix + 48.0f * s;
+		draw_h2_arrow_horiz(viewport_w, viewport_h, lx, nav_mid_y, 12.0f * s, true, 0.76f, 0.88f, 0.98f, 0.95f);
+		g_ui.hit_rects.push_back({ lx - 14.0f * s, nav_y, lx + 14.0f * s, nav_y + nav_h, 1, (g_ui.browser_tab + 6) % 7 });
+		draw_centered_text(viewport_w, viewport_h, lx + 16.0f * s, nav_y, 118.0f * s, nav_h, 1.38f * s, tab_lbl, 0.92f, 0.96f, 1.0f, 1.0f);
+		g_ui.hit_rects.push_back({ lx + 16.0f * s, nav_y, lx + 134.0f * s, nav_y + nav_h, 1, (g_ui.browser_tab + 1) % 7 });
+		draw_h2_arrow_horiz(viewport_w, viewport_h, lx + 148.0f * s, nav_mid_y, 12.0f * s, false, 0.76f, 0.88f, 0.98f, 0.95f);
+		g_ui.hit_rects.push_back({ lx + 134.0f * s, nav_y, lx + 162.0f * s, nav_y + nav_h, 1, (g_ui.browser_tab + 1) % 7 });
+
+		/* Center (Y) ADD FAVOURITE */
 		if (!filtered.empty() && g_ui.selected >= 0 && g_ui.selected < (int)filtered.size())
 		{
-			oh2_server_entry const &srv = *filtered[g_ui.selected];
-			char cb[128];
-			submit_text(viewport_w, viewport_h, ic_x, cy, 1.25f * s, srv.name.c_str(), 1.0f, 1.0f, 1.0f, 1.0f); cy += 28.0f * s;
-			_snprintf_s(cb, sizeof(cb), _TRUNCATE, "MAP: %s", srv.map.c_str());
-			submit_text(viewport_w, viewport_h, ic_x, cy, 1.12f * s, cb, 0.66f, 0.88f, 1.0f, 1.0f); cy += 22.0f * s;
-			_snprintf_s(cb, sizeof(cb), _TRUNCATE, "MODE: %s", srv.variant.c_str());
-			submit_text(viewport_w, viewport_h, ic_x, cy, 1.12f * s, cb, 0.86f, 0.93f, 1.0f, 1.0f); cy += 22.0f * s;
-			_snprintf_s(cb, sizeof(cb), _TRUNCATE, "PLAYERS: %d / %d", srv.players, srv.max_players);
-			submit_text(viewport_w, viewport_h, ic_x, cy, 1.12f * s, cb, 0.86f, 0.93f, 1.0f, 1.0f); cy += 22.0f * s;
-			_snprintf_s(cb, sizeof(cb), _TRUNCATE, "TYPE: %s", srv.dedicated ? "DEDICATED" : "LOBBY HOST");
-			submit_text(viewport_w, viewport_h, ic_x, cy, 1.12f * s, cb, 0.98f, 0.82f, 0.34f, 1.0f); cy += 22.0f * s;
-			_snprintf_s(cb, sizeof(cb), _TRUNCATE, "ADDR: %s", srv.address.c_str());
-			submit_text(viewport_w, viewport_h, ic_x, cy, 1.02f * s, cb, 0.72f, 0.84f, 0.95f, 0.95f); cy += 30.0f * s;
-			submit_rect(viewport_w, viewport_h, ic_x, cy, ic_w, 28.0f * s, 0.14f, 0.42f, 0.72f, 0.88f);
-			submit_text(viewport_w, viewport_h, ic_x + 18.0f * s, cy + 8.0f * s, 1.15f * s, "[ENTER] JOIN GAME", 1.0f, 1.0f, 1.0f, 1.0f);
+			bool sel_fav = server_is_favourite(g_ui.servers[filtered[g_ui.selected]]);
+			char const *fav_lbl = sel_fav ? "REMOVE FAVOURITE" : "ADD FAVOURITE";
+			float flw = measure_text_width(1.38f * s, fav_lbl);
+			float d = 19.0f * s;
+			float total_fw = d + 10.0f * s + flw;
+			float fx = ix + (iw - total_fw) * 0.5f;
+			draw_h2_y_badge(viewport_w, viewport_h, fx + d * 0.5f, nav_mid_y, d, s);
+			submit_text(viewport_w, viewport_h, fx + d + 10.0f * s, nav_y + (nav_h - 13.0f * s) * 0.5f, 1.38f * s, fav_lbl, 0.82f, 0.91f, 0.99f, 0.96f);
+			g_ui.hit_rects.push_back({ fx - 8.0f * s, nav_y, fx + total_fw + 8.0f * s, nav_y + nav_h, 7, 2 });
 		}
-		else
-		{
-			submit_text(viewport_w, viewport_h, ic_x, cy, 1.12f * s, "MASTER STATUS:", 0.72f, 0.86f, 0.98f, 1.0f); cy += 22.0f * s;
-			submit_text(viewport_w, viewport_h, ic_x, cy, 1.18f * s,
-				g_ui.stats.master_sig_verified ? "ED25519 VERIFIED" : "STANDBY",
-				g_ui.stats.master_sig_verified ? 0.42f : 0.95f,
-				g_ui.stats.master_sig_verified ? 0.95f : 0.80f,
-				g_ui.stats.master_sig_verified ? 0.56f : 0.42f, 1.0f); cy += 30.0f * s;
-			submit_text(viewport_w, viewport_h, ic_x, cy, 1.08f * s, "SELECT A TAB [1-6]", 0.76f, 0.88f, 0.98f, 0.90f); cy += 20.0f * s;
-			submit_text(viewport_w, viewport_h, ic_x, cy, 1.08f * s, "OR PRESS [R] TO SCAN.", 0.76f, 0.88f, 0.98f, 0.90f);
-		}
-		/* Recessed filter strip clearly separated above footer */
-		float flt_y = footer_y - 30.0f * s;
-		submit_rect(viewport_w, viewport_h, left_x, flt_y, left_w, 22.0f * s, 0.03f, 0.07f, 0.14f, 0.82f);
-		submit_rect(viewport_w, viewport_h, left_x, flt_y, left_w, 1.0f * s, 0.24f, 0.54f, 0.82f, 0.42f);
-		char flt_line[128];
-		_snprintf_s(flt_line, sizeof(flt_line), _TRUNCATE, "SIG: %s   |   HIDE FULL [F]: %s   |   HIDE EMPTY [G]: %s",
-			g_ui.stats.master_sig_verified ? "VERIFIED" : "STANDBY",
-			g_ui.hide_full ? "ON" : "OFF", g_ui.hide_empty ? "ON" : "OFF");
-		submit_text(viewport_w, viewport_h, left_x + 12.0f * s, flt_y + 5.0f * s, 1.02f * s, flt_line, 0.68f, 0.88f, 1.0f, 0.95f);
+
+		/* Right < PAGE X / Y > */
+		int total_pages = std::max(1, ((int)filtered.size() + visible_rows - 1) / visible_rows);
+		int cur_page = (g_ui.scroll_offset / visible_rows) + 1;
+		char pg_buf[24];
+		_snprintf_s(pg_buf, sizeof(pg_buf), _TRUNCATE, "PAGE %d / %d", cur_page, total_pages);
+		float r_edge = f.inner_x1 - 36.0f * s;
+		draw_h2_arrow_horiz(viewport_w, viewport_h, r_edge, nav_mid_y, 12.0f * s, false,
+			cur_page < total_pages ? 0.84f : 0.40f, cur_page < total_pages ? 0.92f : 0.50f, 1.0f, cur_page < total_pages ? 0.96f : 0.55f);
+		g_ui.hit_rects.push_back({ r_edge - 14.0f * s, nav_y, r_edge + 14.0f * s, nav_y + nav_h, 10, 0 });
+		draw_centered_text(viewport_w, viewport_h, r_edge - 122.0f * s, nav_y, 108.0f * s, nav_h, 1.36f * s, pg_buf, 0.90f, 0.95f, 1.0f, 1.0f);
+		draw_h2_arrow_horiz(viewport_w, viewport_h, r_edge - 134.0f * s, nav_mid_y, 12.0f * s, true,
+			cur_page > 1 ? 0.84f : 0.40f, cur_page > 1 ? 0.92f : 0.50f, 1.0f, cur_page > 1 ? 0.96f : 0.55f);
+		g_ui.hit_rects.push_back({ r_edge - 148.0f * s, nav_y, r_edge - 120.0f * s, nav_y + nav_h, 9, 0 });
 	}
 	else if (g_ui.view_mode == 1)
 	{
-		float col_h = 26.0f * s;
-		float col0_x = left_x + 14.0f * s;
-		float col1_x = left_x + left_w * 0.48f;
-		float col2_x = left_x + left_w * 0.70f;
-		float col3_x = left_x + left_w * 0.88f;
-		submit_rect(viewport_w, viewport_h, left_x, content_y, left_w, col_h, 0.08f, 0.18f, 0.32f, 0.88f);
-		submit_text(viewport_w, viewport_h, col0_x, content_y + 7.0f * s, 1.12f * s, "SESSION NAME", 0.78f, 0.92f, 1.0f, 1.0f);
-		submit_text(viewport_w, viewport_h, col1_x, content_y + 7.0f * s, 1.12f * s, "MAP",          0.78f, 0.92f, 1.0f, 1.0f);
-		submit_text(viewport_w, viewport_h, col2_x, content_y + 7.0f * s, 1.12f * s, "MODE",         0.78f, 0.92f, 1.0f, 1.0f);
-		submit_text(viewport_w, viewport_h, col3_x, content_y + 7.0f * s, 1.12f * s, "SLOTS",        0.78f, 0.92f, 1.0f, 1.0f);
-		float row_y = content_y + col_h + 6.0f * s;
+		/* ---- MATCHMAKING VIEW INSIDE REAL h2_sb_main_frame.png ---- */
+		float list_y = iy + 10.0f * s;
+		submit_text(viewport_w, viewport_h, ix + 10.0f * s, list_y, 1.48f * s, "BLAM LIVE MATCHMAKING  |  LIVE.HALOSTATS.CC", 0.78f, 0.92f, 1.0f, 0.96f);
+		list_y += 32.0f * s;
+		submit_rect(viewport_w, viewport_h, ix, list_y, iw, 28.0f * s, 0.06f, 0.16f, 0.28f, 0.54f);
+		submit_rect(viewport_w, viewport_h, ix, list_y + 27.0f * s, iw, 1.2f, 0.68f, 0.84f, 0.96f, 0.62f);
+		submit_text(viewport_w, viewport_h, ix + 16.0f * s, list_y + 8.0f * s, 1.32f * s, "SESSION NAME", 0.86f, 0.94f, 1.0f, 1.0f);
+		submit_text(viewport_w, viewport_h, ix + iw * 0.46f, list_y + 8.0f * s, 1.32f * s, "MAP", 0.86f, 0.94f, 1.0f, 1.0f);
+		submit_text(viewport_w, viewport_h, ix + iw * 0.68f, list_y + 8.0f * s, 1.32f * s, "MODE", 0.86f, 0.94f, 1.0f, 1.0f);
+		submit_text(viewport_w, viewport_h, ix + iw * 0.88f, list_y + 8.0f * s, 1.32f * s, "SLOTS", 0.86f, 0.94f, 1.0f, 1.0f);
+		list_y += 34.0f * s;
 		if (g_ui.ares_sessions.empty())
 		{
-			submit_text(viewport_w, viewport_h, left_x + 18.0f * s, row_y + 28.0f * s, 1.2f * s,
-				g_ui.ares_error.empty() ? "NO BLAM LIVE SESSIONS FOUND." : g_ui.ares_error.c_str(),
-				0.96f, 0.80f, 0.36f, 1.0f);
+			draw_centered_text(viewport_w, viewport_h, ix, list_y + 60.0f * s, iw, 34.0f * s, 1.65f * s,
+				g_ui.ares_error.empty() ? "NO BLAM LIVE SESSIONS FOUND." : g_ui.ares_error.c_str(), 0.96f, 0.84f, 0.42f, 1.0f);
 		}
 		else
 		{
-			float row_h = 28.0f * s;
-			for (size_t i = 0; i < g_ui.ares_sessions.size() && row_y + row_h < footer_y - 12.0f * s; i++)
+			float rh = 34.0f * s;
+			for (size_t i = 0; i < g_ui.ares_sessions.size() && list_y + rh < f.inner_y1 - 10.0f * s; i++)
 			{
 				s_ares_ui_entry const &ent = g_ui.ares_sessions[i];
 				bool sel = ((int)i == g_ui.ares_selected);
-				if (sel)
-				{
-					draw_h2_classic_row_sel(viewport_w, viewport_h, left_x, row_y - 2.0f * s, left_w, row_h, s);
-				}
-				char c_name[32], c_map[20], c_mode[16], c_sl[16];
-				_snprintf_s(c_name, sizeof(c_name), _TRUNCATE, "%.24s", ent.name.c_str());
-				_snprintf_s(c_map, sizeof(c_map), _TRUNCATE, "%.13s", ent.map.c_str());
-				_snprintf_s(c_mode, sizeof(c_mode), _TRUNCATE, "%.11s", ent.variant.c_str());
-				_snprintf_s(c_sl, sizeof(c_sl), _TRUNCATE, "%u/%u",
-					(unsigned)ent.filled_slots, (unsigned)(ent.filled_slots + ent.open_slots));
-				float tr_r = sel ? 1.0f : 0.86f, tr_g = sel ? 1.0f : 0.92f, tr_b = sel ? 1.0f : 0.98f;
-				submit_text(viewport_w, viewport_h, col0_x, row_y + 6.0f * s, 1.08f * s, c_name, tr_r, tr_g, tr_b, 1.0f);
-				submit_text(viewport_w, viewport_h, col1_x, row_y + 6.0f * s, 1.08f * s, c_map,  tr_r, tr_g, tr_b, 1.0f);
-				submit_text(viewport_w, viewport_h, col2_x, row_y + 6.0f * s, 1.08f * s, c_mode, tr_r, tr_g, tr_b, 1.0f);
-				submit_text(viewport_w, viewport_h, col3_x, row_y + 6.0f * s, 1.08f * s, c_sl,   tr_r, tr_g, tr_b, 1.0f);
-				row_y += row_h + 2.0f * s;
+				if (sel && g_chrome.sb_row_selected >= VK_TEX_USER_FIRST)
+					submit_textured_uv_rect(viewport_w, viewport_h, ix, list_y, iw, rh, 0, 0, 1, 1, g_chrome.sb_row_selected, 1, 1, 1, 0.96f);
+				char c_sl[16];
+				_snprintf_s(c_sl, sizeof(c_sl), _TRUNCATE, "%u / %u", (unsigned)ent.filled_slots, (unsigned)(ent.filled_slots + ent.open_slots));
+				submit_text(viewport_w, viewport_h, ix + 16.0f * s, list_y + 10.0f * s, 1.40f * s, ent.name.c_str(), 1, 1, 1, 1);
+				submit_text(viewport_w, viewport_h, ix + iw * 0.46f, list_y + 10.0f * s, 1.40f * s, ent.map.c_str(), 0.86f, 0.94f, 1, 1);
+				submit_text(viewport_w, viewport_h, ix + iw * 0.68f, list_y + 10.0f * s, 1.40f * s, ent.variant.c_str(), 0.86f, 0.94f, 1, 1);
+				submit_text(viewport_w, viewport_h, ix + iw * 0.88f, list_y + 10.0f * s, 1.40f * s, c_sl, 0.86f, 0.94f, 1, 1);
+				list_y += rh + 2.0f * s;
 			}
 		}
-		float ic_x = card_x + 24.0f * s;
-		float ic_w = card_w - 48.0f * s;
-		submit_text(viewport_w, viewport_h, ic_x, content_y + 24.0f * s, 1.25f * s, "MATCHMAKING", 0.90f, 0.96f, 1.0f, 1.0f);
-		submit_rect(viewport_w, viewport_h, ic_x, content_y + 46.0f * s, ic_w, 1.0f * s, 0.30f, 0.72f, 0.98f, 0.48f);
-		submit_text(viewport_w, viewport_h, ic_x, content_y + 62.0f * s, 1.12f * s, "BLAM LIVE LOBBIES", 0.62f, 0.88f, 1.0f, 1.0f);
-		submit_text(viewport_w, viewport_h, ic_x, content_y + 86.0f * s, 1.08f * s, "LIVE.HALOSTATS.CC", 0.86f, 0.93f, 1.0f, 0.95f);
 	}
 	else
 	{
+		/* ---- SERVICE RECORD VIEW INSIDE REAL h2_sb_main_frame.png ---- */
 		bool ws_ok = false;
 		char peer_id[128] = "-", sid_str[64] = "-", sig_state[32] = "IDLE";
 		uint32_t sig_count = 0;
@@ -2377,99 +3325,235 @@ void oh2_browser_render_overlay(float viewport_w, float viewport_h)
 		oh2_mp_sync_stats cli_st = {}, srv_st = {};
 		oh2_mp_client_get_stats(&cli_st);
 		oh2_mp_server_get_stats(&srv_st);
-
-		float y = content_y + 14.0f * s;
-		char buf[256];
-		submit_text(viewport_w, viewport_h, left_x + 12.0f * s, y, 1.45f * s, "HALO 2 SERVICE RECORD", 0.62f, 0.88f, 1.0f, 1.0f); y += 28.0f * s;
-		if (g_ui.ares_stats_queried)
-		{
-			_snprintf_s(buf, sizeof(buf), _TRUNCATE, "KILLS: %llu     DEATHS: %llu",
-				(unsigned long long)g_ui.ares_kills, (unsigned long long)g_ui.ares_deaths);
-			submit_text(viewport_w, viewport_h, left_x + 12.0f * s, y, 1.5f * s, buf, 0.42f, 0.96f, 0.52f, 1.0f);
-		}
-		else
-		{
-			submit_text(viewport_w, viewport_h, left_x + 12.0f * s, y, 1.25f * s,
-				g_ui.ares_stats_error.empty() ? "PRESS [R/F5] TO QUERY LIVE STATS" : g_ui.ares_stats_error.c_str(),
-				0.94f, 0.78f, 0.36f, 1.0f);
-		}
-		y += 36.0f * s;
-		_snprintf_s(buf, sizeof(buf), _TRUNCATE, "WS: %s   SIG: %s   HANDLED: %u", ws_ok ? "YES" : "NO", sig_state, (unsigned)sig_count);
-		submit_text(viewport_w, viewport_h, left_x + 12.0f * s, y, 1.15f * s, buf, 0.90f, 0.95f, 1.0f, 1.0f); y += 24.0f * s;
-		_snprintf_s(buf, sizeof(buf), _TRUNCATE, "CLIENT: S=%u R=%u REJ=%u REM=%u", cli_st.packets_sent, cli_st.packets_recv, cli_st.packets_rejected, cli_st.remote_player_count);
-		submit_text(viewport_w, viewport_h, left_x + 12.0f * s, y, 1.15f * s, buf, 0.90f, 0.95f, 1.0f, 1.0f); y += 24.0f * s;
-		_snprintf_s(buf, sizeof(buf), _TRUNCATE, "SERVER: S=%u R=%u REJ=%u PEER=%u", srv_st.packets_sent, srv_st.packets_recv, srv_st.packets_rejected, srv_st.active_peers);
-		submit_text(viewport_w, viewport_h, left_x + 12.0f * s, y, 1.15f * s, buf, 0.90f, 0.95f, 1.0f, 1.0f);
-
-		float ic_x = card_x + 24.0f * s;
-		float ic_w = card_w - 48.0f * s;
-		submit_text(viewport_w, viewport_h, ic_x, content_y + 24.0f * s, 1.25f * s, "PROFILE SUMMARY", 0.90f, 0.96f, 1.0f, 1.0f);
-		submit_rect(viewport_w, viewport_h, ic_x, content_y + 46.0f * s, ic_w, 1.0f * s, 0.30f, 0.72f, 0.98f, 0.48f);
 		s_oh2_faberlive_profile const *flp = oh2_faberlive_get_cached_profile();
+		float y = iy + 18.0f * s;
+		char buf[256];
 		if (flp && flp->has_gamertag)
-		{
-			_snprintf_s(buf, sizeof(buf), _TRUNCATE, "%s", flp->gamertag);
-			submit_text(viewport_w, viewport_h, ic_x, content_y + 62.0f * s, 1.30f * s, buf, 1.0f, 1.0f, 1.0f, 1.0f);
-			_snprintf_s(buf, sizeof(buf), _TRUNCATE, "TOUR %d  RANK %d", flp->tour, flp->rank);
-			submit_text(viewport_w, viewport_h, ic_x, content_y + 90.0f * s, 1.12f * s, buf, 0.98f, 0.82f, 0.34f, 1.0f);
-		}
+			_snprintf_s(buf, sizeof(buf), _TRUNCATE, "%s   —   TOUR %d  /  RANK %d", flp->gamertag, flp->tour, flp->rank);
+		else
+			_snprintf_s(buf, sizeof(buf), _TRUNCATE, "HALO 2 SERVICE RECORD  (SIGN IN VIA FABERONLINE)");
+		submit_text(viewport_w, viewport_h, ix + 18.0f * s, y, 2.00f * s, buf, 1.0f, 0.90f, 0.46f, 1.0f); y += 44.0f * s;
+		submit_rect(viewport_w, viewport_h, ix + 12.0f * s, y, iw - 24.0f * s, 1.0f, 0.68f, 0.84f, 0.96f, 0.45f); y += 26.0f * s;
+		if (g_ui.ares_stats_queried)
+			_snprintf_s(buf, sizeof(buf), _TRUNCATE, "LIFETIME KILLS: %llu     |     LIFETIME DEATHS: %llu", (unsigned long long)g_ui.ares_kills, (unsigned long long)g_ui.ares_deaths);
+		else
+			_snprintf_s(buf, sizeof(buf), _TRUNCATE, "%s", g_ui.ares_stats_error.empty() ? "CLICK REFRESH TO QUERY LIVE STATS" : g_ui.ares_stats_error.c_str());
+		submit_text(viewport_w, viewport_h, ix + 18.0f * s, y, 1.65f * s, buf, g_ui.ares_stats_queried ? 0.42f : 0.96f, g_ui.ares_stats_queried ? 0.94f : 0.84f, g_ui.ares_stats_queried ? 0.56f : 0.42f, 1.0f); y += 48.0f * s;
+		_snprintf_s(buf, sizeof(buf), _TRUNCATE, "WEBSOCKET: %s    |    SIGNALLING: %s    |    HANDLED: %u", ws_ok ? "CONNECTED" : "OFFLINE", sig_state, (unsigned)sig_count);
+		submit_text(viewport_w, viewport_h, ix + 18.0f * s, y, 1.42f * s, buf, 0.84f, 0.92f, 1.0f, 1.0f); y += 34.0f * s;
+		_snprintf_s(buf, sizeof(buf), _TRUNCATE, "CLIENT SYNC: SENT=%u  RECV=%u  REJ=%u  REMOTE=%u", cli_st.packets_sent, cli_st.packets_recv, cli_st.packets_rejected, cli_st.remote_player_count);
+		submit_text(viewport_w, viewport_h, ix + 18.0f * s, y, 1.42f * s, buf, 0.84f, 0.92f, 1.0f, 1.0f); y += 34.0f * s;
+		_snprintf_s(buf, sizeof(buf), _TRUNCATE, "SERVER SYNC: SENT=%u  RECV=%u  REJ=%u  PEERS=%u", srv_st.packets_sent, srv_st.packets_recv, srv_st.packets_rejected, srv_st.active_peers);
+		submit_text(viewport_w, viewport_h, ix + 18.0f * s, y, 1.42f * s, buf, 0.84f, 0.92f, 1.0f, 1.0f);
 	}
 
-	/* Classic 2004 Xbox Halo 2 Footer Bar */
-	draw_h2_classic_panel(viewport_w, viewport_h, hdr_x, footer_y, hdr_w, footer_h, s, 0.88f, false);
-	/* Circular Xbox button glyph dots spaced cleanly with measure_text_width */
-	struct { float r, g, b; char const *lbl; } const k_btns[] = {
-		{ 0.22f, 0.86f, 0.36f, "A/ENTER JOIN" },
-		{ 0.92f, 0.26f, 0.26f, "B/ESC BACK" },
-		{ 0.24f, 0.58f, 0.98f, "X/R REFRESH" },
-		{ 0.96f, 0.84f, 0.26f, oh2_listen_host_is_active() ? "H STOP HOST" : "H HOST LOBBY" },
-		{ 0.58f, 0.78f, 0.96f, "M MATCHMAKING" },
-		{ 0.96f, 0.52f, 0.26f, "F10 QUIT" }
-	};
-	float bx_cur = hdr_x + 18.0f * s;
-	for (size_t bi = 0; bi < sizeof(k_btns) / sizeof(k_btns[0]); bi++)
+	/* ---- 2. Separate Bottom Detail Card (real extracted h2_sb_detail_card.png!) ---- */
+	float const dy0 = f.detail_y0;
+	float const dh = f.detail_y1 - f.detail_y0;
+	if (g_chrome.sb_detail_card >= VK_TEX_USER_FIRST)
 	{
-		float dsz = 13.0f * s;
-		if (g_chrome.dot_glow >= VK_TEX_USER_FIRST)
+		submit_textured_uv_rect(viewport_w, viewport_h, f.x0, dy0, fw, dh, 0.0f, 0.0f, 1.0f, 1.0f,
+			g_chrome.sb_detail_card, 1.0f, 1.0f, 1.0f, 0.98f);
+	}
+	if (g_ui.view_mode == 0 && !filtered.empty() && g_ui.selected >= 0 && g_ui.selected < (int)filtered.size())
+	{
+		oh2_server_entry const &sel_srv = g_ui.servers[filtered[g_ui.selected]];
+		bool is_mcc = (_stricmp(sel_srv.content_family.c_str(), "mcc") == 0);
+		float pad = 10.0f * s;
+		float thumb_h = dh - pad * 2.0f;
+		float thumb_w = thumb_h * (134.0f / 66.0f); /* wide crisp preview matching approved render */
+		float tx = f.x0 + 12.0f * s;
+		float ty = dy0 + pad;
+		int map_tex = resolve_native_map_preview_tex(sel_srv.map.c_str(), sel_srv.content_family.c_str());
+		if (map_tex >= VK_TEX_USER_FIRST)
 		{
-			submit_textured_rect(viewport_w, viewport_h, bx_cur, footer_y + (footer_h - dsz) * 0.5f, dsz, dsz,
-				g_chrome.dot_glow, k_btns[bi].r, k_btns[bi].g, k_btns[bi].b, 1.0f);
+			/* Slight vertical center crop on 220x207 previews to keep full skyline + Warthog framed cleanly */
+			submit_textured_uv_rect(viewport_w, viewport_h, tx, ty, thumb_w, thumb_h, 0.0f, 0.06f, 1.0f, 0.94f, map_tex, 1.0f, 1.0f, 1.0f, 1.0f);
 		}
 		else
 		{
-			submit_rect(viewport_w, viewport_h, bx_cur + 2.0f * s, footer_y + (footer_h - 9.0f * s) * 0.5f,
-				9.0f * s, 9.0f * s, k_btns[bi].r, k_btns[bi].g, k_btns[bi].b, 1.0f);
+			submit_rect(viewport_w, viewport_h, tx, ty, thumb_w, thumb_h, 0.04f, 0.12f, 0.24f, 0.88f);
+			draw_centered_text(viewport_w, viewport_h, tx, ty, thumb_w, thumb_h, 1.08f * s, "MAP", 0.60f, 0.78f, 0.94f, 0.90f);
 		}
-		submit_text(viewport_w, viewport_h, bx_cur + dsz + 4.0f * s, footer_y + (footer_h - 11.0f * s) * 0.5f,
-			1.08f * s, k_btns[bi].lbl, 0.90f, 0.96f, 1.0f, 1.0f);
-		bx_cur += dsz + 4.0f * s + measure_text_width(1.08f * s, k_btns[bi].lbl) + 26.0f * s;
+		submit_rect(viewport_w, viewport_h, tx, ty, thumb_w, 1.0f, 0.72f, 0.86f, 0.98f, 0.88f);
+		submit_rect(viewport_w, viewport_h, tx, ty + thumb_h - 1.0f, thumb_w, 1.0f, 0.72f, 0.86f, 0.98f, 0.88f);
+		submit_rect(viewport_w, viewport_h, tx, ty, 1.0f, thumb_h, 0.72f, 0.86f, 0.98f, 0.88f);
+		submit_rect(viewport_w, viewport_h, tx + thumb_w - 1.0f, ty, 1.0f, thumb_h, 0.72f, 0.86f, 0.98f, 0.88f);
+
+		float cx0 = tx + thumb_w + 22.0f * s;
+		submit_text(viewport_w, viewport_h, cx0, dy0 + 18.0f * s, 2.02f * s, sel_srv.name.c_str(), 1.0f, 1.0f, 1.0f, 1.0f);
+		draw_content_badge(viewport_w, viewport_h, cx0, dy0 + 48.0f * s, 18.0f * s, s, is_mcc);
+		char sub_ln[128];
+		char var_up[48];
+		uppercase_copy(sel_srv.variant.empty() ? sel_srv.gametype.c_str() : sel_srv.variant.c_str(), var_up, sizeof(var_up));
+		_snprintf_s(sub_ln, sizeof(sub_ln), _TRUNCATE, "%s    %s", sel_srv.map.c_str(), var_up);
+		submit_text(viewport_w, viewport_h, cx0 + (is_mcc ? 46.0f : 52.0f) * s, dy0 + 49.0f * s, 1.44f * s, sub_ln, 0.76f, 0.88f, 0.98f, 0.98f);
+
+		/* Right-aligned status + server type */
+		float rx_end = f.x1 - 28.0f * s;
+		bool full = (sel_srv.max_players > 0 && sel_srv.players >= sel_srv.max_players);
+		char const *status_txt = full ? "Game full"
+			: sel_srv.password ? "Password required"
+			: sel_srv.in_progress ? "Game in progress"
+			: "Waiting for players";
+		if (!g_ui.status_notice.empty() && GetTickCount64() < g_ui.status_notice_until_ms)
+			status_txt = g_ui.status_notice.c_str();
+		float stw = measure_text_width(1.94f * s, status_txt);
+		submit_text(viewport_w, viewport_h, rx_end - stw, dy0 + 19.0f * s, 1.94f * s, status_txt, 0.96f, 0.98f, 1.0f, 1.0f);
+		char const *type_txt = sel_srv.dedicated ? "Dedicated server" : "P2P host";
+		float ttw = measure_text_width(1.42f * s, type_txt);
+		submit_text(viewport_w, viewport_h, rx_end - ttw, dy0 + 49.0f * s, 1.42f * s, type_txt, 0.72f, 0.85f, 0.96f, 0.94f);
+	}
+	else if (g_ui.view_mode == 0)
+	{
+		draw_centered_text(viewport_w, viewport_h, f.x0 + 20.0f * s, dy0, fw - 40.0f * s, dh, 1.48f * s,
+			g_ui.stats.master_sig_verified ? "Master server verified — select a server to inspect" : "Master server standby",
+			0.78f, 0.90f, 0.98f, 0.94f);
+	}
+	else
+	{
+		draw_centered_text(viewport_w, viewport_h, f.x0 + 20.0f * s, dy0, fw - 40.0f * s, dh, 1.44f * s,
+			g_ui.view_mode == 1 ? "Blam Live matchmaking lobbies" : "Live Halo 2 profile and sync telemetry",
+			0.78f, 0.90f, 0.98f, 0.94f);
 	}
 
-	/* Native Halo 2 QUIT confirmation dialog modal */
+	/* ---- 3. Bottom Action Bar: ONLY 4 clean Halo 2 PNG buttons (REFRESH | FILTERS  JOIN GAME  BACK) ---- */
+	float const fy0 = f.footer_y0;
+	float const bh = f.footer_y1 - f.footer_y0;
+	float const bw = 154.0f * s;
+	float const bgap = 15.0f * s;
+
+	auto is_hov = [&](float bx) {
+		return g_ui.mouse_x >= bx && g_ui.mouse_x <= bx + bw && g_ui.mouse_y >= fy0 && g_ui.mouse_y <= fy0 + bh;
+	};
+	draw_h2_button(viewport_w, viewport_h, f.x0, fy0, bw, bh, s, "REFRESH", false, is_hov(f.x0), 7, 1);
+
+	float bx_back = f.x1 - bw;
+	float bx_join = bx_back - bgap - bw;
+	float bx_flt  = bx_join - bgap - bw;
+	if (g_ui.view_mode == 0)
+	{
+		draw_h2_button(viewport_w, viewport_h, bx_flt,  fy0, bw, bh, s, "FILTERS",   g_ui.filters_modal_open, is_hov(bx_flt),  7, 8);
+		draw_h2_button(viewport_w, viewport_h, bx_join, fy0, bw, bh, s, "JOIN GAME", !filtered.empty(),       is_hov(bx_join), 7, 0);
+		draw_h2_button(viewport_w, viewport_h, bx_back, fy0, bw, bh, s, "BACK",      false,                   is_hov(bx_back), 7, 7);
+	}
+	else
+	{
+		draw_h2_button(viewport_w, viewport_h, bx_join, fy0, bw, bh, s, "BROWSER",   true,  is_hov(bx_join), 7, 5 + (g_ui.view_mode == 2 ? 1 : 0));
+		draw_h2_button(viewport_w, viewport_h, bx_back, fy0, bw, bh, s, "BACK",      false, is_hov(bx_back), 7, 7);
+	}
+
+	/* ---- 4. Matching Halo 2 FILTERS & TOOLS Modal (real h2_sb_filters_modal.png!) ---- */
+	if (g_ui.filters_modal_open)
+	{
+		g_ui.hit_rects.clear(); /* trap clicks strictly inside open modal */
+		submit_rect(viewport_w, viewport_h, 0.0f, 0.0f, viewport_w, viewport_h, 0.0f, 0.02f, 0.05f, 0.64f);
+		float mw = 640.0f * s;
+		float mh = 460.0f * s;
+		float mx = (viewport_w - mw) * 0.5f;
+		float my = (viewport_h - mh) * 0.5f;
+		if (g_chrome.sb_filters_modal >= VK_TEX_USER_FIRST)
+		{
+			submit_textured_uv_rect(viewport_w, viewport_h, mx, my, mw, mh, 0.0f, 0.0f, 1.0f, 1.0f,
+				g_chrome.sb_filters_modal, 1.0f, 1.0f, 1.0f, 0.99f);
+		}
+		else
+		{
+			draw_h2_classic_panel(viewport_w, viewport_h, mx, my, mw, mh, s, 0.95f, true);
+		}
+		submit_text(viewport_w, viewport_h, mx + 26.0f * s, my + 12.0f * s, 2.25f * s, "FILTERS & TOOLS", 0.96f, 0.99f, 1.0f, 1.0f);
+
+		float cx = mx + 30.0f * s;
+		float cw = mw - 60.0f * s;
+		float ry = my + 68.0f * s;
+
+		/* Search box */
+		submit_text(viewport_w, viewport_h, cx, ry, 1.24f * s, "SEARCH", 0.72f, 0.86f, 0.98f, 1.0f); ry += 20.0f * s;
+		submit_rect(viewport_w, viewport_h, cx, ry, cw, 34.0f * s, 0.02f, 0.06f, 0.13f, g_ui.search_focused ? 0.96f : 0.82f);
+		submit_rect(viewport_w, viewport_h, cx, ry + 33.0f * s, cw, 1.2f, g_ui.search_focused ? 0.72f : 0.45f, g_ui.search_focused ? 0.92f : 0.68f, 1.0f, 0.92f);
+		char sdisp[64];
+		if (g_ui.search_query.empty() && !g_ui.search_focused)
+			_snprintf_s(sdisp, sizeof(sdisp), _TRUNCATE, "Type server name, map, or mode...");
+		else
+			_snprintf_s(sdisp, sizeof(sdisp), _TRUNCATE, "%s%s", g_ui.search_query.c_str(), g_ui.search_focused ? "_" : "");
+		submit_text(viewport_w, viewport_h, cx + 12.0f * s, ry + 10.0f * s, 1.32f * s, sdisp,
+			(g_ui.search_query.empty() && !g_ui.search_focused) ? 0.54f : 1.0f,
+			(g_ui.search_query.empty() && !g_ui.search_focused) ? 0.70f : 1.0f,
+			(g_ui.search_query.empty() && !g_ui.search_focused) ? 0.84f : 1.0f, 1.0f);
+		g_ui.hit_rects.push_back({ cx, ry, cx + cw, ry + 34.0f * s, 8, 0 });
+		ry += 48.0f * s;
+
+		/* Map Source selector: ALL MAPS / XBOX ONLY / MCC ONLY */
+		submit_text(viewport_w, viewport_h, cx, ry, 1.24f * s, "MAP SOURCE", 0.72f, 0.86f, 0.98f, 1.0f); ry += 20.0f * s;
+		static char const *k_srcs[3] = { "ALL MAPS", "XBOX ONLY", "MCC ONLY" };
+		float sw = (cw - 16.0f * s) / 3.0f;
+		for (int i = 0; i < 3; i++)
+		{
+			float sx = cx + (float)i * (sw + 8.0f * s);
+			draw_h2_button(viewport_w, viewport_h, sx, ry, sw, 34.0f * s, s, k_srcs[i], g_ui.source_filter == i, false, 2, i, 1.22f * s);
+		}
+		ry += 48.0f * s;
+
+		/* Toggle grid (2x2) */
+		submit_text(viewport_w, viewport_h, cx, ry, 1.24f * s, "FILTER OPTIONS", 0.72f, 0.86f, 0.98f, 1.0f); ry += 20.0f * s;
+		float tw = (cw - 10.0f * s) * 0.5f;
+		draw_h2_button(viewport_w, viewport_h, cx,               ry, tw, 32.0f * s, s, g_ui.hide_full      ? "HIDE FULL: ON"      : "HIDE FULL: OFF",      g_ui.hide_full,      false, 3, 0, 1.18f * s);
+		draw_h2_button(viewport_w, viewport_h, cx + tw + 10.0f*s,ry, tw, 32.0f * s, s, g_ui.hide_empty     ? "HIDE EMPTY: ON"     : "HIDE EMPTY: OFF",     g_ui.hide_empty,     false, 3, 1, 1.18f * s);
+		ry += 38.0f * s;
+		draw_h2_button(viewport_w, viewport_h, cx,               ry, tw, 32.0f * s, s, g_ui.hide_locked    ? "HIDE LOCKED: ON"    : "HIDE LOCKED: OFF",    g_ui.hide_locked,    false, 3, 2, 1.18f * s);
+		draw_h2_button(viewport_w, viewport_h, cx + tw + 10.0f*s,ry, tw, 32.0f * s, s, g_ui.installed_only ? "INSTALLED ONLY: ON" : "INSTALLED ONLY: OFF", g_ui.installed_only, false, 3, 3, 1.18f * s);
+		ry += 46.0f * s;
+
+		/* Direct IP Connect */
+		submit_text(viewport_w, viewport_h, cx, ry, 1.24f * s, "DIRECT IP", 0.72f, 0.86f, 0.98f, 1.0f); ry += 20.0f * s;
+		float ip_w = cw - 140.0f * s;
+		submit_rect(viewport_w, viewport_h, cx, ry, ip_w, 34.0f * s, 0.02f, 0.06f, 0.13f, g_ui.direct_ip_open ? 0.96f : 0.82f);
+		submit_rect(viewport_w, viewport_h, cx, ry + 33.0f * s, ip_w, 1.2f, g_ui.direct_ip_open ? 0.72f : 0.45f, g_ui.direct_ip_open ? 0.92f : 0.68f, 1.0f, 0.92f);
+		char ipd[96];
+		if (g_ui.direct_ip_text.empty() && !g_ui.direct_ip_open)
+			_snprintf_s(ipd, sizeof(ipd), _TRUNCATE, "ip:port");
+		else
+			_snprintf_s(ipd, sizeof(ipd), _TRUNCATE, "%s%s", g_ui.direct_ip_text.c_str(), g_ui.direct_ip_open ? "_" : "");
+		submit_text(viewport_w, viewport_h, cx + 12.0f * s, ry + 10.0f * s, 1.32f * s, ipd,
+			(g_ui.direct_ip_text.empty() && !g_ui.direct_ip_open) ? 0.54f : 1.0f,
+			(g_ui.direct_ip_text.empty() && !g_ui.direct_ip_open) ? 0.70f : 1.0f,
+			(g_ui.direct_ip_text.empty() && !g_ui.direct_ip_open) ? 0.84f : 1.0f, 1.0f);
+		g_ui.hit_rects.push_back({ cx, ry, cx + ip_w, ry + 34.0f * s, 12, 0 });
+		draw_h2_button(viewport_w, viewport_h, cx + ip_w + 10.0f * s, ry, 130.0f * s, 34.0f * s, s, "CONNECT", false, false, 7, 9, 1.22f * s);
+		ry += 48.0f * s;
+
+		/* Bottom tools row: HOST LOBBY | MATCHMAKING | SERVICE RECORD | DONE */
+		float b4w = (cw - 24.0f * s) / 4.0f;
+		draw_h2_button(viewport_w, viewport_h, cx,                        ry, b4w, 34.0f * s, s, oh2_listen_host_is_active() ? "STOP HOST" : "HOST LOBBY", oh2_listen_host_is_active(), false, 7, 3, 1.12f * s);
+		draw_h2_button(viewport_w, viewport_h, cx + (b4w + 8.0f * s),     ry, b4w, 34.0f * s, s, "MATCHMAKING",    false, false, 7, 5, 1.10f * s);
+		draw_h2_button(viewport_w, viewport_h, cx + (b4w + 8.0f * s) * 2, ry, b4w, 34.0f * s, s, "SERVICE RECORD", false, false, 7, 6, 1.04f * s);
+		draw_h2_button(viewport_w, viewport_h, cx + (b4w + 8.0f * s) * 3, ry, b4w, 34.0f * s, s, "CLOSE",          true,  false, 7, 8, 1.18f * s);
+	}
+
+	/* Quit confirmation modal */
 	if (g_ui.quit_prompt_open)
 	{
-		submit_rect(viewport_w, viewport_h, 0.0f, 0.0f, viewport_w, viewport_h, 0.0f, 0.0f, 0.0f, 0.58f);
-		float dw = 460.0f * s;
-		float dh = 196.0f * s;
+		submit_rect(viewport_w, viewport_h, 0.0f, 0.0f, viewport_w, viewport_h, 0.0f, 0.0f, 0.0f, 0.62f);
+		float dw = 420.0f * s;
+		float dh = 180.0f * s;
 		float dx = (viewport_w - dw) * 0.5f;
 		float dy = (viewport_h - dh) * 0.5f;
-		draw_h2_classic_panel(viewport_w, viewport_h, dx, dy, dw, dh, s, 0.95f, true);
-		submit_text(viewport_w, viewport_h, dx + 20.0f * s, dy + 12.0f * s, 2.0f * s, "QUIT", 1.0f, 1.0f, 1.0f, 1.0f);
-		submit_text(viewport_w, viewport_h, dx + 22.0f * s, dy + 62.0f * s, 1.35f * s, "ARE YOU SURE YOU WANT TO QUIT HALO 2?", 0.86f, 0.94f, 1.0f, 1.0f);
-
-		float by = dy + 102.0f * s;
+		if (g_chrome.sb_filters_modal >= VK_TEX_USER_FIRST)
+			submit_textured_uv_rect(viewport_w, viewport_h, dx, dy, dw, dh, 0, 0, 1, 1, g_chrome.sb_filters_modal, 1, 1, 1, 0.99f);
+		else
+			draw_h2_classic_panel(viewport_w, viewport_h, dx, dy, dw, dh, s, 0.95f, true);
+		submit_text(viewport_w, viewport_h, dx + 20.0f * s, dy + 10.0f * s, 1.55f * s, "QUIT HALO 2", 1.0f, 1.0f, 1.0f, 1.0f);
+		submit_text(viewport_w, viewport_h, dx + 20.0f * s, dy + 54.0f * s, 1.05f * s, "ARE YOU SURE YOU WANT TO QUIT?", 0.86f, 0.94f, 1.0f, 1.0f);
+		float by = dy + 92.0f * s;
 		for (int opt = 0; opt < 2; opt++)
 		{
 			bool sel = (g_ui.quit_choice == opt);
-			if (sel)
-			{
-				draw_h2_classic_row_sel(viewport_w, viewport_h, dx + 24.0f * s, by, dw - 48.0f * s, 28.0f * s, s);
-			}
-			submit_text(viewport_w, viewport_h, dx + 42.0f * s, by + 9.0f * s, 1.3f * s, opt == 0 ? "QUIT" : "CANCEL",
-				sel ? 1.0f : 0.76f, sel ? 1.0f : 0.84f, sel ? 1.0f : 0.94f, 1.0f);
-			by += 32.0f * s;
+			if (sel) draw_h2_classic_row_sel(viewport_w, viewport_h, dx + 22.0f * s, by, dw - 44.0f * s, 26.0f * s, s);
+			submit_text(viewport_w, viewport_h, dx + 40.0f * s, by + 8.0f * s, 1.05f * s, opt == 0 ? "QUIT" : "CANCEL",
+				sel ? 1.0f : 0.78f, sel ? 1.0f : 0.86f, sel ? 1.0f : 0.96f, 1.0f);
+			by += 30.0f * s;
 		}
-		submit_text(viewport_w, viewport_h, dx + 22.0f * s, dy + dh - 20.0f * s, 1.05f * s, "ENTER CONFIRM   ESC CANCEL", 0.68f, 0.86f, 1.0f, 0.90f);
+		submit_text(viewport_w, viewport_h, dx + 22.0f * s, dy + dh - 18.0f * s, 0.85f * s, "ENTER CONFIRM   ESC CANCEL", 0.68f, 0.86f, 1.0f, 0.92f);
 	}
 }
 
@@ -2487,6 +3571,8 @@ struct s_pop_state
 	std::vector<oh2_pop_dot> dots;
 	ULONGLONG last_fetch_ms = 0;
 	bool mp_menu_active_frame = false;
+	bool has_bungie_quad = false;
+	vk_ui_quad_cmd bungie_quad = {};
 	char session_id[48] = "";
 };
 
@@ -2503,10 +3589,15 @@ static void pop_ensure_init(void)
 
 static DWORD WINAPI pop_fetch_thread(LPVOID)
 {
-	std::string body = std::string("{\"game_id\":\"halo2\",\"session_id\":\"") + g_pop.session_id + "\"}";
-	oh2_http_response post_resp = {};
-	oh2_http_request("POST", "https://halostats.cc/api/population",
-		"Content-Type: application/json\r\n", body.data(), body.size(), &post_resp, 4500);
+	port_config const *pcfg = port_get_config();
+	bool share_region = (!pcfg || pcfg->live_population_share);
+	if (share_region)
+	{
+		std::string body = std::string("{\"game_id\":\"halo2\",\"session_id\":\"") + g_pop.session_id + "\"}";
+		oh2_http_response post_resp = {};
+		oh2_http_request("POST", "https://halostats.cc/api/population",
+			"Content-Type: application/json\r\n", body.data(), body.size(), &post_resp, 4500);
+	}
 
 	oh2_http_response get_resp = {};
 	bool ok = oh2_http_request("GET", "https://halostats.cc/api/population?game=halo2",
@@ -2586,6 +3677,93 @@ void oh2_ui_set_mp_menu_active(bool active)
 	g_pop.mp_menu_active_frame = active;
 }
 
+void oh2_mp_set_bungie_logo_quad(void const *vk_quad_cmd_ptr)
+{
+	if (!vk_quad_cmd_ptr) return;
+	pop_ensure_init();
+	memcpy(&g_pop.bungie_quad, vk_quad_cmd_ptr, sizeof(vk_ui_quad_cmd));
+	g_pop.has_bungie_quad = true;
+}
+
+/* Emits a crisp 1-quad rotated stroke along any horizontal, vertical, or diagonal segment. */
+static void submit_line_quad(
+	float vw, float vh,
+	float x0, float y0, float x1, float y1,
+	float thickness,
+	float r, float g, float b, float a,
+	bool ignore_pillarbox = true)
+{
+	float dx = x1 - x0;
+	float dy = y1 - y0;
+	float len = sqrtf(dx * dx + dy * dy);
+	if (len < 0.01f || thickness <= 0.01f) return;
+	float nx = (-dy / len) * (thickness * 0.5f);
+	float ny = (dx / len) * (thickness * 0.5f);
+	vk_ui_quad_cmd q = {};
+	q.verts[0] = { x0 + nx, y0 + ny, 0, 0, 0, 0, r, g, b, a };
+	q.verts[1] = { x1 + nx, y1 + ny, 1, 0, 0, 0, r, g, b, a };
+	q.verts[2] = { x1 - nx, y1 - ny, 1, 1, 0, 0, r, g, b, a };
+	q.verts[3] = { x0 - nx, y0 - ny, 0, 1, 0, 0, r, g, b, a };
+	q.tint0[0] = q.tint0[1] = q.tint0[2] = q.tint0[3] = 1.0f;
+	q.tint1[0] = q.tint1[1] = q.tint1[2] = q.tint1[3] = 1.0f;
+	q.viewport_w = vw;
+	q.viewport_h = vh;
+	q.blend_mode = VK_BLEND_ALPHA;
+	q.point_sampled = false;
+	q.ignore_pillarbox = ignore_pillarbox;
+	vk_renderer_submit_2d_quad(&q);
+}
+
+/* Submits a chamfered rectangle (straight top-right cut c_tr_x x c_tr_y, bottom-left cut c_bl_x x c_bl_y)
+ * as 3 clean quads with exact linear UVs. */
+static void submit_chamfered_quad(
+	float vw, float vh,
+	float x, float y, float w, float h,
+	float c_tr_x, float c_tr_y, float c_bl_x, float c_bl_y,
+	int tex_handle, float r, float g, float b, float a,
+	float u0_crop = 0.0f, float u1_crop = 1.0f, float v0_crop = 0.0f, float v1_crop = 1.0f,
+	bool ignore_pillarbox = true)
+{
+	if (w <= 1.0f || h <= 1.0f) return;
+	auto emit_strip = [&](float x0_t, float x1_t, float y_t, float x0_b, float x1_b, float y_b)
+	{
+		if (y_b <= y_t + 0.01f) return;
+		auto mu = [&](float px_v) { return u0_crop + ((px_v - x) / w) * (u1_crop - u0_crop); };
+		auto mv = [&](float py_v) { return v0_crop + ((py_v - y) / h) * (v1_crop - v0_crop); };
+		vk_ui_quad_cmd q = {};
+		q.verts[0] = { x0_t, y_t, mu(x0_t), mv(y_t), 0, 0, r, g, b, a };
+		q.verts[1] = { x1_t, y_t, mu(x1_t), mv(y_t), 0, 0, r, g, b, a };
+		q.verts[2] = { x1_b, y_b, mu(x1_b), mv(y_b), 0, 0, r, g, b, a };
+		q.verts[3] = { x0_b, y_b, mu(x0_b), mv(y_b), 0, 0, r, g, b, a };
+		q.tex0_handle = tex_handle;
+		q.flags = (tex_handle >= VK_TEX_USER_FIRST) ? 1u : 0u;
+		q.tint0[0] = q.tint0[1] = q.tint0[2] = q.tint0[3] = 1.0f;
+		q.tint1[0] = q.tint1[1] = q.tint1[2] = q.tint1[3] = 1.0f;
+		q.viewport_w = vw;
+		q.viewport_h = vh;
+		q.blend_mode = VK_BLEND_ALPHA;
+		q.point_sampled = (tex_handle < VK_TEX_USER_FIRST);
+		q.ignore_pillarbox = ignore_pillarbox;
+		vk_renderer_submit_2d_quad(&q);
+	};
+
+	float tr_x = std::max(0.0f, std::min(c_tr_x, w * 0.45f));
+	float tr_y = std::max(0.0f, std::min(c_tr_y, h * 0.45f));
+	float bl_x = std::max(0.0f, std::min(c_bl_x, w * 0.45f));
+	float bl_y = std::max(0.0f, std::min(c_bl_y, h * 0.45f));
+	float y_top = y;
+	float y_tr = y + tr_y;
+	float y_bl = y + h - bl_y;
+	float y_bot = y + h;
+	if (y_bl < y_tr) y_bl = y_tr;
+	/* Top strip: straight top-right chamfer */
+	emit_strip(x, x + w - tr_x, y_top, x, x + w, y_tr);
+	/* Middle strip: full width */
+	emit_strip(x, x + w, y_tr, x, x + w, y_bl);
+	/* Bottom strip: straight bottom-left chamfer */
+	emit_strip(x, x + w, y_bl, x + bl_x, x + w, y_bot);
+}
+
 void oh2_mp_and_map_render_overlays(float viewport_w, float viewport_h)
 {
 	port_config const *pcfg = port_get_config();
@@ -2594,40 +3772,116 @@ void oh2_mp_and_map_render_overlays(float viewport_w, float viewport_h)
 	if (!g_pop.lock_init) return;
 
 	bool draw_mp_map = g_pop.mp_menu_active_frame;
+	bool draw_bungie = g_pop.has_bungie_quad;
+	vk_ui_quad_cmd bungie_q = g_pop.bungie_quad;
 	g_pop.mp_menu_active_frame = false; /* strict per-frame flag: zero linger on back-out */
+	g_pop.has_bungie_quad = false;
 	if (!draw_mp_map) return;
 
 	ULONGLONG now = GetTickCount64();
-	float s = viewport_h / 640.0f;
+	float ov_vw = viewport_w;
+	float ov_vh = viewport_h;
+	bool ov_ignore_pb = true;
+
+	float qx0 = 0.0f, qy0 = 0.0f, qx1 = 0.0f, qy1 = 0.0f;
+	float qw = 0.0f, qh = 0.0f;
+	bool anchored_to_bungie = false;
+	if (draw_bungie)
+	{
+		qx0 = qx1 = bungie_q.verts[0].x;
+		qy0 = qy1 = bungie_q.verts[0].y;
+		for (int i = 1; i < 4; i++)
+		{
+			if (bungie_q.verts[i].x < qx0) qx0 = bungie_q.verts[i].x;
+			if (bungie_q.verts[i].x > qx1) qx1 = bungie_q.verts[i].x;
+			if (bungie_q.verts[i].y < qy0) qy0 = bungie_q.verts[i].y;
+			if (bungie_q.verts[i].y > qy1) qy1 = bungie_q.verts[i].y;
+		}
+		qw = qx1 - qx0;
+		qh = qy1 - qy0;
+		if (qw > 32.0f && qh > 16.0f)
+		{
+			anchored_to_bungie = true;
+			ov_vw = (bungie_q.viewport_w > 1.0f) ? bungie_q.viewport_w : viewport_w;
+			ov_vh = (bungie_q.viewport_h > 1.0f) ? bungie_q.viewport_h : viewport_h;
+			ov_ignore_pb = bungie_q.ignore_pillarbox;
+		}
+	}
+
+	float s = ov_vh / 640.0f;
 	if (s < 0.70f) s = 0.70f;
 	if (s > 2.25f) s = 2.25f;
 
-	/* Halo 2 Live World Population Map fitted snugly inside the native Latest news bracket */
 	ensure_font_tex();
 	ensure_chrome_textures();
 	pop_maybe_refresh(now);
 
-	float px = viewport_w * 0.494f;
-	float py = viewport_h * 0.594f;
-	float pw = viewport_w * 0.404f;
-	float ph = viewport_h * 0.266f;
+	/* Anchor directly inside Halo 2's native xbox_live_menu frame 7 (512x256) brackets with equal
+	 * ~6px gaps on all 4 sides, bracket-parallel chamfers, and bungie.net 'g' descender overlapping
+	 * the top edge of the panel. */
+	float px, py, pw, ph, c_tr_x, c_tr_y, c_bl_x, c_bl_y;
+	if (anchored_to_bungie)
+	{
+		px = qx0 + qw * (12.0f / 512.0f);
+		py = qy0 + qh * (51.0f / 256.0f);
+		pw = qw * (273.0f / 512.0f);
+		ph = qh * (124.0f / 256.0f);
+		c_tr_x = qw * (10.0f / 512.0f);
+		c_tr_y = qh * (10.0f / 256.0f);
+		c_bl_x = qw * (13.0f / 512.0f);
+		c_bl_y = qh * (15.0f / 256.0f);
+	}
+	else
+	{
+		px = ov_vw * 0.485f;
+		py = ov_vh * 0.600f;
+		pw = ov_vw * 0.365f;
+		ph = ov_vh * 0.250f;
+		c_tr_x = c_tr_y = 10.0f * s;
+		c_bl_x = 13.0f * s;
+		c_bl_y = 15.0f * s;
+	}
 
-	draw_h2_classic_panel(viewport_w, viewport_h, px, py, pw, ph, s, 0.86f, false);
+	/* Translucent Halo 2 cobalt-navy chamfered glass panel */
+	submit_chamfered_quad(ov_vw, ov_vh, px, py, pw, ph, c_tr_x, c_tr_y, c_bl_x, c_bl_y,
+		0, 0.045f, 0.095f, 0.195f, 0.82f, 0.0f, 1.0f, 0.0f, 1.0f, ov_ignore_pb);
+
+	/* Scale the map uniformly up from the panel center so Antarctica's bottom cutoff (v = 0.975)
+	 * aligns flush with the bottom border (py + ph) while keeping all continents inside the frame. */
+	float const k_v_bot = 0.975f; /* 1.0f - k_pad_v */
+	float const old_w_frac = 1.0f - 2.0f * 0.022f; /* 0.956f */
+	float const old_h_frac = 1.0f - 2.0f * 0.028f; /* 0.944f */
+	float const map_h = (0.5f / (k_v_bot - 0.5f)) * ph; /* ~1.05263f * ph */
+	float const scale_k = (map_h / ph) / old_h_frac;    /* ~1.11508f uniform scale from center */
+	float const map_w = pw * old_w_frac * scale_k;      /* ~1.06601f * pw */
+	float const map_x = px + (pw - map_w) * 0.5f;
+	float const map_y = py + (ph - map_h) * 0.5f;
+
+	float const u0_crop = (px - map_x) / map_w;
+	float const u1_crop = (px + pw - map_x) / map_w;
+	float const v0_crop = (py - map_y) / map_h;
+	float const v1_crop = (py + ph - map_y) / map_h;
+
 	if (g_chrome.world_map >= VK_TEX_USER_FIRST)
-		submit_textured_rect(viewport_w, viewport_h, px + 2.0f * s, py + 2.0f * s, pw - 4.0f * s, ph - 4.0f * s, g_chrome.world_map, 0.65f, 0.88f, 1.0f, 0.82f);
+	{
+		submit_chamfered_quad(ov_vw, ov_vh, px, py, pw, ph,
+			c_tr_x, c_tr_y, c_bl_x, c_bl_y,
+			g_chrome.world_map, 0.94f, 0.98f, 1.0f, 0.96f,
+			u0_crop, u1_crop, v0_crop, v1_crop, ov_ignore_pb);
+	}
 
-	/* Dedicated smoked-glass footer bar for legible status text */
-	float ftr_h = 24.0f * s;
-	float ftr_y = py + ph - ftr_h - 3.0f * s;
-	submit_rect(viewport_w, viewport_h, px + 3.0f * s, ftr_y, pw - 6.0f * s, ftr_h, 0.02f, 0.05f, 0.11f, 0.88f);
-	submit_rect(viewport_w, viewport_h, px + 3.0f * s, ftr_y, pw - 6.0f * s, 1.0f * s, 0.25f, 0.82f, 1.0f, 0.72f);
+	/* Continuous 6-edge straight border drawn over the map so Antarctica sits cleanly flush inside it */
+	float bth = std::max(1.0f, 1.15f * s);
+	float const br = 0.46f, bg = 0.64f, bb = 0.82f, ba = 0.58f;
+	submit_line_quad(ov_vw, ov_vh, px, py, px + pw - c_tr_x, py, bth, br, bg, bb, ba, ov_ignore_pb);
+	submit_line_quad(ov_vw, ov_vh, px + pw - c_tr_x, py, px + pw, py + c_tr_y, bth, br, bg, bb, ba, ov_ignore_pb);
+	submit_line_quad(ov_vw, ov_vh, px + pw, py + c_tr_y, px + pw, py + ph, bth, br, bg, bb, ba, ov_ignore_pb);
+	submit_line_quad(ov_vw, ov_vh, px + c_bl_x, py + ph, px + pw, py + ph, bth, br, bg, bb, ba, ov_ignore_pb);
+	submit_line_quad(ov_vw, ov_vh, px, py + ph - c_bl_y, px + c_bl_x, py + ph, bth, br, bg, bb, ba, ov_ignore_pb);
+	submit_line_quad(ov_vw, ov_vh, px, py, px, py + ph - c_bl_y, bth, br, bg, bb, ba, ov_ignore_pb);
 
-	/* Map plot area inset cleanly above the footer bar */
-	float mx = px + pw * 0.035f;
-	float my = py + ph * 0.06f;
-	float mw = pw * 0.93f;
-	float mh = (ftr_y - my) - 4.0f * s;
-
+	/* Map plot area matches the exact Kavrayskiy VII world map rectangle [map_x, map_y, map_w, map_h]
+	 * centered at lon_0 = +11.5 E (Bering Strait seam) with zero cut-off side landmasses. */
 	bool ok = false;
 	int total = 0;
 	std::vector<oh2_pop_dot> dots;
@@ -2640,27 +3894,77 @@ void oh2_mp_and_map_render_overlays(float viewport_w, float viewport_h)
 	float pulse = 0.72f + 0.28f * sinf((float)(now % 2000ULL) * 0.00314159f);
 	for (oh2_pop_dot const &d : dots)
 	{
-		float u = (d.lon + 180.0f) / 360.0f;
-		float v = (90.0f - d.lat) / 180.0f;
-		float dx = mx + u * mw;
-		float dy = my + v * mh;
-		float sz = (6.0f + std::min(5.0f, sqrtf((float)d.count) * 1.4f)) * s;
+		float u = 0.0f, v = 0.0f;
+		oh2_world_map_project(d.lon, d.lat, &u, &v);
+		float dx = map_x + u * map_w;
+		float dy = map_y + v * map_h;
+		float sz = (5.5f + std::min(4.5f, sqrtf((float)d.count) * 1.2f)) * s;
 		float halo = sz * 1.9f;
 		if (g_chrome.dot_glow >= VK_TEX_USER_FIRST)
 		{
-			submit_textured_rect(viewport_w, viewport_h, dx - halo * 0.5f, dy - halo * 0.5f, halo, halo, g_chrome.dot_glow, 0.35f, 0.86f, 1.0f, 0.42f * pulse);
-			submit_textured_rect(viewport_w, viewport_h, dx - sz * 0.5f, dy - sz * 0.5f, sz, sz, g_chrome.dot_glow, 0.85f, 0.98f, 1.0f, 0.98f);
+			submit_textured_rect(ov_vw, ov_vh, dx - halo * 0.5f, dy - halo * 0.5f, halo, halo, g_chrome.dot_glow, 0.45f, 0.78f, 1.0f, 0.42f * pulse, ov_ignore_pb);
+			submit_textured_rect(ov_vw, ov_vh, dx - sz * 0.5f, dy - sz * 0.5f, sz, sz, g_chrome.dot_glow, 0.90f, 0.97f, 1.0f, 0.98f, ov_ignore_pb);
 		}
 	}
 
-	float txt_y = ftr_y + (ftr_h - 10.0f * s) * 0.5f;
-	submit_text(viewport_w, viewport_h, px + 14.0f * s, txt_y, 0.96f * s, "LIVE POPULATION", 0.74f, 0.93f, 1.0f, 0.96f);
+	/* Only the floating right-aligned online count (no "LIVE POPULATION" label) */
 	char status_line[48];
 	if (ok)
 		_snprintf_s(status_line, sizeof(status_line), _TRUNCATE, "%d ONLINE", total);
 	else
 		_snprintf_s(status_line, sizeof(status_line), _TRUNCATE, "OFFLINE");
-	float st_w = measure_text_width(0.96f * s, status_line);
-	submit_text(viewport_w, viewport_h, px + pw - st_w - 14.0f * s, txt_y, 0.96f * s, status_line,
-		ok ? 0.48f : 0.96f, ok ? 0.96f : 0.78f, ok ? 0.72f : 0.38f, 0.98f);
+	float txt_scale = 0.88f * s;
+	float st_w = measure_text_width(txt_scale, status_line);
+	submit_text(ov_vw, ov_vh, px + pw - st_w - 7.0f * s, py + ph - 11.5f * s, txt_scale, status_line,
+		ok ? 0.68f : 0.92f, ok ? 0.88f : 0.74f, ok ? 1.0f : 0.42f, 0.94f, ov_ignore_pb);
+
+	/* Re-submit ONLY the bungie.net logo sub-rect of native xbox_live_menu frame 7
+	 * (x=18..176, y=22..56 in 512x256) ON TOP of the panel and map so the 'g' descender
+	 * sits cleanly OVER the top edge of the map panel with zero MOTD grid bleed. */
+	if (anchored_to_bungie)
+	{
+		float const uf0 = 18.0f / 512.0f, uf1 = 176.0f / 512.0f;
+		float const vf0 = 22.0f / 256.0f, vf1 = 56.0f / 256.0f;
+
+		float u0_min = bungie_q.verts[0].u0, u0_max = bungie_q.verts[0].u0;
+		float v0_min = bungie_q.verts[0].v0, v0_max = bungie_q.verts[0].v0;
+		float u1_min = bungie_q.verts[0].u1, u1_max = bungie_q.verts[0].u1;
+		float v1_min = bungie_q.verts[0].v1, v1_max = bungie_q.verts[0].v1;
+		for (int i = 1; i < 4; i++)
+		{
+			if (bungie_q.verts[i].u0 < u0_min) u0_min = bungie_q.verts[i].u0;
+			if (bungie_q.verts[i].u0 > u0_max) u0_max = bungie_q.verts[i].u0;
+			if (bungie_q.verts[i].v0 < v0_min) v0_min = bungie_q.verts[i].v0;
+			if (bungie_q.verts[i].v0 > v0_max) v0_max = bungie_q.verts[i].v0;
+			if (bungie_q.verts[i].u1 < u1_min) u1_min = bungie_q.verts[i].u1;
+			if (bungie_q.verts[i].u1 > u1_max) u1_max = bungie_q.verts[i].u1;
+			if (bungie_q.verts[i].v1 < v1_min) v1_min = bungie_q.verts[i].v1;
+			if (bungie_q.verts[i].v1 > v1_max) v1_max = bungie_q.verts[i].v1;
+		}
+		vk_ui_quad_cmd lq = bungie_q;
+		float const sx0 = qx0 + qw * uf0, sx1 = qx0 + qw * uf1;
+		float const sy0 = qy0 + qh * vf0, sy1 = qy0 + qh * vf1;
+		float const su0_0 = u0_min + (u0_max - u0_min) * uf0, su0_1 = u0_min + (u0_max - u0_min) * uf1;
+		float const sv0_0 = v0_min + (v0_max - v0_min) * vf0, sv0_1 = v0_min + (v0_max - v0_min) * vf1;
+		float const su1_0 = u1_min + (u1_max - u1_min) * uf0, su1_1 = u1_min + (u1_max - u1_min) * uf1;
+		float const sv1_0 = v1_min + (v1_max - v1_min) * vf0, sv1_1 = v1_min + (v1_max - v1_min) * vf1;
+		/* Determine whether source v increases with y */
+		bool v0_inv = false;
+		bool u0_inv = false;
+		for (int i = 0; i < 4; i++)
+		{
+			if (bungie_q.verts[i].y < qy0 + qh * 0.5f && bungie_q.verts[i].v0 > v0_min + (v0_max - v0_min) * 0.5f) v0_inv = true;
+			if (bungie_q.verts[i].x < qx0 + qw * 0.5f && bungie_q.verts[i].u0 > u0_min + (u0_max - u0_min) * 0.5f) u0_inv = true;
+		}
+		float lu0 = u0_inv ? su0_1 : su0_0, ru0 = u0_inv ? su0_0 : su0_1;
+		float tv0 = v0_inv ? sv0_1 : sv0_0, bv0 = v0_inv ? sv0_0 : sv0_1;
+		float lu1 = u0_inv ? su1_1 : su1_0, ru1 = u0_inv ? su1_0 : su1_1;
+		float tv1 = v0_inv ? sv1_1 : sv1_0, bv1 = v0_inv ? sv1_0 : sv1_1;
+		vk_ui_vertex const &vsrc = bungie_q.verts[0];
+		lq.verts[0] = { sx0, sy0, lu0, tv0, lu1, tv1, vsrc.r, vsrc.g, vsrc.b, vsrc.a };
+		lq.verts[1] = { sx1, sy0, ru0, tv0, ru1, tv1, vsrc.r, vsrc.g, vsrc.b, vsrc.a };
+		lq.verts[2] = { sx1, sy1, ru0, bv0, ru1, bv1, vsrc.r, vsrc.g, vsrc.b, vsrc.a };
+		lq.verts[3] = { sx0, sy1, lu0, bv0, lu1, bv1, vsrc.r, vsrc.g, vsrc.b, vsrc.a };
+		vk_renderer_submit_2d_quad(&lq);
+	}
 }

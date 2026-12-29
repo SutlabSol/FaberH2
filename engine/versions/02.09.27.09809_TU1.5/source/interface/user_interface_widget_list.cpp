@@ -21,6 +21,9 @@
 #include "math/real_math.h"
 #include "memory/data.h"
 #include "tag_files/tag_groups.h"
+#ifdef OPENH2_NATIVE
+#include "port/mcc_content.h"
+#endif
 
 /* ---------- constants */
 
@@ -253,14 +256,18 @@ void c_list_widget::render(rectangle2d const *window_bounds)
 					if (bitmap != NULL)
 					{
 						long blend_function = 0;
+						real ui_scale = 1.0f;
+#ifdef OPENH2_NATIVE
+						if (mcc_content_is_active()) ui_scale = mcc_content_get_ui_bitmap_scale(bitmap);
+#endif
 						source_rect.x0 = source_rect.y0 = 0.0f;
 						source_rect.x1 = (real)bitmap->width;
 						source_rect.y1 = (real)bitmap->height;
 
 						dest_rect.x0 = (real)(list_rect.x0 + skin->up_arrow_offset.x);
-						dest_rect.x1 = dest_rect.x0 + (real)bitmap->width;
+						dest_rect.x1 = dest_rect.x0 + (real)bitmap->width * ui_scale;
 						dest_rect.y0 = (real)(list_rect.y1 + skin->up_arrow_offset.y);
-						dest_rect.y1 = dest_rect.y0 - (real)bitmap->height;
+						dest_rect.y1 = dest_rect.y0 - (real)bitmap->height * ui_scale;
 
 						offset_real_rectangle2d(&dest_rect, (real)x_offset, (real)y_offset);
 						user_interface_transform_real_rectangle2d(&dest_rect, depth, window_bounds);
@@ -285,14 +292,18 @@ void c_list_widget::render(rectangle2d const *window_bounds)
 					if (bitmap != NULL)
 					{
 						long blend_function = 0;
+						real ui_scale = 1.0f;
+#ifdef OPENH2_NATIVE
+						if (mcc_content_is_active()) ui_scale = mcc_content_get_ui_bitmap_scale(bitmap);
+#endif
 						source_rect.x0 = source_rect.y0 = 0.0f;
 						source_rect.x1 = (real)bitmap->width;
 						source_rect.y1 = (real)bitmap->height;
 
 						dest_rect.x0 = (real)(list_rect.x0 + skin->down_arrow_offset.x);
-						dest_rect.x1 = dest_rect.x0 + (real)bitmap->width;
+						dest_rect.x1 = dest_rect.x0 + (real)bitmap->width * ui_scale;
 						dest_rect.y0 = (real)(list_rect.y1 + skin->down_arrow_offset.y);
-						dest_rect.y1 = dest_rect.y0 - (real)bitmap->height;
+						dest_rect.y1 = dest_rect.y0 - (real)bitmap->height * ui_scale;
 
 						offset_real_rectangle2d(&dest_rect, (real)x_offset, (real)y_offset);
 						user_interface_transform_real_rectangle2d(&dest_rect, depth, window_bounds);

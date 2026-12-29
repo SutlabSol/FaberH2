@@ -43,6 +43,9 @@
 #include "tag_files/tag_groups.h"
 #include "text/draw_string.h"
 #include "text/font_group.h"
+#ifdef OPENH2_NATIVE
+#include "port/mcc_content.h"
+#endif
 #include "text/text_group.h"
 
 #include <math.h>
@@ -997,6 +1000,12 @@ static void draw_bitmap_internal(bitmap_data *bitmap, real_rectangle2d *dest, re
 
 	handle = texture_cache_bitmap_precache(bitmap, 0.0f);
 	bitmap_valid = handle != NULL;
+#ifdef OPENH2_NATIVE
+	if (!bitmap_valid && mcc_content_is_active() && mcc_content_has_bitmap_resource(bitmap))
+	{
+		bitmap_valid = true;
+	}
+#endif
 	if (bitmap_valid)
 	{
 		rasterizer_psuedo_dynamic_screen_quad_draw(&parameters, vertices);

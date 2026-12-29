@@ -30,6 +30,9 @@
 #include "networking/online/online_account_xbox.h"
 #include "saved_games/game_variant.h"
 #include "tag_files/string_ids.h"
+#ifdef OPENH2_NATIVE
+#include "port/port_runtime.h"
+#endif
 
 /* ---------- constants */
 
@@ -254,7 +257,18 @@ void c_screen_multiplayer_pause_game::leave_game(s_event_record *const &event)
 			}
 			else
 			{
+#ifdef OPENH2_NATIVE
+				if (!(port_get_config() && port_get_config()->xbox_authentic))
+				{
+					error = _ui_error_confirm_exit_game_session_xbox_live_only_player;
+				}
+				else
+				{
+					error = _ui_error_xbox_live_sign_out_confirmation;
+				}
+#else
 				error = _ui_error_xbox_live_sign_out_confirmation;
+#endif
 			}
 		}
 		else if (user_interface_is_active_mode_matchmaking())

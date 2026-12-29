@@ -255,6 +255,7 @@ struct s_mcc_bitmap_resource
 	int16_t  format;
 	int16_t  mipmap_count;
 	float    hud_draw_scale; /* 0.5f for MCC 2x HD HUD bitmaps, 1.0f otherwise */
+	float    ui_draw_scale;  /* 0.5f for MCC 2x HD wgit/menu UI bitmaps, 1.0f otherwise */
 };
 
 struct s_mcc_virtual_region
@@ -325,6 +326,10 @@ struct s_mcc_state
 
 	uint32_t loaded_tag_count;
 	std::unordered_map<uint32_t, s_mcc_bitmap_resource> bitmap_resources;
+	/* Persistent MCC multiplayer map preview bitmaps loaded from MCC mainmenu.map (survive map open/close). */
+	bool mp_previews_loaded;
+	std::unordered_map<std::string, bitmap_data> mp_preview_bitmaps;
+	std::unordered_map<uintptr_t, s_mcc_bitmap_resource> preview_bitmap_resources;
 	std::unordered_map<std::string, HANDLE> sound_dat_handles;
 	std::vector<s_mcc_sound_chunk_desc> sound_chunks;
 	std::unordered_map<uint32_t, uint32_t> xbox_to_mcc_sid;
@@ -2000,6 +2005,100 @@ bool mcc_content_open_map(char const *scenario_name, void *out_v8_header)
 				skip_word.data(),
 				skip_word_count);
 		}
+		else if (ti.group_tag == 'wgit' && ti.size >= 0x40u && ti.unified_off + 0x40u <= data_base_size)
+		{
+			/* port: normalize MCC 2x-authored wgit dialog coordinates (mp_menu, dialog_pause, change_teams, etc.)
+			 * back to Xbox 640x480 logical space so Escape menus match Xbox Halo 2 layout cleanly. */
+			uint32_t pcnt = 0, pva = 0;
+			memcpy(&pcnt, unified.data() + ti.unified_off + (uint32_t)offsetof(s_user_interface_screen_widget_definition, panes), 4);
+			memcpy(&pva, unified.data() + ti.unified_off + (uint32_t)offsetof(s_user_interface_screen_widget_definition, panes) + 4u, 4);
+			if (pcnt > 0 && pcnt <= 64u && pva >= k_xbox_physical_tag_base)
+			{
+				uint32_t p_base = pva - k_xbox_physical_tag_base;
+				uint32_t p_stride = (uint32_t)sizeof(s_window_pane_reference);
+				if (p_base + pcnt * p_stride <= data_base_size)
+				{
+					uint32_t b0c = 0, b0va = 0;
+					memcpy(&b0c, unified.data() + p_base + (uint32_t)offsetof(s_window_pane_reference, bitmap_blocks), 4);
+					memcpy(&b0va, unified.data() + p_base + (uint32_t)offsetof(s_window_pane_reference, bitmap_blocks) + 4u, 4);
+					bool is_2x_dialog = false;
+					if (b0c > 0 && b0va >= k_xbox_physical_tag_base)
+					{
+						uint32_t b0_off = b0va - k_xbox_physical_tag_base;
+						if (b0_off + (uint32_t)sizeof(s_bitmap_block_reference) <= data_base_size)
+						{
+							int16_t bx = 0, by = 0;
+							memcpy(&bx, unified.data() + b0_off + (uint32_t)offsetof(s_bitmap_block_reference, top_left), 2);
+							memcpy(&by, unified.data() + b0_off + (uint32_t)offsetof(s_bitmap_block_reference, top_left) + 2u, 2);
+							/* Exact MCC 2x dialog frame signatures verified against Xbox shared.map */
+							if ((bx <= -260 && bx >= -620) && (by >= 160 && by <= 260))
+							{
+								is_2x_dialog = true;
+							}
+						}
+					}
+					if (is_2x_dialog)
+					{
+						for (uint32_t pi = 0; pi < pcnt; pi++)
+						{
+							uint32_t p_off = p_base + pi * p_stride;
+							uint32_t bc = 0, bva = 0;
+							memcpy(&bc, unified.data() + p_off + (uint32_t)offsetof(s_window_pane_reference, bitmap_blocks), 4);
+							memcpy(&bva, unified.data() + p_off + (uint32_t)offsetof(s_window_pane_reference, bitmap_blocks) + 4u, 4);
+							if (bc > 0 && bc <= 64u && bva >= k_xbox_physical_tag_base)
+							{
+								uint32_t b_base = bva - k_xbox_physical_tag_base;
+								uint32_t b_stride = (uint32_t)sizeof(s_bitmap_block_reference);
+								if (b_base + bc * b_stride <= data_base_size)
+								{
+									for (uint32_t bi = 0; bi < bc; bi++)
+									{
+										uint32_t bo = b_base + bi * b_stride;
+										int16_t bx = 0, by = 0;
+										memcpy(&bx, unified.data() + bo + (uint32_t)offsetof(s_bitmap_block_reference, top_left), 2);
+										memcpy(&by, unified.data() + bo + (uint32_t)offsetof(s_bitmap_block_reference, top_left) + 2u, 2);
+										/* Keep offscreen sentinels (e.g. rank_icons at x=9120) and 1x live_icons_sm (110,95) untouched */
+										if (bx > -2000 && bx < 2000 && by > -2000 && by < 2000 && !(bx == 110 && by == 95))
+										{
+											bx = (int16_t)(bx / 2);
+											by = (int16_t)(by / 2);
+											memcpy(unified.data() + bo + (uint32_t)offsetof(s_bitmap_block_reference, top_left), &bx, 2);
+											memcpy(unified.data() + bo + (uint32_t)offsetof(s_bitmap_block_reference, top_left) + 2u, &by, 2);
+										}
+									}
+								}
+							}
+							uint32_t lc = 0, lva = 0;
+							memcpy(&lc, unified.data() + p_off + (uint32_t)offsetof(s_window_pane_reference, lists), 4);
+							memcpy(&lva, unified.data() + p_off + (uint32_t)offsetof(s_window_pane_reference, lists) + 4u, 4);
+							if (lc > 0 && lc <= 16u && lva >= k_xbox_physical_tag_base)
+							{
+								uint32_t l_base = lva - k_xbox_physical_tag_base;
+								uint32_t l_stride = (uint32_t)sizeof(s_list_reference);
+								if (l_base + lc * l_stride <= data_base_size)
+								{
+									for (uint32_t li = 0; li < lc; li++)
+									{
+										uint32_t lo = l_base + li * l_stride;
+										int16_t lx = 0, ly = 0;
+										memcpy(&lx, unified.data() + lo + (uint32_t)offsetof(s_list_reference, bottom_left), 2);
+										memcpy(&ly, unified.data() + lo + (uint32_t)offsetof(s_list_reference, bottom_left) + 2u, 2);
+										/* Only halve lists authored at 2x (leaves confirmation_dialog 1x list at (-106,-20) untouched) */
+										if (lx < -150 || lx > 150 || ly > 35 || ly < -35)
+										{
+											lx = (int16_t)(lx / 2);
+											ly = (int16_t)(ly / 2);
+											memcpy(unified.data() + lo + (uint32_t)offsetof(s_list_reference, bottom_left), &lx, 2);
+											memcpy(unified.data() + lo + (uint32_t)offsetof(s_list_reference, bottom_left) + 2u, &ly, 2);
+										}
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+		}
 		else if (ti.group_tag == 'phmo' && ti.size >= 0x110u && ti.unified_off + 0x110u <= data_base_size)
 		{
 			static struct { uint32_t off; uint32_t stride; } const k_phmo_blks[] = {
@@ -2865,6 +2964,7 @@ bool mcc_content_open_map(char const *scenario_name, void *out_v8_header)
 	uint32_t converted_sncls = 0;
 	uint32_t converted_vehis = 0;
 	uint32_t converted_chars = 0;
+	uint32_t converted_phmos = 0;
 	uint32_t converted_sound_chunks = 0;
 	uint32_t actual_sh_chks = 0;
 	uint32_t actual_loc_chks = 0;
@@ -3005,6 +3105,39 @@ bool mcc_content_open_map(char const *scenario_name, void *out_v8_header)
 		memcpy(&dst->pill_shape.m_vertexB, src + 0x50u, 16);
 	};
 
+	/* port: convert MCC phmo rigid_bodies (0xA0 -> 0x90), boxes (0xB0), and polyhedra (0x120) to Xbox layouts.
+	 * Verified against MCC containment.map Warthog phmo: mass at +0x40, COM at +0x50, inertia_tensor at +0x60..+0x8F. */
+	auto convert_mcc_rigid_body_to_xbox = [](uint8_t const *src, s_physics_model_rigid_body *dst)
+	{
+		memset(dst, 0, sizeof(*dst));
+		memcpy(dst, src, 0x38u);
+		dst->shape = NULL;
+		memcpy(&dst->mass, src + 0x40u, 4);
+		memcpy(&dst->center_of_mass, src + 0x50u, 16);
+		memcpy(&dst->inertia_tensor, src + 0x60u, 48);
+		memcpy(&dst->bounding_sphere_pad, src + 0x90u, 16);
+	};
+
+	auto convert_mcc_box_to_xbox = [](uint8_t const *src, s_physics_model_box *dst)
+	{
+		memset(dst, 0, sizeof(*dst));
+		memcpy(dst, src, 0x20u);
+		dst->box_shape.m_referenceCount = k_minimum_physics_model_shape_reference_count;
+		memcpy(&dst->box_shape.m_halfExtents, src + 0x40u, 16);
+		dst->transform_shape.m_referenceCount = k_minimum_physics_model_shape_reference_count;
+		dst->transform_shape.m_childShape = &dst->box_shape;
+		memcpy(&dst->transform_shape.m_transform, src + 0x70u, 64);
+	};
+
+	auto convert_mcc_polyhedron_to_xbox = [](uint8_t const *src, s_physics_model_polyhedron *dst)
+	{
+		memset(dst, 0, sizeof(*dst));
+		memcpy(dst, src, 0x20u);
+		dst->polyhedron_shape.m_referenceCount = k_minimum_physics_model_shape_reference_count;
+		memcpy(&dst->polyhedron_shape.m_aabbHalfExtents, src + 0x40u, 16);
+		memcpy(&dst->polyhedron_shape.m_aabbCenter, src + 0x50u, 16);
+	};
+
 	/* Convert MCC tag instances to Xbox 02.09.27.09809 layouts in arena where needed */
 	for (uint32_t i = 0; i < tag_count; i++)
 	{
@@ -3073,6 +3206,7 @@ bool mcc_content_open_map(char const *scenario_name, void *out_v8_header)
 							 * Record draw-time logical HUD scale (0.5f for MCC 2x HD HUD bitmaps) separately
 							 * so custom 1x/2x HUDs and stock Xbox HUDs never shear or mutate tag storage. */
 							float hud_draw_scale = 1.0f;
+							float ui_draw_scale = 1.0f;
 							{
 								char const *bm_tname = NULL;
 								auto lookup_tn = [](std::vector<uint8_t> const &raw_vec, uint32_t idx) -> char const *
@@ -3099,6 +3233,51 @@ bool mcc_content_open_map(char const *scenario_name, void *out_v8_header)
 								{
 									hud_draw_scale = 0.5f;
 								}
+								if (bm_tname && _strnicmp(bm_tname, "ui\\", 3) == 0 && sbm->width >= 8 && sbm->height >= 4)
+								{
+									/* port: verified 2x HD MCC UI bitmaps vs Xbox TU1.5 (exclude confirmed 1x tags) */
+									bool is_1x =
+										_strnicmp(bm_tname, "ui\\global_bitmaps\\rank_icons", 28) == 0 ||
+										_strnicmp(bm_tname, "ui\\global_bitmaps\\global_bitmaps", 32) == 0 ||
+										_strnicmp(bm_tname, "ui\\global_bitmaps\\null", 22) == 0 ||
+										_strnicmp(bm_tname, "ui\\list_skins\\y_menu_list\\", 26) == 0 ||
+										_strnicmp(bm_tname, "ui\\list_skins\\playlist_entries\\", 31) == 0 ||
+										_strnicmp(bm_tname, "ui\\list_skins\\variants\\lock", 27) == 0 ||
+										_strnicmp(bm_tname, "ui\\list_skins\\matchmaking\\", 26) == 0 ||
+										_strnicmp(bm_tname, "ui\\player_skins\\ymenu_yourself", 30) == 0 ||
+										_strnicmp(bm_tname, "ui\\screens\\misc\\loading_screen\\sweep", 36) == 0 ||
+										_strnicmp(bm_tname, "ui\\screens\\game_shell\\xbox_live\\message_send\\friend_grid", 56) == 0 ||
+										_strnicmp(bm_tname, "ui\\screens\\game_shell\\xbox_live\\voice_mail_record\\", 50) == 0 ||
+										_strnicmp(bm_tname, "ui\\hud\\bitmaps\\new_hud\\player_training\\", 39) == 0 ||
+										_strnicmp(bm_tname, "ui\\hud\\bitmaps\\hud_sensor_blip_custom", 37) == 0;
+									bool is_2x =
+										_strnicmp(bm_tname, "ui\\global_bitmaps\\emblems\\", 26) == 0 ||
+										_strnicmp(bm_tname, "ui\\global_bitmaps\\dialog", 24) == 0 ||
+										_strnicmp(bm_tname, "ui\\global_bitmaps\\fs_dialog", 27) == 0 ||
+										_strnicmp(bm_tname, "ui\\global_bitmaps\\live_icons", 28) == 0 ||
+										_strnicmp(bm_tname, "ui\\global_bitmaps\\ul_03", 23) == 0 ||
+										_strnicmp(bm_tname, "ui\\global_bitmaps\\ul_07", 23) == 0 ||
+										_strnicmp(bm_tname, "ui\\global_bitmaps\\br_05", 23) == 0 ||
+										_strnicmp(bm_tname, "ui\\global_bitmaps\\br_06", 23) == 0 ||
+										_strnicmp(bm_tname, "ui\\global_bitmaps\\br_07", 23) == 0 ||
+										_strnicmp(bm_tname, "ui\\list_skins\\default\\", 22) == 0 ||
+										_strnicmp(bm_tname, "ui\\list_skins\\profile_picker\\", 29) == 0 ||
+										_strnicmp(bm_tname, "ui\\list_skins\\setting_lists\\", 28) == 0 ||
+										_strnicmp(bm_tname, "ui\\list_skins\\playlist_listing\\", 31) == 0 ||
+										_strnicmp(bm_tname, "ui\\list_skins\\color_picker\\", 27) == 0 ||
+										_strnicmp(bm_tname, "ui\\list_skins\\pcr_lists\\", 24) == 0 ||
+										_strnicmp(bm_tname, "ui\\list_skins\\game_setup_list\\", 30) == 0 ||
+										_strnicmp(bm_tname, "ui\\list_skins\\squad_lobby_player_list\\", 38) == 0 ||
+										_strnicmp(bm_tname, "ui\\list_skins\\game_browser\\end_caps", 35) == 0 ||
+										_strnicmp(bm_tname, "ui\\player_skins\\item_background", 31) == 0 ||
+										_strnicmp(bm_tname, "ui\\screens\\game_shell\\pregame_lobby\\", 37) == 0 ||
+										_strnicmp(bm_tname, "ui\\screens\\game_shell\\virtual_keyboard\\", 40) == 0 ||
+										_strnicmp(bm_tname, "ui\\screens\\game_shell\\settings_screen\\player_profile\\", 54) == 0;
+									if (!is_1x && is_2x)
+									{
+										ui_draw_scale = 0.5f;
+									}
+								}
 							}
 
 							/* Find first valid textures.dat offset/size pair across LODs 0/1/2 (offset 0 is valid!). */
@@ -3114,6 +3293,7 @@ bool mcc_content_open_map(char const *scenario_name, void *out_v8_header)
 								res.format = sbm->format;
 								res.mipmap_count = sbm->mipmap_count;
 								res.hud_draw_scale = hud_draw_scale;
+								res.ui_draw_scale = ui_draw_scale;
 								g_mcc.bitmap_resources[dbm_va] = res;
 							}
 						}
@@ -3483,6 +3663,11 @@ bool mcc_content_open_map(char const *scenario_name, void *out_v8_header)
 				uint8_t const *src = unified.data() + ti.unified_off;
 				uint8_t *dst = unified.data() + snd_off;
 				memcpy(dst, src, 0x14u);
+				/* port: remap MCC v13 snd! flags (e.g. 0x7402 -> 0x1C02) to Xbox TU1.5 bit positions */
+				uint16_t mcc_flags = 0;
+				memcpy(&mcc_flags, src, 2);
+				uint16_t xbox_flags = mcc_content_sound_flags_to_xbox(mcc_flags);
+				memcpy(dst, &xbox_flags, 2);
 				bool is_local_snd = (uses_shared && ti.orig_addr >= map_vbase && local_ugh_idx != UINT32_MAX && primary_ugh_idx != UINT32_MAX);
 				auto const &codec_tbl = is_local_snd ? local_ugh_codecs : primary_ugh_codecs;
 				uint8_t codec_idx = src[3];
@@ -3690,6 +3875,235 @@ bool mcc_content_open_map(char const *scenario_name, void *out_v8_header)
 				conv_sphere_blk(16u); /* spheres */
 				if (did_conv) converted_chars++;
 			}
+		}
+		else if (ti.group_tag == 'wgit' && ti.size >= 0x40u && ti.unified_off + 0x40u <= data_base_size)
+		{
+			/* port: normalize MCC 2x-authored wgit dialog coordinates (mp_menu, dialog_pause, change_teams, etc.)
+			 * back to Xbox 640x480 logical space so Escape menus match Xbox Halo 2 layout cleanly. */
+			uint32_t pcnt = 0, pva = 0;
+			memcpy(&pcnt, unified.data() + ti.unified_off + (uint32_t)offsetof(s_user_interface_screen_widget_definition, panes), 4);
+			memcpy(&pva, unified.data() + ti.unified_off + (uint32_t)offsetof(s_user_interface_screen_widget_definition, panes) + 4u, 4);
+			if (pcnt > 0 && pcnt <= 64u && pva >= k_xbox_physical_tag_base)
+			{
+				uint32_t p_base = pva - k_xbox_physical_tag_base;
+				uint32_t p_stride = (uint32_t)sizeof(s_window_pane_reference);
+				if (p_base + pcnt * p_stride <= data_base_size)
+				{
+					uint32_t b0c = 0, b0va = 0;
+					memcpy(&b0c, unified.data() + p_base + (uint32_t)offsetof(s_window_pane_reference, bitmap_blocks), 4);
+					memcpy(&b0va, unified.data() + p_base + (uint32_t)offsetof(s_window_pane_reference, bitmap_blocks) + 4u, 4);
+					bool is_2x_dialog = false;
+					if (b0c > 0 && b0va >= k_xbox_physical_tag_base)
+					{
+						uint32_t b0_off = b0va - k_xbox_physical_tag_base;
+						if (b0_off + (uint32_t)sizeof(s_bitmap_block_reference) <= data_base_size)
+						{
+							int16_t bx = 0, by = 0;
+							memcpy(&bx, unified.data() + b0_off + (uint32_t)offsetof(s_bitmap_block_reference, top_left), 2);
+							memcpy(&by, unified.data() + b0_off + (uint32_t)offsetof(s_bitmap_block_reference, top_left) + 2u, 2);
+							/* Exact MCC 2x dialog frame signatures verified against Xbox shared.map */
+							if ((bx <= -260 && bx >= -620) && (by >= 160 && by <= 260))
+							{
+								is_2x_dialog = true;
+							}
+						}
+					}
+					if (is_2x_dialog)
+					{
+						for (uint32_t pi = 0; pi < pcnt; pi++)
+						{
+							uint32_t p_off = p_base + pi * p_stride;
+							uint32_t bc = 0, bva = 0;
+							memcpy(&bc, unified.data() + p_off + (uint32_t)offsetof(s_window_pane_reference, bitmap_blocks), 4);
+							memcpy(&bva, unified.data() + p_off + (uint32_t)offsetof(s_window_pane_reference, bitmap_blocks) + 4u, 4);
+							if (bc > 0 && bc <= 64u && bva >= k_xbox_physical_tag_base)
+							{
+								uint32_t b_base = bva - k_xbox_physical_tag_base;
+								uint32_t b_stride = (uint32_t)sizeof(s_bitmap_block_reference);
+								if (b_base + bc * b_stride <= data_base_size)
+								{
+									for (uint32_t bi = 0; bi < bc; bi++)
+									{
+										uint32_t bo = b_base + bi * b_stride;
+										int16_t bx = 0, by = 0;
+										memcpy(&bx, unified.data() + bo + (uint32_t)offsetof(s_bitmap_block_reference, top_left), 2);
+										memcpy(&by, unified.data() + bo + (uint32_t)offsetof(s_bitmap_block_reference, top_left) + 2u, 2);
+										/* Keep offscreen sentinels (e.g. rank_icons at x=9120) and 1x live_icons_sm (110,95) untouched */
+										if (bx > -2000 && bx < 2000 && by > -2000 && by < 2000 && !(bx == 110 && by == 95))
+										{
+											bx = (int16_t)(bx / 2);
+											by = (int16_t)(by / 2);
+											memcpy(unified.data() + bo + (uint32_t)offsetof(s_bitmap_block_reference, top_left), &bx, 2);
+											memcpy(unified.data() + bo + (uint32_t)offsetof(s_bitmap_block_reference, top_left) + 2u, &by, 2);
+										}
+									}
+								}
+							}
+							uint32_t lc = 0, lva = 0;
+							memcpy(&lc, unified.data() + p_off + (uint32_t)offsetof(s_window_pane_reference, lists), 4);
+							memcpy(&lva, unified.data() + p_off + (uint32_t)offsetof(s_window_pane_reference, lists) + 4u, 4);
+							if (lc > 0 && lc <= 16u && lva >= k_xbox_physical_tag_base)
+							{
+								uint32_t l_base = lva - k_xbox_physical_tag_base;
+								uint32_t l_stride = (uint32_t)sizeof(s_list_reference);
+								if (l_base + lc * l_stride <= data_base_size)
+								{
+									for (uint32_t li = 0; li < lc; li++)
+									{
+										uint32_t lo = l_base + li * l_stride;
+										int16_t lx = 0, ly = 0;
+										memcpy(&lx, unified.data() + lo + (uint32_t)offsetof(s_list_reference, bottom_left), 2);
+										memcpy(&ly, unified.data() + lo + (uint32_t)offsetof(s_list_reference, bottom_left) + 2u, 2);
+										/* Only halve lists authored at 2x (leaves confirmation_dialog 1x list at (-106,-20) untouched) */
+										if (lx < -150 || lx > 150 || ly > 35 || ly < -35)
+										{
+											lx = (int16_t)(lx / 2);
+											ly = (int16_t)(ly / 2);
+											memcpy(unified.data() + lo + (uint32_t)offsetof(s_list_reference, bottom_left), &lx, 2);
+											memcpy(unified.data() + lo + (uint32_t)offsetof(s_list_reference, bottom_left) + 2u, &ly, 2);
+										}
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+		else if (ti.group_tag == 'phmo' && ti.size >= 0x110u && ti.unified_off + 0x110u <= data_base_size)
+		{
+			/* port: convert MCC phmo rigid_bodies/spheres/pills/boxes/polyhedra into Xbox layouts so
+			 * Warthog and all MCC vehicles/crates get real mass, COM, inertia tensor, and AABB bounds. */
+			auto resolve_phmo_src = [&](uint32_t va, uint32_t cnt, uint32_t stride, uint32_t *out_off) -> bool
+			{
+				*out_off = 0;
+				if (cnt == 0 || cnt > 4096u || va == 0 || (va & 3u) != 0) return false;
+				uint32_t off = 0;
+				if (va >= k_xbox_physical_tag_base) off = va - k_xbox_physical_tag_base;
+				else
+				{
+					off = (uses_shared && va >= map_vbase) ? (shared_end_aligned + (va - map_vbase)) : va;
+					if (off < min_valid_low) return false;
+				}
+				if ((uint64_t)off + (uint64_t)cnt * (uint64_t)stride > (uint64_t)data_base_size) return false;
+				*out_off = off;
+				return true;
+			};
+
+			bool did_phmo = false;
+			uint8_t *ph_hdr = unified.data() + ti.unified_off;
+
+			/* rigid_bodies (+0x38): MCC 0xA0 -> Xbox s_physics_model_rigid_body (0x90) */
+			{
+				uint32_t cnt = 0, va = 0, src_off = 0;
+				memcpy(&cnt, ph_hdr + 0x38u, 4);
+				memcpy(&va, ph_hdr + 0x3Cu, 4);
+				if (resolve_phmo_src(va, cnt, 0xA0u, &src_off))
+				{
+					uint32_t dst_off = arena_alloc(cnt * (uint32_t)sizeof(s_physics_model_rigid_body));
+					if (dst_off != 0)
+					{
+						for (uint32_t k = 0; k < cnt; k++)
+						{
+							convert_mcc_rigid_body_to_xbox(
+								unified.data() + src_off + k * 0xA0u,
+								(s_physics_model_rigid_body *)(unified.data() + dst_off + k * sizeof(s_physics_model_rigid_body)));
+						}
+						uint32_t new_va = k_xbox_physical_tag_base + dst_off;
+						memcpy(ph_hdr + 0x3Cu, &new_va, 4);
+						did_phmo = true;
+					}
+				}
+			}
+			/* spheres (+0x48): MCC 0xA0 -> Xbox s_physics_model_sphere */
+			{
+				uint32_t cnt = 0, va = 0, src_off = 0;
+				memcpy(&cnt, ph_hdr + 0x48u, 4);
+				memcpy(&va, ph_hdr + 0x4Cu, 4);
+				if (resolve_phmo_src(va, cnt, 0xA0u, &src_off))
+				{
+					uint32_t dst_off = arena_alloc(cnt * (uint32_t)sizeof(s_physics_model_sphere));
+					if (dst_off != 0)
+					{
+						for (uint32_t k = 0; k < cnt; k++)
+						{
+							convert_mcc_sphere_to_xbox(
+								unified.data() + src_off + k * 0xA0u,
+								(s_physics_model_sphere *)(unified.data() + dst_off + k * sizeof(s_physics_model_sphere)));
+						}
+						uint32_t new_va = k_xbox_physical_tag_base + dst_off;
+						memcpy(ph_hdr + 0x4Cu, &new_va, 4);
+						did_phmo = true;
+					}
+				}
+			}
+			/* pills (+0x58): MCC 0x60 -> Xbox s_physics_model_pill */
+			{
+				uint32_t cnt = 0, va = 0, src_off = 0;
+				memcpy(&cnt, ph_hdr + 0x58u, 4);
+				memcpy(&va, ph_hdr + 0x5Cu, 4);
+				if (resolve_phmo_src(va, cnt, 0x60u, &src_off))
+				{
+					uint32_t dst_off = arena_alloc(cnt * (uint32_t)sizeof(s_physics_model_pill));
+					if (dst_off != 0)
+					{
+						for (uint32_t k = 0; k < cnt; k++)
+						{
+							convert_mcc_pill_to_xbox(
+								unified.data() + src_off + k * 0x60u,
+								(s_physics_model_pill *)(unified.data() + dst_off + k * sizeof(s_physics_model_pill)));
+						}
+						uint32_t new_va = k_xbox_physical_tag_base + dst_off;
+						memcpy(ph_hdr + 0x5Cu, &new_va, 4);
+						did_phmo = true;
+					}
+				}
+			}
+			/* boxes (+0x60): MCC 0xB0 -> Xbox s_physics_model_box */
+			{
+				uint32_t cnt = 0, va = 0, src_off = 0;
+				memcpy(&cnt, ph_hdr + 0x60u, 4);
+				memcpy(&va, ph_hdr + 0x64u, 4);
+				if (resolve_phmo_src(va, cnt, 0xB0u, &src_off))
+				{
+					uint32_t dst_off = arena_alloc(cnt * (uint32_t)sizeof(s_physics_model_box));
+					if (dst_off != 0)
+					{
+						for (uint32_t k = 0; k < cnt; k++)
+						{
+							convert_mcc_box_to_xbox(
+								unified.data() + src_off + k * 0xB0u,
+								(s_physics_model_box *)(unified.data() + dst_off + k * sizeof(s_physics_model_box)));
+						}
+						uint32_t new_va = k_xbox_physical_tag_base + dst_off;
+						memcpy(ph_hdr + 0x64u, &new_va, 4);
+						did_phmo = true;
+					}
+				}
+			}
+			/* polyhedra (+0x70): MCC 0x120 -> Xbox s_physics_model_polyhedron */
+			{
+				uint32_t cnt = 0, va = 0, src_off = 0;
+				memcpy(&cnt, ph_hdr + 0x70u, 4);
+				memcpy(&va, ph_hdr + 0x74u, 4);
+				if (resolve_phmo_src(va, cnt, 0x120u, &src_off))
+				{
+					uint32_t dst_off = arena_alloc(cnt * (uint32_t)sizeof(s_physics_model_polyhedron));
+					if (dst_off != 0)
+					{
+						for (uint32_t k = 0; k < cnt; k++)
+						{
+							convert_mcc_polyhedron_to_xbox(
+								unified.data() + src_off + k * 0x120u,
+								(s_physics_model_polyhedron *)(unified.data() + dst_off + k * sizeof(s_physics_model_polyhedron)));
+						}
+						uint32_t new_va = k_xbox_physical_tag_base + dst_off;
+						memcpy(ph_hdr + 0x74u, &new_va, 4);
+						did_phmo = true;
+					}
+				}
+			}
+			if (did_phmo) converted_phmos++;
 		}
 
 		uinst[i].address = rebased_tag_va;
@@ -4173,11 +4587,11 @@ bool mcc_content_open_map(char const *scenario_name, void *out_v8_header)
 	if (out_v8_header) memcpy(out_v8_header, &g_mcc.v8_header, sizeof(g_mcc.v8_header));
 	port_set_current_map(mh->name);
 	uint32_t arena_used = arena_cursor - align_up_u32(data_base_size, 16u);
-	port_log("mcc_content: opened v13 '%s' (type=%d, shared=%d, tags=%u, geo_prot=%u, bitm_conv=%u, bitm_res=%u, lsnd_conv=%u, jmad_conv=%u, ugh_conv=%u, snd_conv=%u, snd_chunks=%u[opus=%u,adpcm=%u,pcm=%u,wma=%u,en=%u,remast=%u], sncl_conv=%u, vehi_conv=%u, char_conv=%u, arena=0x%X/0x%X, total_tags=0x%X)",
+	port_log("mcc_content: opened v13 '%s' (type=%d, shared=%d, tags=%u, geo_prot=%u, bitm_conv=%u, bitm_res=%u, lsnd_conv=%u, jmad_conv=%u, ugh_conv=%u, snd_conv=%u, snd_chunks=%u[opus=%u,adpcm=%u,pcm=%u,wma=%u,en=%u,remast=%u], sncl_conv=%u, vehi_conv=%u, char_conv=%u, phmo_conv=%u, arena=0x%X/0x%X, total_tags=0x%X)",
 		mh->name, mh->scenario_type, (int)uses_shared, tag_count, protected_geo_blocks,
 		converted_bitms, (unsigned)g_mcc.bitmap_resources.size(), converted_lsnds, converted_jmads, converted_ughs, converted_snds, converted_sound_chunks,
 		opus_sound_chunks, adpcm_sound_chunks, pcm_sound_chunks, wma_sound_chunks, en_sound_chunks, remast_sound_chunks,
-		converted_sncls, converted_vehis, converted_chars, arena_used, k_mcc_tag_arena_reserve, total_tags_size);
+		converted_sncls, converted_vehis, converted_chars, converted_phmos, arena_used, k_mcc_tag_arena_reserve, total_tags_size);
 	return true;
 }
 
@@ -4297,29 +4711,171 @@ bool mcc_content_read_virtual(long offset, long size, void *buffer, long *out_by
 	return false;
 }
 
+static s_mcc_bitmap_resource const *find_mcc_bitmap_resource(void const *bitmap_data_ptr)
+{
+	if (!bitmap_data_ptr) return NULL;
+	auto it = g_mcc.bitmap_resources.find((uint32_t)(uintptr_t)bitmap_data_ptr);
+	if (it != g_mcc.bitmap_resources.end()) return &it->second;
+	auto pit = g_mcc.preview_bitmap_resources.find((uintptr_t)bitmap_data_ptr);
+	if (pit != g_mcc.preview_bitmap_resources.end()) return &pit->second;
+	return NULL;
+}
+
 bool mcc_content_has_bitmap_resource(void const *bitmap_data_ptr)
 {
 	if (!g_mcc.active || !bitmap_data_ptr) return false;
-	return g_mcc.bitmap_resources.find((uint32_t)(uintptr_t)bitmap_data_ptr) != g_mcc.bitmap_resources.end();
+	return find_mcc_bitmap_resource(bitmap_data_ptr) != NULL;
 }
 
 bool mcc_content_get_bitmap_resource_dims(void const *bitmap_data_ptr, int *out_w, int *out_h)
 {
-	if (!g_mcc.active || !g_mcc.map_open || !bitmap_data_ptr) return false;
-	auto it = g_mcc.bitmap_resources.find((uint32_t)(uintptr_t)bitmap_data_ptr);
-	if (it == g_mcc.bitmap_resources.end()) return false;
-	if (it->second.width <= 0 || it->second.height <= 0) return false;
-	if (out_w) *out_w = (int)it->second.width;
-	if (out_h) *out_h = (int)it->second.height;
+	if (!g_mcc.active || !bitmap_data_ptr) return false;
+	s_mcc_bitmap_resource const *res = find_mcc_bitmap_resource(bitmap_data_ptr);
+	if (!res || res->width <= 0 || res->height <= 0) return false;
+	if (out_w) *out_w = (int)res->width;
+	if (out_h) *out_h = (int)res->height;
 	return true;
 }
 
 float mcc_content_get_hud_bitmap_scale(void const *bitmap_data_ptr)
 {
-	if (!g_mcc.active || !g_mcc.map_open || !bitmap_data_ptr) return 1.0f;
-	auto it = g_mcc.bitmap_resources.find((uint32_t)(uintptr_t)bitmap_data_ptr);
-	if (it == g_mcc.bitmap_resources.end()) return 1.0f;
-	return (it->second.hud_draw_scale > 0.0f) ? it->second.hud_draw_scale : 1.0f;
+	if (!g_mcc.active || !bitmap_data_ptr) return 1.0f;
+	s_mcc_bitmap_resource const *res = find_mcc_bitmap_resource(bitmap_data_ptr);
+	if (!res) return 1.0f;
+	return (res->hud_draw_scale > 0.0f) ? res->hud_draw_scale : 1.0f;
+}
+
+float mcc_content_get_ui_bitmap_scale(void const *bitmap_data_ptr)
+{
+	if (!g_mcc.active || !bitmap_data_ptr) return 1.0f;
+	s_mcc_bitmap_resource const *res = find_mcc_bitmap_resource(bitmap_data_ptr);
+	if (!res) return 1.0f;
+	return (res->ui_draw_scale > 0.0f) ? res->ui_draw_scale : 1.0f;
+}
+
+/* port: lazily load all 25 real multiplayer map preview bitmaps from MCC mainmenu.map
+ * (matg+0x178 -> ui_levels -> multiplayer_levels, stride 0xC64, bitmap_ref @ +0x04)
+ * so Custom Game Map Select and Pregame Lobby show real MCC map artwork alongside Xbox maps. */
+static void ensure_mcc_mp_previews_loaded(void)
+{
+	if (!g_mcc.active || g_mcc.mp_previews_loaded) return;
+	g_mcc.mp_previews_loaded = true;
+
+	if (g_mcc.ui_shared_raw.empty())
+	{
+		char path[600];
+		_snprintf_s(path, sizeof(path), _TRUNCATE, "%s\\mainmenu.map", g_mcc.maps_dir);
+		if (!decompress_mcc_map_file(path, g_mcc.ui_shared_raw))
+		{
+			port_log("mcc_content: could not load MCC mainmenu.map for map previews");
+			return;
+		}
+	}
+
+	std::vector<uint8_t> const &mm = g_mcc.ui_shared_raw;
+	if (mm.size() < k_mcc_map_header_size) return;
+	s_mcc_map_header const *mh = (s_mcc_map_header const *)mm.data();
+	if (!range_in_bounds(mh->tags_offset, mh->tags_size, mm.size())) return;
+	s_mcc_tags_header const *th = (s_mcc_tags_header const *)(mm.data() + mh->tags_offset);
+	uint32_t vbase = (th->tag_groups_off >= 0x20u) ? (th->tag_groups_off - 0x20u) : 0u;
+	uint32_t ti_off = mh->tags_offset + (th->tag_instances_off - vbase);
+	if (!range_in_bounds(ti_off, th->tag_count * sizeof(s_mcc_tag_instance), mm.size())) return;
+	s_mcc_tag_instance const *insts = (s_mcc_tag_instance const *)(mm.data() + ti_off);
+
+	uint32_t glob_abs = th->game_globals_tag_index & 0xFFFFu;
+	if (glob_abs >= th->tag_count || insts[glob_abs].address == 0) return;
+	uint32_t glob_off = mh->tags_offset + insts[glob_abs].address;
+	if (!range_in_bounds(glob_off + 0x178u, 8u, mm.size())) return;
+	uint32_t uil_cnt = 0, uil_va = 0;
+	memcpy(&uil_cnt, mm.data() + glob_off + 0x178u, 4);
+	memcpy(&uil_va, mm.data() + glob_off + 0x17Cu, 4);
+	if (uil_cnt == 0 || uil_va == 0) return;
+	uint32_t uil_off = mh->tags_offset + uil_va;
+	if (!range_in_bounds(uil_off, 24u, mm.size())) return;
+	uint32_t mp_cnt = 0, mp_va = 0;
+	memcpy(&mp_cnt, mm.data() + uil_off + 16u, 4);
+	memcpy(&mp_va, mm.data() + uil_off + 20u, 4);
+	if (mp_cnt == 0 || mp_cnt > 128u || mp_va == 0) return;
+	uint32_t mp_base = mh->tags_offset + mp_va;
+	uint32_t const k_mp_stride = 0xC64u;
+
+	uint32_t loaded = 0;
+	for (uint32_t i = 0; i < mp_cnt; i++)
+	{
+		uint32_t eo = mp_base + i * k_mp_stride;
+		if (!range_in_bounds(eo, k_mp_stride, mm.size())) break;
+		uint32_t bm_tag_idx = 0;
+		memcpy(&bm_tag_idx, mm.data() + eo + 0x08u, 4);
+		uint32_t bm_abs = bm_tag_idx & 0xFFFFu;
+		if (bm_abs >= th->tag_count || insts[bm_abs].group_tag != BITMAP_GROUP_TAG || insts[bm_abs].address == 0) continue;
+
+		/* Find scenario_file ASCII path ("scenarios\\...\\<stem>") inside entry */
+		char const *chunk = (char const *)(mm.data() + eo);
+		char const *scen_pos = NULL;
+		for (uint32_t s = 0; s + 10u < k_mp_stride; s++)
+		{
+			if (memcmp(chunk + s, "scenarios\\", 10) == 0) { scen_pos = chunk + s; break; }
+		}
+		if (!scen_pos || !scen_pos[0]) continue;
+		size_t max_len = (size_t)((chunk + k_mp_stride) - scen_pos);
+		size_t slen = strnlen(scen_pos, max_len);
+		if (slen == 0) continue;
+		std::string full_scen(scen_pos, slen);
+		size_t slash = full_scen.find_last_of("\\/");
+		std::string stem = (slash != std::string::npos) ? full_scen.substr(slash + 1) : full_scen;
+		for (char &ch : stem) if (ch >= 'A' && ch <= 'Z') ch = (char)(ch - 'A' + 'a');
+		if (stem.empty()) continue;
+
+		uint32_t bg_off = mh->tags_offset + insts[bm_abs].address;
+		if (!range_in_bounds(bg_off + 0x44u, 8u, mm.size())) continue;
+		uint32_t bcnt = 0, bva = 0;
+		memcpy(&bcnt, mm.data() + bg_off + 0x44u, 4);
+		memcpy(&bva, mm.data() + bg_off + 0x48u, 4);
+		if (bcnt == 0 || bva == 0) continue;
+		uint32_t bd_off = mh->tags_offset + bva;
+		if (!range_in_bounds(bd_off, k_mcc_bitmap_data_size, mm.size())) continue;
+		s_mcc_bitmap_data sbm = {};
+		memcpy(&sbm, mm.data() + bd_off, sizeof(sbm));
+		uint32_t tx_off = 0, tx_sz = 0;
+		if (!mcc_select_bitmap_texture_lod(sbm.tex_offset, sbm.tex_comp_size, &tx_off, &tx_sz)) continue;
+
+		bitmap_data &dbm = g_mcc.mp_preview_bitmaps[stem];
+		memset(&dbm, 0, sizeof(dbm));
+		memcpy(&dbm, &sbm, 0x1Cu);
+		dbm.pixels_offset[0] = dbm.pixels_offset[1] = dbm.pixels_offset[2] = NONE;
+		dbm.cache_block_index[0] = dbm.cache_block_index[1] = dbm.cache_block_index[2] = NONE;
+		dbm.base_address = NULL;
+		dbm.hardware_format = (void *)&k_mcc_dummy_hw_texture;
+		dbm.hardware_format_lruv_age = LONG_MAX;
+		dbm.tag_index = NONE;
+		dbm.flags |= (word)(1u << _bitmap_cached_bit);
+		dbm.flags &= (word)~(1u << _bitmap_swizzled_bit);
+
+		s_mcc_bitmap_resource res = {};
+		res.tex_offset = tx_off;
+		res.tex_comp_size = tx_sz;
+		res.width = sbm.width;
+		res.height = sbm.height;
+		res.format = sbm.format;
+		res.mipmap_count = sbm.mipmap_count;
+		res.hud_draw_scale = 1.0f;
+		res.ui_draw_scale = (sbm.width > 300) ? 0.5f : 1.0f;
+		g_mcc.preview_bitmap_resources[(uintptr_t)&dbm] = res;
+		loaded++;
+	}
+	port_log("mcc_content: cached %u multiplayer map preview bitmaps from MCC mainmenu.map", loaded);
+}
+
+bitmap_data const *mcc_content_get_mp_map_preview_bitmap(int32_t map_id)
+{
+	if (!g_mcc.active) return NULL;
+	s_mcc_mp_map_info const *info = mcc_content_find_mp_map_by_id(map_id);
+	if (!info || !info->file_stem || !info->file_stem[0]) return NULL;
+	ensure_mcc_mp_previews_loaded();
+	std::string stem = info->file_stem;
+	for (char &ch : stem) if (ch >= 'A' && ch <= 'Z') ch = (char)(ch - 'A' + 'a');
+	auto it = g_mcc.mp_preview_bitmaps.find(stem);
+	return (it != g_mcc.mp_preview_bitmaps.end()) ? &it->second : NULL;
 }
 
 bool mcc_content_read_textures_dat_zlib(uint32_t offset, uint32_t comp_size, void *out_buf, size_t out_cap, size_t *out_written)
@@ -4402,9 +4958,9 @@ bool mcc_content_read_bitmap_pixels(void const *bitmap_data_ptr, void *out_buf, 
 {
 	if (out_written) *out_written = 0;
 	if (!g_mcc.active || !bitmap_data_ptr) return false;
-	auto it = g_mcc.bitmap_resources.find((uint32_t)(uintptr_t)bitmap_data_ptr);
-	if (it == g_mcc.bitmap_resources.end()) return false;
-	return mcc_content_read_textures_dat_zlib(it->second.tex_offset, it->second.tex_comp_size, out_buf, out_cap, out_written);
+	s_mcc_bitmap_resource const *res = find_mcc_bitmap_resource(bitmap_data_ptr);
+	if (!res) return false;
+	return mcc_content_read_textures_dat_zlib(res->tex_offset, res->tex_comp_size, out_buf, out_cap, out_written);
 }
 
 bool mcc_content_get_sound_chunk_info(long virtual_file_offset, s_mcc_sound_chunk_info *out_info)

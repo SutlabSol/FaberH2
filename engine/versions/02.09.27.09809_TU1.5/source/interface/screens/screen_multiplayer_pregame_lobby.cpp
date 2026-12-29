@@ -56,6 +56,10 @@
 #include "text/text_group.h"
 
 #include <stdlib.h>
+#ifdef OPENH2_NATIVE
+#include "port/mcc_content.h"
+#include "port/port_runtime.h"
+#endif
 
 /* ---------- constants */
 
@@ -857,6 +861,12 @@ void c_screen_multiplayer_pregame_lobby::update_map_bitmap()
 				bitmap_data *bitmap = (bitmap_tag_index != NONE)
 					? bitmap_group_try_and_get_bitmap(bitmap_tag_index, 0)
 					: NULL;
+#ifdef OPENH2_NATIVE
+				if (bitmap == NULL && !user_interface_is_active_mode_coop() && mcc_content_is_active())
+				{
+					bitmap = const_cast<bitmap_data *>(mcc_content_get_mp_map_preview_bitmap((int32_t)map_id));
+				}
+#endif
 				bitmap_widget->set_bitmap(bitmap);
 			}
 		}
@@ -2422,6 +2432,15 @@ static void sign_out_now(e_controller_index controller_index)
 
 static void sign_out_confirm(e_controller_index controller_index)
 {
+#ifdef OPENH2_NATIVE
+	if (!(port_get_config() && port_get_config()->xbox_authentic) &&
+		user_interface_squad_get_player_count() <= 1 &&
+		user_interface_controller_get_signed_in_controller_count() == 1)
+	{
+		sign_out_confirmed(controller_index);
+		return;
+	}
+#endif
 	if (user_interface_controller_get_signed_in_controller_count() == 1)
 	{
 		display_confirmation_dialog(
