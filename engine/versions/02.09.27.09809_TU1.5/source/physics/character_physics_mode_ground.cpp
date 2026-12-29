@@ -869,6 +869,13 @@ bool c_character_physics_mode_ground_datum::calculate_ground_contact(s_character
 				c_havok_contact_point const *havok_contact_point = havok_component->get_contact_point(best_contact_point_index);
 
 				match_assert(THIS_FILE, 1026, IN_RANGE(plane_count, 0, k_maximum_clip_planes_count-1));
+#ifdef OPENH2_NATIVE
+				/* port: guard planes stack array against exceeding k_maximum_clip_planes_count. */
+				if (plane_count < 0 || plane_count >= k_maximum_clip_planes_count)
+				{
+					break;
+				}
+#endif
 				*primary_contact_point_index = best_contact_point_index;
 				planes[plane_count++] = best_contact_point_index;
 

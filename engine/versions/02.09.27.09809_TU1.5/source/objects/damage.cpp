@@ -1515,6 +1515,13 @@ void object_cause_damage(s_damage_data *damage_data, long object_index, short no
 		{
 			for (long damaged_object_index = object_index; damaged_object_index != NONE; damaged_object_index = object_get(damaged_object_index)->object.parent_object_index)
 			{
+#ifdef OPENH2_NATIVE
+				/* port: bound parent-chain walk to stack array capacity to prevent overflow or cycles. */
+				if (damaged_object_count >= (long)NUMBEROF(damaged_object_indices))
+				{
+					break;
+				}
+#endif
 				match_assert(THIS_FILE, 1882, damaged_object_count<NUMBEROF(damaged_object_indices));
 				damaged_object_indices[damaged_object_count] = damaged_object_index;
 				damaged_object_count++;
@@ -1849,6 +1856,13 @@ static void area_of_effect_cause_damage_to_object_targets(s_damage_data *damage_
 					real radius_range = damage_effect_definition->cutoff_radius - damage_effect_definition->falloff_radius;
 					real intensity = radius_range > 0.0f ? 1.0f - (distance - damage_effect_definition->falloff_radius) / radius_range : 1.0f;
 
+#ifdef OPENH2_NATIVE
+					/* port: guard affected_targets/affected_target_weights stack arrays. */
+					if (affected_target_count >= MAXIMUM_MODEL_TARGETS_PER_MODEL)
+					{
+						break;
+					}
+#endif
 					match_assert(THIS_FILE, 2343, affected_target_count<MAXIMUM_MODEL_TARGETS_PER_MODEL);
 					intensity = PIN(intensity, 0.0f, 1.0f);
 					affected_targets[affected_target_count] = (byte)target_index;

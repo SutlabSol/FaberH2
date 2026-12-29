@@ -43,6 +43,9 @@
 #include "text/font_group.h"
 #include "text/text_group.h"
 #include "text/unicode.h"
+#ifdef OPENH2_NATIVE
+#include "port/port_runtime.h"
+#endif
 
 /* ---------- constants */
 
@@ -1134,6 +1137,14 @@ static void parse_name_of_player_who_last_delayed_countdown(e_utf32 character, c
 
 static void parse_build_number_string(e_utf32 character, c_static_wchar_string<256> *text)
 {
+#ifdef OPENH2_NATIVE
+	/* port: retail Xbox Halo 2 TU1.5 hides the debug build watermark on PRESS START unless debug_console is enabled */
+	if (!port_get_config() || !port_get_config()->debug_console)
+	{
+		text->clear();
+		return;
+	}
+#endif
 	text->print(L"%hs %hs", "1.5", "02.09.27.09809");
 }
 

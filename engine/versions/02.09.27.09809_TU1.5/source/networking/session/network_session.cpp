@@ -8206,12 +8206,19 @@ void c_network_session::idle_host_handoff()
 								break;
 							}
 						}
-						if (best_peer)
-						{
-							match_assert(THIS_FILE, 10510, best_peer_count<=NUMBEROF(best_peer_indices));
-							best_peer_indices[best_peer_count++] = peer_index;
-							SET_BIT(best_peer_mask, peer_index, true);
-						}
+				if (best_peer)
+				{
+#ifdef OPENH2_NATIVE
+					/* port: fix off-by-one (<=) assert and enforce runtime bound on best_peer_indices. */
+					if (best_peer_count >= (long)NUMBEROF(best_peer_indices))
+					{
+						break;
+					}
+#endif
+					match_assert(THIS_FILE, 10510, best_peer_count<=NUMBEROF(best_peer_indices));
+					best_peer_indices[best_peer_count++] = peer_index;
+					SET_BIT(best_peer_mask, peer_index, true);
+				}
 					}
 				}
 
@@ -10154,6 +10161,15 @@ void c_network_session::build_membership_update(
 
 	if (baseline_membership != NULL)
 	{
+#ifdef OPENH2_NATIVE
+		/* port: guard peer index tables against out-of-range membership peer_count. */
+		long cur_peer_cap = MIN(membership->peer_count, k_network_maximum_machines_per_session);
+		long base_peer_cap = MIN(baseline_membership->peer_count, k_network_maximum_machines_per_session);
+		for (peer_index = 0; peer_index < base_peer_cap; peer_index++)
+		{
+			bool found = false;
+			for (long test_peer_index = 0; test_peer_index < cur_peer_cap; test_peer_index++)
+#else
 		match_assert(THIS_FILE, 8865, membership->peer_count>=0 && membership->peer_count<=k_network_maximum_machines_per_session);
 		match_assert(THIS_FILE, 8866, baseline_membership->peer_count>=0 && baseline_membership->peer_count<=k_network_maximum_machines_per_session);
 
@@ -10161,6 +10177,7 @@ void c_network_session::build_membership_update(
 		{
 			bool found = false;
 			for (long test_peer_index = 0; test_peer_index < membership->peer_count; test_peer_index++)
+#endif
 			{
 				if (transport_secure_address_compare(
 						&baseline_membership->peers[peer_index].secure_address,
@@ -10179,10 +10196,21 @@ void c_network_session::build_membership_update(
 
 	if (baseline_membership != NULL)
 	{
+#ifdef OPENH2_NATIVE
+		long base_peer_cap = MIN(baseline_membership->peer_count, k_network_maximum_machines_per_session);
+		for (peer_index = 0; peer_index < base_peer_cap; peer_index++)
+#else
 		for (peer_index = 0; peer_index < baseline_membership->peer_count; peer_index++)
+#endif
 		{
 			if (old_to_new_peer_indices[peer_index] == NONE)
 			{
+#ifdef OPENH2_NATIVE
+				if (message->peer_update_count >= (long)NUMBEROF(message->peer_updates))
+				{
+					break;
+				}
+#endif
 				s_network_message_membership_update_peer *update_data = &message->peer_updates[message->peer_update_count++];
 				s_network_session_peer const *baseline_peer = &baseline_membership->peers[peer_index];
 				NETWORK_EVENT(_network_event_level_status, ("session:membership:update: removing peer [#%d]", peer_index));
@@ -10195,10 +10223,21 @@ void c_network_session::build_membership_update(
 		}
 	}
 
+#ifdef OPENH2_NATIVE
+	long cur_peer_cap = MIN(membership->peer_count, k_network_maximum_machines_per_session);
+	for (peer_index = 0; peer_index < cur_peer_cap; peer_index++)
+#else
 	for (peer_index = 0; peer_index < membership->peer_count; peer_index++)
+#endif
 	{
 		if (new_to_old_peer_indices[peer_index] == NONE)
 		{
+#ifdef OPENH2_NATIVE
+			if (message->peer_update_count >= (long)NUMBEROF(message->peer_updates))
+			{
+				break;
+			}
+#endif
 			s_network_message_membership_update_peer *update_data = &message->peer_updates[message->peer_update_count++];
 			s_network_session_peer const *peer = &membership->peers[peer_index];
 			NETWORK_EVENT(_network_event_level_status, ("session:membership:update: adding peer [#%d]", peer_index));
@@ -10409,11 +10448,37 @@ bool c_network_session::handle_membership_update(s_network_message_membership_up
 
 		if (message->incremental_update_number != NONE)
 		{
+#ifdef OPENH2_NATIVE
+			/* port: reject corrupt peer_count before indexing old_to_new_peer_indices stack array. */
+			if (m_session_membership.peer_count < 0 || m_session_membership.peer_count > k_network_maximum_machines_per_session ||
+				message->peer_update_count < 0 || message->peer_update_count > (long)NUMBEROF(message->peer_updates))
+			{
+				success = false;
+			}
+			else
+			{
+				for (long peer_index = 0; peer_index < m_session_membership.peer_count; peer_index++)
+				{
+					old_to_new_peer_indices[peer_index] = peer_index;
+				}
+			}
+#else
 			for (long peer_index = 0; peer_index < m_session_membership.peer_count; peer_index++)
 			{
 				old_to_new_peer_indices[peer_index] = peer_index;
 			}
+#endif
 		}
+#ifdef OPENH2_NATIVE
+		else if (message->peer_update_count < 0 || message->peer_update_count > (long)NUMBEROF(message->peer_updates))
+		{
+			success = false;
+		}
+		if (previous_membership.peer_count < 0 || previous_membership.peer_count > k_network_maximum_machines_per_session)
+		{
+			success = false;
+		}
+#endif
 
 		match_assert(THIS_FILE, 4342, message->peer_update_count>=0 && message->peer_update_count<2*k_network_maximum_machines_per_session);
 
@@ -10717,6 +10782,16 @@ bool c_network_session::handle_membership_update(s_network_message_membership_up
 				}
 				else
 				{
+#ifdef OPENH2_NATIVE
+					/* port: guard new_to_old_peer_indices stack write against corrupt mapping index. */
+					long mapped = old_to_new_peer_indices[peer_index];
+					if (mapped < 0 || mapped >= k_network_maximum_machines_per_session || mapped >= m_session_membership.peer_count ||
+						TEST_BIT(added_peer_flags, mapped) || new_to_old_peer_indices[mapped] != NONE)
+					{
+						success = false;
+						break;
+					}
+#endif
 					match_assert(THIS_FILE, 4673, old_to_new_peer_indices[peer_index]>=0 && old_to_new_peer_indices[peer_index]<m_session_membership.peer_count);
 					match_assert(THIS_FILE, 4674, !TEST_BIT(added_peer_flags, old_to_new_peer_indices[peer_index]));
 					match_assert(THIS_FILE, 4675, new_to_old_peer_indices[old_to_new_peer_indices[peer_index]]==NONE);

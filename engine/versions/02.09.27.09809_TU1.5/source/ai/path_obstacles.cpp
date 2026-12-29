@@ -917,6 +917,13 @@ static void obstacles_disc_neighborhood(
 		short stack[MAXIMUM_DISC_COUNT];
 		short stack_top = 0;
 
+#ifdef OPENH2_NATIVE
+		/* port: guard DFS stack and seed_disc_index against corrupt obstacle disc counts. */
+		if (seed_disc_index < 0 || seed_disc_index >= obstacles->disc_count || obstacles->disc_count > MAXIMUM_DISC_COUNT)
+		{
+			return;
+		}
+#endif
 		match_assert(THIS_FILE, 970, seed_disc_index>=0 && seed_disc_index<obstacles->disc_count);
 		disc_flags->set(seed_disc_index, true);
 		match_assert(THIS_FILE, 974, stack_top<MAXIMUM_DISC_COUNT);
@@ -936,6 +943,12 @@ static void obstacles_disc_neighborhood(
 					if (point_in_circle(&seed_disc->center, &disc->center, (seed_disc->radius + radius) + (disc->radius + radius)))
 					{
 						disc_flags->set(disc_index, true);
+#ifdef OPENH2_NATIVE
+						if (stack_top >= MAXIMUM_DISC_COUNT)
+						{
+							break;
+						}
+#endif
 						match_assert(THIS_FILE, 995, stack_top<MAXIMUM_DISC_COUNT);
 						stack[stack_top++] = disc_index;
 					}

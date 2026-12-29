@@ -769,14 +769,35 @@ void clump_absorb_memory(long to_index, long from_index)
 		short c;
 
 		clump_prop_iterator_new(&cp_iterator, from_index);
+#ifdef OPENH2_NATIVE
+		/* port: enforce MAX_PROPS_PER_CLUMP on copy so clump merges cannot overflow prop_indices (Dec 2026 Xbox ACE). */
+		while (num_props < MAX_PROPS_PER_CLUMP && (prop = clump_prop_iterator_next(&cp_iterator)) != NULL)
+		{
+			prop_indices[num_props++] = cp_iterator.index;
+		}
+		short dest_prop_count = 0;
+		clump_prop_iterator_new(&cp_iterator, to_index);
+		while (dest_prop_count < MAX_PROPS_PER_CLUMP && clump_prop_iterator_next(&cp_iterator) != NULL)
+		{
+			dest_prop_count++;
+		}
+#else
 		while ((prop = clump_prop_iterator_next(&cp_iterator)) != NULL)
 		{
 			match_assert(THIS_FILE, 889, num_props < MAX_PROPS_PER_CLUMP);
 			prop_indices[num_props++] = cp_iterator.index;
 		}
+#endif
 
 		for (c = 0; c < num_props; c++)
 		{
+#ifdef OPENH2_NATIVE
+			/* port: preserve MAX_PROPS_PER_CLUMP invariant on destination clump without leaking prop datums. */
+			if (dest_prop_count >= MAX_PROPS_PER_CLUMP)
+			{
+				break;
+			}
+#endif
 			prop = PROP_TRY_AND_GET(prop_indices[c]);
 			if (prop != NULL)
 			{
@@ -787,6 +808,9 @@ void clump_absorb_memory(long to_index, long from_index)
 					if (new_prop_index != NONE)
 					{
 						clump_add_prop(to, new_prop_index);
+#ifdef OPENH2_NATIVE
+						dest_prop_count++;
+#endif
 					}
 				}
 			}

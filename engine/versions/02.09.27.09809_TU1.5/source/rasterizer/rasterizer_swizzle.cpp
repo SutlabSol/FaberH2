@@ -8,6 +8,7 @@
 #include "memory/static_arrays.h"
 #include "rasterizer/rasterizer_swizzle.h"
 
+#include <limits.h>
 #include <stddef.h>
 #include <xtl.h>
 
@@ -332,6 +333,23 @@ bool rasterizer_xbox_bitmap_valid(
 {
 	bool valid= true;
 
+#ifdef OPENH2_NATIVE
+	/* port: validate layout & power-of-two overflow-safe swizzle dimensions (OpenH2 PR #113, non-throwing). */
+	if (!bitmap || bitmap->width <= 0 || bitmap->height <= 0 || bitmap->depth <= 0)
+	{
+		return false;
+	}
+	if (!TEST_BIT(bitmap->flags, _bitmap_compressed_bit) &&
+		(bitmap->type != _bitmap_type_2d || !TEST_BIT(bitmap->flags, _bitmap_linear_bit)))
+	{
+		long w = bitmap->width, h = bitmap->height, d = bitmap->depth;
+		if ((w & (w - 1)) || (h & (h - 1)) || (d & (d - 1)) ||
+			w > (LONG_MAX / (long)sizeof(unsigned long)) / h / d)
+		{
+			return false;
+		}
+	}
+#endif
 	match_assert(THIS_FILE, 340, bitmap);
 
 	if (!TEST_BIT(bitmap->flags, _bitmap_compressed_bit) && !TEST_BIT(bitmap->flags, _bitmap_linear_bit))

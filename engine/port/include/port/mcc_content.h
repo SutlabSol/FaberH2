@@ -61,6 +61,7 @@ static inline bool mcc_strip_maps_subdir(char const *input, char *out, size_t ou
 }
 void mcc_content_shutdown(void);
 bool mcc_content_is_active(void);
+bool mcc_content_is_map_open(void);
 
 /* port: unified map source selector (Standard Xbox, MCC v13, Custom/Vista mods) */
 enum e_oh2_map_source_mode
@@ -93,6 +94,8 @@ bool mcc_content_has_map(char const *scenario_or_short_name);
 
 /* Decodes/reads raw pixel data for an MCC-registered bitmap_data from textures.dat (zlib). */
 bool mcc_content_has_bitmap_resource(void const *bitmap_data_ptr);
+bool mcc_content_get_bitmap_resource_dims(void const *bitmap_data_ptr, int *out_w, int *out_h);
+float mcc_content_get_hud_bitmap_scale(void const *bitmap_data_ptr);
 bool mcc_content_read_bitmap_pixels(void const *bitmap_data_ptr, void *out_buf, size_t out_cap, size_t *out_written);
 
 /* Raw textures.dat / sounds_*.dat readers for M3 textures and M5 audio. */
@@ -628,6 +631,12 @@ static inline bool mcc_content_is_new_hud_bitmap_tag(char const *tag_name)
 		if (a != k_prefix[i]) return false;
 	}
 	return true;
+}
+
+/* port: MCC nhdt fullscreen_offset values are authored at 2x Xbox resolution while half/quarterscreen stay 1x. */
+static inline float mcc_hud_fullscreen_offset_scale(bool mcc_map_open)
+{
+	return mcc_map_open ? 0.5f : 1.0f;
 }
 
 /* port: installed MCC multiplayer & DLC map enumeration for SELECT MAP - MCC */

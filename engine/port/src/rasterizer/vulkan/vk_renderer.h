@@ -224,6 +224,7 @@ struct vk_ui_quad_cmd
 	bool wrap0;
 	bool wrap1;
 	bool is_text;
+	bool ignore_pillarbox;
 };
 
 bool vk_renderer_init(void);
@@ -231,6 +232,7 @@ bool vk_renderer_is_initialized(void);
 void vk_renderer_begin_frame(void);
 void vk_renderer_set_clear_color(float r, float g, float b);
 void vk_renderer_set_postprocess(vk_postprocess_params const *params);
+void vk_renderer_set_ui_pillarbox(bool enabled);
 void vk_renderer_submit_2d_quad(vk_ui_quad_cmd const *cmd);
 void vk_renderer_begin_world_view(vk_world_draw_params const *cam_params, float const vp_norm[4], float const clear_rgb[3], vk_dyn_light const *dyn_lights, uint32_t dyn_light_count);
 void vk_renderer_set_world_shadow(float const light_view_proj[16], float darkening, float bias);
@@ -350,6 +352,22 @@ static inline void vk_clamp_window_rect_to_work_area(
 	*out_y = work_top + (work_h - *io_h) / 2;
 	if (*out_x < work_left) *out_x = work_left;
 	if (*out_y < work_top) *out_y = work_top;
+}
+
+/* Computes normalized [x0, y0, x1, y1] 4:3 pillarbox rect inside a widescreen swapchain (or [0,0,1,1] if <= 4:3). */
+static inline void vk_compute_4x3_pillarbox_norm(uint32_t sw, uint32_t sh, float out_norm[4])
+{
+	out_norm[0] = 0.0f; out_norm[1] = 0.0f; out_norm[2] = 1.0f; out_norm[3] = 1.0f;
+	if (sw == 0 || sh == 0) return;
+	float aspect = (float)sw / (float)sh;
+	float const target = 4.0f / 3.0f;
+	if (aspect > target * 1.01f)
+	{
+		float wn = target / aspect;
+		float x0 = 0.5f * (1.0f - wn);
+		out_norm[0] = x0;
+		out_norm[2] = 1.0f - x0;
+	}
 }
 
 /* Switches between borderless fullscreen and centered windowed mode live (Alt+Enter / F10). */

@@ -231,6 +231,9 @@ void c_game_statborg::reset_player_stat(long player_index, long statistic)
 
 	match_assert(THIS_FILE, 289, absolute_player_index>=0 && absolute_player_index<k_maximum_multiplayer_players);
 	match_assert(THIS_FILE, 290, statistic>=0 && statistic<k_statborg_entry_total_stat_count);
+#ifdef OPENH2_NATIVE
+	if (absolute_player_index < 0 || absolute_player_index >= k_maximum_multiplayer_players || statistic < 0 || statistic >= k_statborg_entry_total_stat_count) return;
+#endif
 
 	m_player_stats[absolute_player_index].stats[statistic] = 0;
 	simulation_action_game_statborg_update(FLAG(absolute_player_index + _simulation_game_statborg_update_first_player_bit));
@@ -242,6 +245,9 @@ void c_game_statborg::player_stat_max_candidate(long player_index, long statisti
 
 	match_assert(THIS_FILE, 304, absolute_player_index>=0 && absolute_player_index<k_maximum_multiplayer_players);
 	match_assert(THIS_FILE, 305, statistic>=0 && statistic<k_statborg_entry_total_stat_count);
+#ifdef OPENH2_NATIVE
+	if (absolute_player_index < 0 || absolute_player_index >= k_maximum_multiplayer_players || statistic < 0 || statistic >= k_statborg_entry_total_stat_count) return;
+#endif
 
 	new_max = PIN(new_max, k_stat_minimum_value, k_stat_maximum_value);
 	if (m_player_stats[absolute_player_index].stats[statistic] < new_max)
@@ -267,6 +273,9 @@ void c_game_statborg::adjust_player_stat(long player_index, long statistic, shor
 
 	match_assert(THIS_FILE, 340, absolute_player_index>=0 && absolute_player_index<k_maximum_multiplayer_players);
 	match_assert(THIS_FILE, 341, statistic>=0 && statistic<k_statborg_entry_total_stat_count);
+#ifdef OPENH2_NATIVE
+	if (absolute_player_index < 0 || absolute_player_index >= k_maximum_multiplayer_players || statistic < 0 || statistic >= k_statborg_entry_total_stat_count) return;
+#endif
 
 	m_player_stats[absolute_player_index].stats[statistic] = PIN(m_player_stats[absolute_player_index].stats[statistic] + adjustment, k_stat_minimum_value, k_stat_maximum_value);
 	simulation_action_game_statborg_update(FLAG(absolute_player_index + _simulation_game_statborg_update_first_player_bit));
@@ -293,6 +302,9 @@ short c_game_statborg::get_player_stat(long player_index, long statistic)
 
 	match_assert(THIS_FILE, 373, absolute_player_index>=0 && absolute_player_index<k_maximum_multiplayer_players);
 	match_assert(THIS_FILE, 374, statistic>=0 && statistic<k_statborg_entry_total_stat_count);
+#ifdef OPENH2_NATIVE
+	if (absolute_player_index < 0 || absolute_player_index >= k_maximum_multiplayer_players || statistic < 0 || statistic >= k_statborg_entry_total_stat_count) return 0;
+#endif
 
 	return m_player_stats[absolute_player_index].stats[statistic];
 }
@@ -301,6 +313,9 @@ void c_game_statborg::reset_team_stat(long team_index, long statistic)
 {
 	match_assert(THIS_FILE, 383, team_index>=0 && team_index<k_multiplayer_team_count);
 	match_assert(THIS_FILE, 384, statistic>=0 && statistic<k_statborg_entry_total_stat_count);
+#ifdef OPENH2_NATIVE
+	if (team_index < 0 || team_index >= k_multiplayer_team_count || statistic < 0 || statistic >= k_statborg_entry_total_stat_count) return;
+#endif
 
 	m_team_stats[team_index].stats[statistic] = 0;
 	simulation_action_game_statborg_update(FLAG(team_index + _simulation_game_statborg_update_first_team_bit));
@@ -310,6 +325,9 @@ void c_game_statborg::team_stat_max_candidate(long team_index, long statistic, s
 {
 	match_assert(THIS_FILE, 395, team_index>=0 && team_index<k_multiplayer_team_count);
 	match_assert(THIS_FILE, 396, statistic>=0 && statistic<k_statborg_entry_total_stat_count);
+#ifdef OPENH2_NATIVE
+	if (team_index < 0 || team_index >= k_multiplayer_team_count || statistic < 0 || statistic >= k_statborg_entry_total_stat_count) return;
+#endif
 
 	new_max = PIN(new_max, k_stat_minimum_value, k_stat_maximum_value);
 	if (m_team_stats[team_index].stats[statistic] < new_max)
@@ -323,6 +341,9 @@ void c_game_statborg::adjust_team_stat(long team_index, long statistic, short ad
 {
 	match_assert(THIS_FILE, 416, team_index>=0 && team_index<k_multiplayer_team_count);
 	match_assert(THIS_FILE, 417, statistic>=0 && statistic<k_statborg_entry_total_stat_count);
+#ifdef OPENH2_NATIVE
+	if (team_index < 0 || team_index >= k_multiplayer_team_count || statistic < 0 || statistic >= k_statborg_entry_total_stat_count) return;
+#endif
 
 	m_team_stats[team_index].stats[statistic] = PIN(m_team_stats[team_index].stats[statistic] + adjustment, k_stat_minimum_value, k_stat_maximum_value);
 	simulation_action_game_statborg_update(FLAG(team_index + _simulation_game_statborg_update_first_team_bit));

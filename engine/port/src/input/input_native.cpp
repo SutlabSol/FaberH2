@@ -547,7 +547,7 @@ void input_update(void)
 	if (!g_xinput_connected[0] || pad0_idle)
 	{
 		gamepad_state *gp = &g_gamepads[0];
-		if (browser_open || (!headless && !g_window_focused && !(pcfg && (pcfg->test_menu || pcfg->test_walk || pcfg->test_grenade || pcfg->test_fire))))
+		if (browser_open || (!headless && !g_window_focused && !(pcfg && (pcfg->test_menu || pcfg->test_walk || pcfg->test_grenade || pcfg->test_fire || pcfg->bench_vehicles_path[0] != '\0'))))
 		{
 			memset(gp, 0, sizeof(*gp));
 			g_raw_look_dx = g_raw_look_dy = 0;
@@ -660,11 +660,38 @@ void input_update(void)
 				else if (s_scr_frames == 105 && s_mm_step == 1) { dn_down = true; s_mm_step = 2; }
 				else if (s_scr_frames == 130 && s_mm_step == 2) { a_down = true; s_mm_step = 3; }
 			}
+			else if (scr == (int)_screen_4way_signin && !has_dlg)
+			{
+				if (s_scr_frames == 40) a_down = true;
+			}
+		}
+		bool bench_override = false;
+		short bench_rx = 0, bench_ry = 0;
+		if (pcfg && pcfg->bench_vehicles_path[0] != '\0')
+		{
+			short blx = 0, bly = 0, brx = 0, bry = 0;
+			bool blt = false, brt = false, ba = false;
+			if (oh2_bench_vehicles_get_input(&blx, &bly, &brx, &bry, &blt, &brt, &ba))
+			{
+				lx = blx;
+				ly = bly;
+				ltrig = blt;
+				rtrig = brt;
+				a_down = ba;
+				bench_rx = brx;
+				bench_ry = bry;
+				bench_override = true;
+			}
 		}
 		gp->sticks[_gamepad_stick_left].x = lx;
 		gp->sticks[_gamepad_stick_left].y = ly;
 
-		if (pcfg && pcfg->raw_mouse_aim)
+		if (bench_override)
+		{
+			gp->sticks[_gamepad_stick_right].x = bench_rx;
+			gp->sticks[_gamepad_stick_right].y = bench_ry;
+		}
+		else if (pcfg && pcfg->raw_mouse_aim)
 		{
 			/* Direct raw mouse look is injected in player_control_build_action(). */
 			gp->sticks[_gamepad_stick_right].x = 0;

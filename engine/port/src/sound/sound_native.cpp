@@ -59,7 +59,7 @@ enum
 	k_wma_cache_size = 32,
 	k_opus_cache_size = 256,
 	k_wma_job_queue_max = 32,
-	k_opus_sync_max_bytes = 65536
+	k_opus_sync_max_bytes = 8192 /* port: offload Opus chunks > 8 KB to async worker to avoid main-thread stalls */
 };
 
 static const CLSID k_clsid_ms_opus_decoder = {
@@ -2666,7 +2666,7 @@ void platform_sound_source_queue_sound(long source_index, s_sound_permutation_ch
 	}
 
 	s_mcc_sound_chunk_info mcc_info = {};
-	bool has_mcc_info = mcc_content_is_active() && mcc_content_get_sound_chunk_info(sound->file_offset, &mcc_info);
+	bool has_mcc_info = mcc_content_is_map_open() && mcc_content_get_sound_chunk_info(sound->file_offset, &mcc_info);
 
 	s_native_sound_chunk_slot slot;
 	slot.clear_unlocked();

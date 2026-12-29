@@ -13,6 +13,10 @@
 #include "models/render_model_definitions.h"
 #include "objects/objects.h"
 #include "objects/scenery.h"
+#ifdef OPENH2_NATIVE
+/* port: PR #106 — validate scenery placement and MOPP index (non-throwing). */
+#include "cache/cache_file_tag_blocks.h"
+#endif
 #include "objects/scenery_definitions.h"
 #include "physics/collision_model_definitions.h"
 #include "physics/havok.h"
@@ -358,9 +362,20 @@ long scenery_get_mopp_index(long scenery_index)
 
 	if (scenery->object.scenario_datum_index != NONE)
 	{
+#ifdef OPENH2_NATIVE
+		/* port: PR #106 — fail closed to NONE if placement or MOPP index is out of range. */
+		tag_block const &placements = global_scenario_get()->scenery;
+		if (!VALID_INDEX(scenery->object.scenario_datum_index, placements.count) ||
+			!cache_file_tag_block_valid<s_scenario_scenery>(placements))
+			return NONE;
+#endif
 		s_scenario_scenery const *scenario_scenery = TAG_BLOCK_GET_ELEMENT(&global_scenario_get()->scenery, scenery->object.scenario_datum_index, s_scenario_scenery);
 
 		scenery_mopp_index = scenario_scenery->scenery.havok_mopp_index - 1;
+#ifdef OPENH2_NATIVE
+		if (scenery_mopp_index != NONE && !VALID_INDEX(scenery_mopp_index, placements.count))
+			return NONE;
+#endif
 	}
 
 	return scenery_mopp_index;

@@ -204,6 +204,13 @@ void render_model_build_skinning(long object_index, long render_model_index, rea
 
 		match_assert(THIS_FILE, 266, fabsf(node_weight_sum - 1.0f)<_real_epsilon);
 		match_assert(THIS_FILE, 267, base_node_matrix_count<NUMBEROF(skinning->matrices));
+#ifdef OPENH2_NATIVE
+		/* port: guard base_node_matrices/skinning->matrices capacity against over-capacity compound nodes. */
+		if (base_node_matrix_count >= (long)NUMBEROF(skinning->matrices))
+		{
+			break;
+		}
+#endif
 
 		base_node_matrices[base_node_matrix_count++] = matrix;
 	}
@@ -236,6 +243,12 @@ void render_model_build_skinning(long object_index, long render_model_index, rea
 					long node_index = node_map[node_map_index];
 
 					match_assert(THIS_FILE, 372, base_node_matrix_count<NUMBEROF(skinning->matrices));
+#ifdef OPENH2_NATIVE
+					if (base_node_matrix_count >= (long)NUMBEROF(skinning->matrices))
+					{
+						break;
+					}
+#endif
 
 					skinning->matrices[base_node_matrix_count++] = base_node_matrices[node_index];
 				}

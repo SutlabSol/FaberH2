@@ -1067,6 +1067,11 @@ static long effect_update_particle_system(long effect_index, long particle_syste
 	c_particle_system *particle_system = c_particle_system::get(particle_system_index);
 	long next_particle_system_index = particle_system->get_next_sibling();
 	c_particle_system_definition const *particle_system_definition = particle_system->get_particle_system_definition();
+#ifdef OPENH2_NATIVE
+	/* port: PR #114 — skip unattached particle system cleanly. */
+	if (particle_system_definition->get_location_index() == NONE)
+		return next_particle_system_index;
+#endif
 	long location_datum_index = effect->location_datum_indices[particle_system_definition->get_location_index()];
 
 	s_particle_system_pulse pulse;
@@ -3235,6 +3240,11 @@ bool effect_update_attached_sound(long effect_index, real_point3d *out_position,
 	if (effect != NULL)
 	{
 		effect_definition const *effect_definition = (::effect_definition *)tag_get(EFFECT_DEFINITION_TAG, effect->definition_index);
+#ifdef OPENH2_NATIVE
+		/* port: PR #114 — skip sound with out-of-range location index. */
+		if (!VALID_INDEX(effect_definition->looping_sound_location_index, effect_definition->locations.count))
+			return false;
+#endif
 		long location_datum_index = effect->location_datum_indices[effect_definition->looping_sound_location_index];
 		effect_location_datum *location = effect_location_get_next_instance(effect, &location_datum_index, _effect_camera_mode_both);
 

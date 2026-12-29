@@ -467,13 +467,13 @@ bool animation_graph_nodes_valid(c_model_animation_graph const *graph, long size
 	/* MCC's original tag instance size can be 0xAC (16B shorter than Xbox's 0xBC header),
 	 * even though mcc_content allocates a full zero-padded 0xBC header in the arena. */
 	if (!graph || (unsigned long)graph % alignof(c_model_animation_graph) ||
-		(!mcc_content_is_active() && size < (long)sizeof(*graph)))
+		(!mcc_content_is_map_open() && size < (long)sizeof(*graph)))
 		return false;
 
 	tag_block const &nodes = graph->resources.node_list;
 	if (!nodes.count)
 		return true;
-	if (mcc_content_is_active())
+	if (mcc_content_is_map_open())
 	{
 		if (nodes.count < 0 || nodes.count > MAXIMUM_NODES_PER_MODEL ||
 			!cache_file_tag_block_valid<animation_graph_node>(nodes))
@@ -1238,12 +1238,25 @@ void c_model_animation_graph::node_matrices_from_orientations(real_matrix4x3 *no
 
 			if (node->next_sibling_node_index != NONE)
 			{
+#ifdef OPENH2_NATIVE
+				/* port: guard node_stack queue write index against exceeding MAXIMUM_NODES_PER_MODEL. */
+				if (write_index >= MAXIMUM_NODES_PER_MODEL)
+				{
+					break;
+				}
+#endif
 				match_assert(THIS_FILE, 4268, write_index<MAXIMUM_NODES_PER_MODEL);
 				node_stack[write_index++] = node->next_sibling_node_index;
 			}
 
 			if (node->first_child_node_index != NONE)
 			{
+#ifdef OPENH2_NATIVE
+				if (write_index >= MAXIMUM_NODES_PER_MODEL)
+				{
+					break;
+				}
+#endif
 				match_assert(THIS_FILE, 4274, write_index<MAXIMUM_NODES_PER_MODEL);
 				node_stack[write_index++] = node->first_child_node_index;
 			}
@@ -1294,12 +1307,25 @@ void c_model_animation_graph::node_matrices_from_orientations_with_reparenting(r
 
 			if (node->next_sibling_node_index != NONE)
 			{
+#ifdef OPENH2_NATIVE
+				/* port: guard node_stack queue write index against exceeding MAXIMUM_NODES_PER_MODEL. */
+				if (write_index >= MAXIMUM_NODES_PER_MODEL)
+				{
+					break;
+				}
+#endif
 				match_assert(THIS_FILE, 4342, write_index<MAXIMUM_NODES_PER_MODEL);
 				node_stack[write_index++] = node->next_sibling_node_index;
 			}
 
 			if (node->first_child_node_index != NONE)
 			{
+#ifdef OPENH2_NATIVE
+				if (write_index >= MAXIMUM_NODES_PER_MODEL)
+				{
+					break;
+				}
+#endif
 				match_assert(THIS_FILE, 4348, write_index<MAXIMUM_NODES_PER_MODEL);
 				node_stack[write_index++] = node->first_child_node_index;
 			}

@@ -887,6 +887,16 @@ void c_list_widget::restore_focused_list_item_by_datum_index(long datum_index)
 
 	if (focused_item != NULL)
 	{
+#ifdef OPENH2_NATIVE
+		/* port: clear stale focus on sibling list items so no ghost selector stays stuck */
+		for (c_user_interface_widget *sib = get_children(); sib != NULL; sib = sib->get_next())
+		{
+			if (sib != focused_item && sib->has_focus())
+			{
+				sib->set_focus(false);
+			}
+		}
+#endif
 		transfer_focus_to_child(focused_item);
 		set_focused_item_index(datum_index);
 	}

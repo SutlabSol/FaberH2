@@ -868,6 +868,13 @@ namespace network_team_picker
 			for (long player_index = 0; player_index < in_player_count; player_index++)
 			{
 				long player_team_index = player_teams[player_index];
+#ifdef OPENH2_NATIVE
+				/* port: guard team_sizes stack array against out-of-range player_team_index. */
+				if (player_team_index < 0 || player_team_index >= (long)NUMBEROF(team_sizes))
+				{
+					return false;
+				}
+#endif
 				match_assert(THIS_FILE, 1216, player_team_index>=0&&player_team_index<in_team_count);
 				team_sizes[player_team_index]++;
 			}
@@ -913,6 +920,14 @@ namespace network_team_picker
 		long squad_count = 0;
 		long new_player_squads[k_maximum_player_count];
 
+#ifdef OPENH2_NATIVE
+		/* port: fail closed if player counts exceed new_player_squads stack array. */
+		if (in_player_count < 0 || in_player_count > (long)NUMBEROF(new_player_squads) ||
+			new_player_count < in_player_count || new_player_count > (long)NUMBEROF(new_player_squads))
+		{
+			return false;
+		}
+#endif
 		for (long player_index = 0; player_index < in_player_count; player_index++)
 		{
 			long player_squad_index = in_player_squads[player_index];

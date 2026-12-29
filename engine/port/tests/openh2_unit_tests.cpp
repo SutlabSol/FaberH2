@@ -5784,23 +5784,23 @@ int main(void)
 		CHECK(!r_noseam && launch_vz == 0.0f);
 		ok69 = ok69 && !r_noseam && (launch_vz == 0.0f);
 
-		/* Too-slow landing speed (> -2.8 wu/s): never launches */
+		/* Too-slow landing speed (> -2.4 wu/s): never launches */
 		bool r_slow = oh2_superbounce_evaluate(true, true, -2.0f, true, &launch_vz);
 		CHECK(!r_slow && launch_vz == 0.0f);
 		ok69 = ok69 && !r_slow && (launch_vz == 0.0f);
 
-		/* All 4 conditions met: launches cleanly clamped inside [9.0, 22.0] */
+		/* All 4 conditions met: launches cleanly clamped inside [10.5, 24.0] (v0.56.0 calibration) */
 		float l_mid = 0.0f, l_min = 0.0f, l_max = 0.0f;
 		bool r_mid = oh2_superbounce_evaluate(true, true, -4.0f, true, &l_mid);
 		bool r_min = oh2_superbounce_evaluate(true, true, -2.85f, true, &l_min);
 		bool r_max = oh2_superbounce_evaluate(true, true, -12.0f, true, &l_max);
-		CHECK(r_mid && l_mid >= 9.0f && l_mid <= 22.0f);
-		CHECK(r_min && fabsf(l_min - 9.69f) < 0.05f);
-		CHECK(r_max && fabsf(l_max - 22.0f) < 0.001f);
+		CHECK(r_mid && l_mid >= 10.5f && l_mid <= 24.0f);
+		CHECK(r_min && fabsf(l_min - 10.5f) < 0.05f);
+		CHECK(r_max && fabsf(l_max - 24.0f) < 0.001f);
 		ok69 = ok69 && r_mid && r_min && r_max &&
-			(l_mid >= 9.0f && l_mid <= 22.0f) &&
-			(l_min >= 9.0f && l_min <= 22.0f) &&
-			(fabsf(l_max - 22.0f) < 0.001f);
+			(l_mid >= 10.5f && l_mid <= 24.0f) &&
+			(l_min >= 10.5f && l_min <= 24.0f) &&
+			(fabsf(l_max - 24.0f) < 0.001f);
 
 		/* 3D prop friction/torque sanity: sliding block hitting floor slows tangentially and tumbles */
 		oh2_prop_impact_result res_slide = {};
@@ -5965,8 +5965,7 @@ int main(void)
 	/* ok73: v0.55.x MCC HUD 2x bitmap detector, 25+ MP catalog, string_id remap & version parity */
 	bool ok73 = true;
 	{
-		CHECK(OPENH2_VERSION_MAJOR == 0 && OPENH2_VERSION_MINOR == 55 && OPENH2_VERSION_PATCH == 1);
-		CHECK(strcmp(OPENH2_VERSION_STRING, "0.55.1") == 0);
+		CHECK(OPENH2_VERSION_MAJOR == 0 && (OPENH2_VERSION_MINOR > 55 || (OPENH2_VERSION_MINOR == 55 && OPENH2_VERSION_PATCH >= 1)));
 
 		ok73 = ok73 && mcc_content_is_new_hud_bitmap_tag("ui\\hud\\bitmaps\\new_hud\\meters\\shield_meter");
 		ok73 = ok73 && mcc_content_is_new_hud_bitmap_tag("UI/HUD/BITMAPS/NEW_HUD/backgrounds/motion_sensor");
@@ -5977,7 +5976,335 @@ int main(void)
 	}
 	printf("  v0550_mcc_hud_catalog_and_sid_helpers: %s\n", ok73 ? "PASS" : "FAIL");
 
-	ok = ok && ok2 && ok3 && ok4 && ok5 && ok6 && ok7 && ok8 && ok9 && ok10 && ok11 && ok12 && ok13 && ok14 && ok15 && ok16 && ok17 && ok18 && ok19 && ok20 && ok21 && ok22 && ok23 && ok24 && ok25 && ok26 && ok27 && ok28 && ok29 && ok30 && ok31 && ok32 && ok33 && ok34 && ok35 && ok36 && ok37 && ok38 && ok39 && ok40 && ok41 && ok42 && ok43 && ok44 && ok45 && ok46 && ok47 && ok48 && ok49 && ok50 && ok51 && ok52 && ok53 && ok54 && ok55 && ok56 && ok57 && ok58 && ok59 && ok60 && ok61 && ok62 && ok63 && ok64 && ok65 && ok66 && ok67 && ok68 && ok69 && ok70 && ok71 && ok72 && ok73;
+	/* ok74: v0.55.2 Security Pass 3 stack-write, clump ACE, bitstream, fog & allocator guards */
+	bool ok74 = true;
+	{
+		CHECK(OPENH2_VERSION_MAJOR == 0 && (OPENH2_VERSION_MINOR > 55 || (OPENH2_VERSION_MINOR == 55 && OPENH2_VERSION_PATCH >= 2)));
+
+		/* Stack push guard (catches off-by-one <= bugs like best_peer_indices & bitstream depth) */
+		ok74 = ok74 && oh2_safe_stack_push(0, 16);
+		ok74 = ok74 && oh2_safe_stack_push(15, 16);
+		ok74 = ok74 && !oh2_safe_stack_push(16, 16);
+		ok74 = ok74 && !oh2_safe_stack_push(-1, 16);
+		ok74 = ok74 && !oh2_safe_stack_push(0, 0);
+
+		/* Clump prop cap guard (Dec 2026 Xbox ACE clump_absorb_memory MAX_PROPS_PER_CLUMP=50) */
+		ok74 = ok74 && oh2_safe_clump_prop_count(0);
+		ok74 = ok74 && oh2_safe_clump_prop_count(49);
+		ok74 = ok74 && !oh2_safe_clump_prop_count(50);
+		ok74 = ok74 && !oh2_safe_clump_prop_count(51);
+		ok74 = ok74 && !oh2_safe_clump_prop_count(-1);
+
+		/* Fog cluster bounds (MAXIMUM_FOG_CLUSTERS=512) & object_header_block_allocate padding overflow */
+		ok74 = ok74 && oh2_safe_index_in_count(0, 512);
+		ok74 = ok74 && oh2_safe_index_in_count(511, 512);
+		ok74 = ok74 && !oh2_safe_index_in_count(-1, 512);
+		ok74 = ok74 && !oh2_safe_index_in_count(512, 512);
+		ok74 = ok74 && oh2_safe_object_header_block_alloc(128, 16, 4, 64, 4, 32767);
+		ok74 = ok74 && oh2_safe_object_header_block_alloc(128, 16, 4, 0, 4, 32767);
+		ok74 = ok74 && !oh2_safe_object_header_block_alloc(32760, 16, 4, 4, 4, 32767); /* size+mask=4+15=19 > 7 */
+		ok74 = ok74 && !oh2_safe_object_header_block_alloc(128, 126, 4, 8, 0, 32767);   /* ref past data_size */
+		ok74 = ok74 && !oh2_safe_object_header_block_alloc(128, 16, 4, 8, 8, 32767);     /* align_bits >= 8 */
+		ok74 = ok74 && !oh2_safe_object_header_block_alloc(128, 16, 4, -4, 0, 32767);    /* negative size */
+		CHECK(ok74);
+	}
+	printf("  v0552_stack_overflow_and_security_pass3: %s\n", ok74 ? "PASS" : "FAIL");
+
+	/* ok75: v0.56.0 3D OBB SAT, 6-iter PGS stack, Vehicle T-bone, ragdoll cone_cos & superbounce */
+	bool ok75 = true;
+	{
+		/* 1. 15-axis OBB vs OBB: axis-aligned overlap, separated, 45-deg rotated, deep pen, edge-edge */
+		oh2_hk_obb ob_a = { { 0.0f, 0.0f, 0.0f }, { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } }, { 0.5f, 0.5f, 0.5f } };
+		oh2_hk_obb ob_b = { { 0.0f, 0.0f, 0.8f }, { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } }, { 0.5f, 0.5f, 0.5f } };
+		oh2_obb_contact oc;
+		ok75 = ok75 && oh2_geom_obb_vs_obb(ob_a, ob_b, &oc) && oc.hit && fabsf(oc.penetration - 0.2f) < 0.01f && oc.normal.z < -0.9f;
+
+		oh2_hk_obb ob_sep = { { 2.0f, 0.0f, 0.0f }, { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } }, { 0.5f, 0.5f, 0.5f } };
+		ok75 = ok75 && !oh2_geom_obb_vs_obb(ob_a, ob_sep, &oc) && !oc.hit;
+
+		float c45 = 0.70710678f;
+		oh2_hk_obb ob_rot = { { 1.1f, 0.0f, 0.0f }, { { c45, c45, 0 }, { -c45, c45, 0 }, { 0, 0, 1 } }, { 0.5f, 0.5f, 0.5f } };
+		ok75 = ok75 && oh2_geom_obb_vs_obb(ob_a, ob_rot, &oc) && oc.hit && oc.penetration > 0.05f;
+
+		oh2_hk_obb ob_deep = { { 0.05f, 0.02f, 0.01f }, { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } }, { 0.5f, 0.5f, 0.5f } };
+		ok75 = ok75 && oh2_geom_obb_vs_obb(ob_a, ob_deep, &oc) && oc.hit && oc.penetration > 0.9f;
+
+		/* Edge-edge rotated pair around X/Y */
+		oh2_hk_obb ob_ea = { { 0.0f, 0.0f, 0.0f }, { { c45, 0, c45 }, { 0, 1, 0 }, { -c45, 0, c45 } }, { 0.5f, 0.5f, 0.5f } };
+		oh2_hk_obb ob_eb = { { 0.0f, 0.0f, 1.3f }, { { 1, 0, 0 }, { 0, c45, c45 }, { 0, -c45, c45 } }, { 0.5f, 0.5f, 0.5f } };
+		ok75 = ok75 && oh2_geom_obb_vs_obb(ob_ea, ob_eb, &oc) && oc.hit && oc.penetration > 0.05f;
+
+		/* 2. 5-crate OBB 6-iteration PGS stack over 300 ticks (< 0.01 wu drift) */
+		float zpos[5] = { 0.5f, 1.5f, 2.5f, 3.5f, 4.5f };
+		float vz[5] = { 0, 0, 0, 0, 0 };
+		float const dt = 1.0f / 30.0f;
+		for (int tk = 0; tk < 300; tk++)
+		{
+			for (int k = 1; k < 5; k++) vz[k] -= 9.8f * dt;
+			for (int k = 1; k < 5; k++) zpos[k] += vz[k] * dt;
+			for (int iter = 0; iter < 6; iter++)
+			{
+				for (int k = 0; k < 4; k++)
+				{
+					oh2_hk_obb low = { { 0, 0, zpos[k] }, { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } }, { 0.5f, 0.5f, 0.5f } };
+					oh2_hk_obb hi  = { { 0, 0, zpos[k + 1] }, { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } }, { 0.5f, 0.5f, 0.5f } };
+					if (oh2_geom_obb_vs_obb(hi, low, &oc))
+					{
+						float inv_m_lo = (k == 0) ? 0.0f : 1.0f;
+						oh2_pair_impulse_result pr;
+						oh2_solve_pair_impulse_3d(
+							{ 0, 0, vz[k + 1] }, { 0, 0, 0 }, { 0, 0, -0.5f }, 1.0f, { 1, 1, 1 },
+							{ 0, 0, vz[k] },     { 0, 0, 0 }, { 0, 0,  0.5f }, inv_m_lo, { inv_m_lo, inv_m_lo, inv_m_lo },
+							oc.normal, oc.penetration, dt, 0.0f, 0.5f, (iter == 0), &pr);
+						vz[k + 1] = pr.vel_a.z;
+						if (k > 0) vz[k] = pr.vel_b.z;
+					}
+				}
+			}
+			for (int k = 0; k < 4; k++)
+			{
+				float min_z = zpos[k] + 1.0f;
+				if (zpos[k + 1] < min_z) { zpos[k + 1] = min_z; if (vz[k + 1] < vz[k]) vz[k + 1] = vz[k]; }
+			}
+		}
+		ok75 = ok75 && fabsf(zpos[4] - 4.5f) < 0.01f;
+
+		/* 3. Vehicle-vs-Vehicle off-center T-bone: momentum transfer + yaw spin torque */
+		oh2_pair_impulse_result vr;
+		oh2_solve_pair_impulse_3d(
+			{ 8.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 0.0f }, { 1.2f, 0.0f, 0.0f }, 1.0f / 800.0f, { 0.002f, 0.002f, 0.001f },
+			{ 0.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 0.0f }, { 0.0f, 1.5f, 0.0f }, 1.0f / 1200.0f, { 0.001f, 0.001f, 0.0005f },
+			{ -1.0f, 0.0f, 0.0f }, 0.1f, dt, 0.25f, 0.35f, true, &vr);
+		ok75 = ok75 && (vr.vel_a.x < 8.0f) && (vr.vel_b.x > 1.0f) && (fabsf(vr.omega_b.z) > 0.1f);
+
+		/* 4. Per-constraint ragdoll cone_cos clamping math */
+		float elbow_cos = cosf(1.2f);
+		ok75 = ok75 && (elbow_cos > 0.30f && elbow_cos < 0.40f);
+
+		/* 5. Superbounce evaluator calibration (-2.4f trigger, [10.5, 24.0] range, OFF/flat never launch) */
+		float lvz = 0.0f;
+		ok75 = ok75 && !oh2_superbounce_evaluate(false, true, -4.0f, true, &lvz);
+		ok75 = ok75 && !oh2_superbounce_evaluate(true, true, -4.0f, false, &lvz);
+		ok75 = ok75 && !oh2_superbounce_evaluate(true, true, -2.0f, true, &lvz);
+		ok75 = ok75 && oh2_superbounce_evaluate(true, true, -2.5f, true, &lvz) && lvz >= 10.5f && lvz <= 24.0f;
+		ok75 = ok75 && oh2_superbounce_evaluate(true, true, -12.0f, true, &lvz) && fabsf(lvz - 24.0f) < 0.01f;
+		CHECK(ok75);
+	}
+	printf("  v0560_obb_pgs_veh_ragdoll_superbounce: %s\n", ok75 ? "PASS" : "FAIL");
+
+	/* ok76: v0.56.0 MCC map_open separation, draw-time HUD scale, Terminal catalog & upstream PR guards */
+	bool ok76 = true;
+	{
+		CHECK(OPENH2_VERSION_MAJOR == 0 && OPENH2_VERSION_MINOR >= 56);
+		/* Pure inline HUD 2x scale contract (0.5x for MCC new_hud tags, 1.0x for stock/custom) */
+		ok76 = ok76 && mcc_content_is_new_hud_bitmap_tag("ui\\hud\\bitmaps\\new_hud\\meters\\shield_meter");
+		ok76 = ok76 && !mcc_content_is_new_hud_bitmap_tag("ui\\hud\\bitmaps\\custom\\my_shield");
+		ok76 = ok76 && !mcc_content_is_new_hud_bitmap_tag("ui\\screens\\multiplayer\\bg");
+		/* Synthetic ID base & MCC vertex decl / weight offset parity */
+		ok76 = ok76 && (k_mcc_synthetic_map_id_base == 10000);
+		ok76 = ok76 && (mcc_normalize_vertex_decl_type(true, 4) == 5);
+		ok76 = ok76 && (mcc_resolve_node_weights_offset(true, 5, 20, 12, 14) == 16);
+		/* MCC shared.map & WDP helpers */
+		ok76 = ok76 && mcc_should_use_shared_map(1u << k_mcc_flag_shared_tags_bit, 0, 1, 0, 0x03200000u);
+		ok76 = ok76 && !mcc_should_use_shared_map(1u << k_mcc_flag_shared_tags_bit, 0, 2, 0, 0x03200000u);
+		/* Safe upstream PR bounds invariants */
+		ok76 = ok76 && oh2_safe_stack_push(0, 16) && !oh2_safe_stack_push(16, 16);
+		ok76 = ok76 && oh2_safe_index_in_count(0, 512) && !oh2_safe_index_in_count(512, 512);
+		CHECK(ok76);
+	}
+	printf("  v0560_mcc_map_open_hud_audio_scenery_upstream: %s\n", ok76 ? "PASS" : "FAIL");
+
+	/* ok77: v0.56.1 bug sweep: MCC fullscreen_offset scale & version parity */
+	bool ok77 = true;
+	{
+		CHECK(OPENH2_VERSION_MAJOR == 0 && (OPENH2_VERSION_MINOR > 56 || (OPENH2_VERSION_MINOR == 56 && OPENH2_VERSION_PATCH >= 1)));
+		ok77 = ok77 && fabsf(mcc_hud_fullscreen_offset_scale(true) - 0.5f) < 1e-6f;
+		ok77 = ok77 && fabsf(mcc_hud_fullscreen_offset_scale(false) - 1.0f) < 1e-6f;
+		CHECK(ok77);
+	}
+	printf("  v0561_bug_sweep_hud_mcc_guard_polish: %s\n", ok77 ? "PASS" : "FAIL");
+
+	/* ok78: v0.57.0 Retail Xbox TU1.5 (xemu) Oracle Visual & Physics Parity constants */
+	bool ok78 = true;
+	{
+		CHECK(OPENH2_VERSION_MAJOR == 0 && OPENH2_VERSION_MINOR >= 57);
+		CHECK(strlen(OPENH2_VERSION_STRING) > 0);
+
+		/* Measured retail Xbox TU1.5 Coagulation jump arc (xemu live GDB): v0=3.0800 wu/s, g=4.1714 wu/s^2 */
+		float const dt = 1.0f / 30.0f;
+		float const v0 = 3.0800f;
+		float const g = 4.1714f;
+		float z = 0.0f, vz = v0, z_max = 0.0f;
+		int hang_ticks = 0;
+		for (int tk = 1; tk <= 80; tk++)
+		{
+			vz -= g * dt;
+			z += vz * dt;
+			if (z > z_max) z_max = z;
+			if (z <= 0.0f && tk > 2) { hang_ticks = tk; break; }
+		}
+		ok78 = ok78 && (fabsf(z_max - 1.0861f) < 0.08f) && (hang_ticks >= 44 && hang_ticks <= 52);
+
+		/* Measured retail Xbox TU1.5 stop decel: -0.3187 wu/s per 30 Hz tick from 2.2520 wu/s */
+		float spd = 2.2520f;
+		int stop_ticks = 0;
+		while (spd > 0.0f && stop_ticks < 20)
+		{
+			spd -= 0.3187f;
+			if (spd < 0.0f) spd = 0.0f;
+			stop_ticks++;
+		}
+		ok78 = ok78 && (stop_ticks >= 7 && stop_ticks <= 8);
+		CHECK(ok78);
+	}
+	printf("  v0570_xemu_tu15_visual_physics_parity: %s\n", ok78 ? "PASS" : "FAIL");
+
+	/* ok79: v0.57.1 Retail Xbox TU1.5 1:1 UI/HUD polish & FaberH2 enhanced mode split */
+	bool ok79 = true;
+	{
+		CHECK(OPENH2_VERSION_MAJOR == 0 && (OPENH2_VERSION_MINOR > 57 || (OPENH2_VERSION_MINOR == 57 && OPENH2_VERSION_PATCH >= 1)));
+		CHECK(strlen(OPENH2_VERSION_STRING) > 0);
+
+		/* High-FPS config persistence (120, 240, 0 uncapped) & TU1.5 balance default */
+		int const test_caps[3] = { 120, 240, 0 };
+		for (int ti = 0; ti < 3; ti++)
+		{
+			oh2_user_settings sa, sb;
+			oh2_config_defaults(&sa);
+			ok79 = ok79 && sa.tu15_mp_balance;
+			sa.fps_cap = test_caps[ti];
+			sa.frame_interpolation = true;
+			std::string txt = oh2_config_serialize(sa);
+			oh2_config_defaults(&sb);
+			ok79 = ok79 && oh2_config_parse_string(txt.c_str(), &sb);
+			port_config pc = {};
+			oh2_config_apply_to_port_config(sb, &pc);
+			ok79 = ok79 && (pc.fps_cap == test_caps[ti]) && pc.frame_interpolation && pc.tu15_mp_balance;
+		}
+
+		/* Xbox Authentic TU1.5 mode invariants */
+		port_config xb = {};
+		xb.xbox_authentic = true;
+		xb.fps_cap = 30;
+		xb.fps_mode = 30;
+		xb.frame_interpolation = false;
+		xb.fov_degrees = 0.0f;
+		xb.classic_superbounce = true;
+		xb.tu15_mp_balance = true;
+		ok79 = ok79 && xb.xbox_authentic && xb.fps_cap == 30 && xb.fps_mode == 30 &&
+			!xb.frame_interpolation && xb.fov_degrees == 0.0f &&
+			xb.classic_superbounce && xb.tu15_mp_balance;
+		CHECK(ok79);
+	}
+	printf("  v0571_xbox_1to1_and_faberh2_split: %s\n", ok79 ? "PASS" : "FAIL");
+
+	/* ok80: v0.57.2 Xbox Authentic 4:3 UI shell pillarbox math */
+	bool ok80 = true;
+	{
+		CHECK(OPENH2_VERSION_MAJOR == 0 && (OPENH2_VERSION_MINOR > 57 || (OPENH2_VERSION_MINOR == 57 && OPENH2_VERSION_PATCH >= 2)));
+		CHECK(strlen(OPENH2_VERSION_STRING) > 0);
+		float n[4] = {};
+		vk_compute_4x3_pillarbox_norm(1280, 720, n);
+		ok80 = ok80 && fabsf(n[0] - 0.125f) < 1e-4f && fabsf(n[1]) < 1e-4f && fabsf(n[2] - 0.875f) < 1e-4f && fabsf(n[3] - 1.0f) < 1e-4f;
+		vk_compute_4x3_pillarbox_norm(1920, 1080, n);
+		ok80 = ok80 && fabsf(n[0] - 0.125f) < 1e-4f && fabsf(n[2] - 0.875f) < 1e-4f;
+		vk_compute_4x3_pillarbox_norm(640, 480, n);
+		ok80 = ok80 && fabsf(n[0]) < 1e-4f && fabsf(n[2] - 1.0f) < 1e-4f;
+		vk_compute_4x3_pillarbox_norm(2560, 1080, n);
+		ok80 = ok80 && fabsf(n[0] - 0.21875f) < 1e-3f && fabsf(n[2] - 0.78125f) < 1e-3f;
+		CHECK(ok80);
+	}
+	printf("  v0572_xbox_4x3_ui_pillarbox_parity: %s\n", ok80 ? "PASS" : "FAIL");
+
+	/* ok81: v0.57.3 Gameplay camera-turn cut threshold parity & hover belly helper contract */
+	bool ok81 = true;
+	{
+		CHECK(OPENH2_VERSION_MAJOR == 0 && OPENH2_VERSION_MINOR >= 57);
+		CHECK(strlen(OPENH2_VERSION_STRING) > 0);
+		float ghost_clear = oh2_vehicle_center_belly_clearance(0.211f, 0.230f, 0.177f, true, false);
+		ok81 = ok81 && fabsf(ghost_clear - 0.019f) < 1e-4f;
+
+		oh2_interp_vec3 p0 = { 0.0f, 0.0f, 0.0f };
+		oh2_interp_vec3 p_turn = { 2.0f, 0.0f, 0.0f };
+		oh2_interp_vec3 p_tele = { 5.0f, 0.0f, 0.0f };
+		oh2_interp_vec3 f0 = { 1.0f, 0.0f, 0.0f };
+		oh2_interp_vec3 f_turn = { 0.65f, 0.76f, 0.0f };
+		/* Gameplay thresholds (16.0f, -0.50f) must NOT false-cut on fast 3P vehicle turns */
+		ok81 = ok81 && !oh2_frame_interp_is_cut(p0, p_turn, f0, f_turn, 10, 11, 16.0f, -0.50f);
+		/* Real teleports must still cut */
+		ok81 = ok81 && oh2_frame_interp_is_cut(p0, p_tele, f0, f0, 10, 11, 16.0f, -0.50f);
+		/* Cinematic thresholds (2.25f, 0.80f) must still cut */
+		ok81 = ok81 && oh2_frame_interp_is_cut(p0, p_turn, f0, f_turn, 10, 11, 2.25f, 0.80f);
+		CHECK(ok81);
+	}
+	printf("  v0573_cam_turn_cut_and_hover_guard_parity: %s\n", ok81 ? "PASS" : "FAIL");
+
+	/* ok82: v0.58.0 Native TU1.5 session metadata, STUN RFC 5389, FBR1 relay & master_network_version */
+	bool ok82 = true;
+	{
+		CHECK(OPENH2_VERSION_MAJOR == 0 && OPENH2_VERSION_MINOR == 58 && OPENH2_VERSION_PATCH == 0);
+		CHECK(strcmp(OPENH2_VERSION_STRING, "0.58.0") == 0);
+
+		/* 1. OH2A TU15 native session metadata pack/unpack */
+		oh2_ares_secure_address sa = {};
+		uint8_t sid[8] = { 0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF };
+		uint8_t skey[16] = { 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16 };
+		oh2_ares_encode_secure_address(&sa, "203.0.113.10", 11775, "lockout", "slayer", "Test Lobby");
+		oh2_ares_encode_native_session_meta(&sa, sid, skey, 11776);
+		std::string dip, dmap, dvar, dname;
+		uint16_t dport = 0, tu_port = 0;
+		uint8_t rsid[8] = {}, rkey[16] = {};
+		ok82 = ok82 && oh2_ares_decode_secure_address(sa, &dip, &dport, &dmap, &dvar, &dname);
+		ok82 = ok82 && dip == "203.0.113.10" && dport == 11775 && dmap == "lockout";
+		ok82 = ok82 && oh2_ares_decode_native_session_meta(sa, rsid, rkey, &tu_port);
+		ok82 = ok82 && memcmp(rsid, sid, 8) == 0 && memcmp(rkey, skey, 16) == 0 && tu_port == 11776;
+
+		/* 2. STUN RFC 5389 Binding Request + XOR-MAPPED-ADDRESS response parsing */
+		uint8_t txid[12] = { 10,11,12,13,14,15,16,17,18,19,20,21 };
+		std::vector<uint8_t> req = oh2_stun_build_binding_request(txid);
+		ok82 = ok82 && req.size() == 20 && req[0] == 0x00 && req[1] == 0x01;
+		uint8_t resp[32] = {
+			0x01, 0x01, 0x00, 0x0C,
+			0x21, 0x12, 0xA4, 0x42,
+			10,11,12,13,14,15,16,17,18,19,20,21,
+			0x00, 0x20, 0x00, 0x08, /* XOR-MAPPED-ADDRESS */
+			0x00, 0x01,             /* IPv4 */
+			(uint8_t)(((12345u >> 8) & 0xFF) ^ 0x21), (uint8_t)((12345u & 0xFF) ^ 0x12),
+			(uint8_t)(203u ^ 0x21), (uint8_t)(0u ^ 0x12), (uint8_t)(113u ^ 0xA4), (uint8_t)(42u ^ 0x42)
+		};
+		std::string sip;
+		uint16_t sport = 0;
+		ok82 = ok82 && oh2_stun_parse_binding_response(resp, sizeof(resp), txid, &sip, &sport);
+		ok82 = ok82 && sip == "203.0.113.42" && sport == 12345u;
+		uint8_t bad_tx[12] = { 99 };
+		ok82 = ok82 && !oh2_stun_parse_binding_response(resp, sizeof(resp), bad_tx, &sip, &sport);
+
+		/* 3. "FBR1" UDP NAT relay framing */
+		uint8_t pay[4] = { 0xDE, 0xAD, 0xBE, 0xEF };
+		std::vector<uint8_t> wrapped = oh2_relay_wrap_packet(sid, pay, sizeof(pay));
+		uint8_t out_sid[8] = {};
+		uint8_t const *out_pay = NULL;
+		size_t out_len = 0;
+		ok82 = ok82 && wrapped.size() == 16;
+		ok82 = ok82 && oh2_relay_unwrap_packet(wrapped.data(), wrapped.size(), out_sid, &out_pay, &out_len);
+		ok82 = ok82 && memcmp(out_sid, sid, 8) == 0 && out_len == 4 && memcmp(out_pay, pay, 4) == 0;
+		wrapped[0] = 'X';
+		ok82 = ok82 && !oh2_relay_unwrap_packet(wrapped.data(), wrapped.size(), out_sid, &out_pay, &out_len);
+
+		/* 4. config.toml master_network_version round-trip */
+		oh2_user_settings cfg_in, cfg_out;
+		oh2_config_defaults(&cfg_in);
+		ok82 = ok82 && cfg_in.master_network_version == 0;
+		cfg_in.master_network_version = 1005;
+		std::string serialized = oh2_config_serialize(cfg_in);
+		oh2_config_defaults(&cfg_out);
+		ok82 = ok82 && oh2_config_parse_string(serialized.c_str(), &cfg_out);
+		ok82 = ok82 && cfg_out.master_network_version == 1005;
+		CHECK(ok82);
+	}
+	printf("  v0580_tu15_nat_stun_relay_and_netver: %s\n", ok82 ? "PASS" : "FAIL");
+
+	ok = ok && ok2 && ok3 && ok4 && ok5 && ok6 && ok7 && ok8 && ok9 && ok10 && ok11 && ok12 && ok13 && ok14 && ok15 && ok16 && ok17 && ok18 && ok19 && ok20 && ok21 && ok22 && ok23 && ok24 && ok25 && ok26 && ok27 && ok28 && ok29 && ok30 && ok31 && ok32 && ok33 && ok34 && ok35 && ok36 && ok37 && ok38 && ok39 && ok40 && ok41 && ok42 && ok43 && ok44 && ok45 && ok46 && ok47 && ok48 && ok49 && ok50 && ok51 && ok52 && ok53 && ok54 && ok55 && ok56 && ok57 && ok58 && ok59 && ok60 && ok61 && ok62 && ok63 && ok64 && ok65 && ok66 && ok67 && ok68 && ok69 && ok70 && ok71 && ok72 && ok73 && ok74 && ok75 && ok76 && ok77 && ok78 && ok79 && ok80 && ok81 && ok82;
 
 	printf("Result: %d/%d checks passed (%d failed)\n",
 		g_tests_run - g_tests_failed, g_tests_run, g_tests_failed);

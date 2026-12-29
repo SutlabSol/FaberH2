@@ -533,6 +533,13 @@ static void render_submit_decorators(void)
 						if (decorator_group.class_index >= 0 && decorator_group.class_index < decorator_set->get_class_count())
 						{
 							c_decorator_class_definition const &decorator_class = decorator_set->get_class(decorator_group.class_index);
+#ifdef OPENH2_NATIVE
+							/* port: validate decorator type before indexing submission tables (OpenH2 PR #115). */
+							if (decorator_class.get_type() < 0 || decorator_class.get_type() >= k_number_of_decorator_types)
+							{
+								continue;
+							}
+#endif
 
 							if (decorator_group.permutation_index >= 0 && decorator_group.permutation_index < decorator_class.get_permutation_count())
 							{
@@ -832,6 +839,13 @@ static void render_submit_active_camo_groups(long section_flags)
 
 						if (!overlaps)
 						{
+#ifdef OPENH2_NATIVE
+							/* port: guard model_group_indices stack array against exceeding k_maximum_model_groups. */
+							if (model_group_index_count >= (long)NUMBEROF(model_group_indices))
+							{
+								break;
+							}
+#endif
 							match_assert(THIS_FILE, 1153, model_group_index_count<NUMBEROF(model_group_indices));
 
 							model_group_indices[model_group_index_count++] = (char)other_group_index;

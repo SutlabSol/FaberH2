@@ -2602,6 +2602,16 @@ static bool ensure_all_flags_exist(void)
 
 		if (flag_should_exist(weapon->weapon.multiplayer_weapon_identifier))
 		{
+#ifdef OPENH2_NATIVE
+			/* port: guard weapon_indices stack array against invalid multiplayer_weapon_identifier. */
+			if (weapon->weapon.multiplayer_weapon_identifier < 0 || weapon->weapon.multiplayer_weapon_identifier >= k_ctf_flag_count)
+			{
+				error(_error_silent, "flag 0x%08X has invalid identifier #%d, deleting", weapon_index, weapon->weapon.multiplayer_weapon_identifier);
+				all_flags_exist = false;
+			}
+			else
+#endif
+			{
 			match_assert(THIS_FILE, 2045, weapon->weapon.multiplayer_weapon_identifier>=0 && weapon->weapon.multiplayer_weapon_identifier<k_ctf_flag_count);
 
 			if (weapon_indices[weapon->weapon.multiplayer_weapon_identifier] == NONE)
@@ -2614,6 +2624,7 @@ static bool ensure_all_flags_exist(void)
 				error(_error_silent, "flag 0x%08X #%d is duplicate of 0x%08X, deleting", weapon_index, weapon->weapon.multiplayer_weapon_identifier, weapon_indices[weapon->weapon.multiplayer_weapon_identifier]);
 				all_flags_exist = false;
 			}
+			}
 		}
 		else
 		{
@@ -2623,6 +2634,13 @@ static bool ensure_all_flags_exist(void)
 
 		if (delete_weapon)
 		{
+#ifdef OPENH2_NATIVE
+			/* port: guard weapons_to_delete stack array capacity. */
+			if (weapon_to_delete_count >= (long)NUMBEROF(weapons_to_delete))
+			{
+				break;
+			}
+#endif
 			match_assert(THIS_FILE, 2071, weapon_to_delete_count<NUMBEROF(weapons_to_delete));
 			weapons_to_delete[weapon_to_delete_count++] = weapon_index;
 		}

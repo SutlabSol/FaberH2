@@ -353,6 +353,7 @@ struct vk_state
 	vk_tex_slot textures[k_max_vk_textures];
 
 	float clear_color[3];
+	bool ui_pillarbox;
 	std::vector<vk_ui_quad_cmd> queued_quads;
 	std::vector<vk_ui_3d_pass> queued_ui_3d_passes;
 	std::vector<vk_ui_cmd> queued_ui_cmds;
@@ -4031,6 +4032,7 @@ void vk_renderer_begin_frame(void)
 	g_vk_state.cur_world_tris = 0;
 	g_vk_state.cur_sky_draws = 0;
 	g_vk_state.overflow_warned_this_frame = false;
+	g_vk_state.ui_pillarbox = false;
 	memset(&g_vk_state.cur_postprocess, 0, sizeof(g_vk_state.cur_postprocess));
 }
 
@@ -4051,6 +4053,11 @@ void vk_renderer_set_postprocess(vk_postprocess_params const *params)
 	{
 		memset(&g_vk_state.cur_postprocess, 0, sizeof(g_vk_state.cur_postprocess));
 	}
+}
+
+void vk_renderer_set_ui_pillarbox(bool enabled)
+{
+	g_vk_state.ui_pillarbox = enabled;
 }
 
 void vk_renderer_submit_2d_quad(vk_ui_quad_cmd const *cmd)
@@ -4624,10 +4631,18 @@ void vk_renderer_present(char const *map_name, long frame_number, char const *sc
 	bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
 	g_vk.vkBeginCommandBuffer(cmd, &bi);
 
+	float pb_norm[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
+	bool pb_active = false;
+	if (g_vk_state.ui_pillarbox)
+	{
+		vk_compute_4x3_pillarbox_norm(g_vk_state.swapchain_extent.width, g_vk_state.swapchain_extent.height, pb_norm);
+		pb_active = (pb_norm[0] > 0.001f);
+	}
+
 	VkClearValue clears[2] = {};
-	clears[0].color.float32[0] = g_vk_state.clear_color[0];
-	clears[0].color.float32[1] = g_vk_state.clear_color[1];
-	clears[0].color.float32[2] = g_vk_state.clear_color[2];
+	clears[0].color.float32[0] = pb_active ? 0.0f : g_vk_state.clear_color[0];
+	clears[0].color.float32[1] = pb_active ? 0.0f : g_vk_state.clear_color[1];
+	clears[0].color.float32[2] = pb_active ? 0.0f : g_vk_state.clear_color[2];
 	clears[0].color.float32[3] = 1.00f;
 	clears[1].depthStencil.depth = 1.0f;
 	clears[1].depthStencil.stencil = 0;
@@ -4640,6 +4655,27 @@ void vk_renderer_present(char const *map_name, long frame_number, char const *sc
 
 	VkRect2D scissor = {};
 	scissor.extent = g_vk_state.swapchain_extent;
+
+	VkViewport pb_vp = vp;
+	VkRect2D pb_scissor = scissor;
+	if (pb_active)
+	{
+		float pbsw = (float)g_vk_state.swapchain_extent.width;
+		float pbsh = (float)g_vk_state.swapchain_extent.height;
+		pb_vp.x = pb_norm[0] * pbsw;
+		pb_vp.y = 0.0f;
+		pb_vp.width = (pb_norm[2] - pb_norm[0]) * pbsw;
+		pb_vp.height = pbsh;
+		pb_vp.minDepth = 0.0f;
+		pb_vp.maxDepth = 1.0f;
+		pb_scissor.offset.x = (int32_t)pb_vp.x;
+		pb_scissor.offset.y = 0;
+		pb_scissor.extent.width = (uint32_t)pb_vp.width;
+		pb_scissor.extent.height = g_vk_state.swapchain_extent.height;
+		if (pb_scissor.offset.x < 0) pb_scissor.offset.x = 0;
+		if ((uint32_t)pb_scissor.offset.x + pb_scissor.extent.width > g_vk_state.swapchain_extent.width)
+			pb_scissor.extent.width = g_vk_state.swapchain_extent.width - (uint32_t)pb_scissor.offset.x;
+	}
 
 	bool has_world_pass = !g_vk_state.queued_world_views.empty() &&
 		g_vk_state.scene_render_pass != VK_NULL_HANDLE &&
@@ -4973,6 +5009,8 @@ void vk_renderer_present(char const *map_name, long frame_number, char const *sc
 		ppc.zoom_params[3] = g_vk_state.cur_postprocess.zoom_cutoff;
 		memcpy(ppc.overlay_color, g_vk_state.cur_postprocess.overlay_color, sizeof(ppc.overlay_color));
 
+		g_vk.vkCmdSetViewport(cmd, 0, 1, pb_active ? &pb_vp : &vp);
+		g_vk.vkCmdSetScissor(cmd, 0, 1, pb_active ? &pb_scissor : &scissor);
 		g_vk.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, g_vk_state.post_composite_pipeline);
 		g_vk.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, g_vk_state.post_pipeline_layout, 0, 1, &g_vk_state.post_final_desc_set, 0, NULL);
 		g_vk.vkCmdPushConstants(cmd, g_vk_state.post_pipeline_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(ppc), &ppc);
@@ -5004,14 +5042,21 @@ void vk_renderer_present(char const *map_name, long frame_number, char const *sc
 					ui_bound = true;
 				}
 				vk_ui_quad_cmd const &q = g_vk_state.queued_quads[i];
-				VkViewport qvp = vp;
-				VkRect2D qsc = scissor;
+				bool use_pb = pb_active && !q.ignore_pillarbox;
+				VkViewport qvp = use_pb ? pb_vp : vp;
+				VkRect2D qsc = use_pb ? pb_scissor : scissor;
 				if (q.vp_norm[2] > q.vp_norm[0] && q.vp_norm[3] > q.vp_norm[1])
 				{
 					float qnx0 = q.vp_norm[0] < 0.0f ? 0.0f : (q.vp_norm[0] > 1.0f ? 1.0f : q.vp_norm[0]);
 					float qny0 = q.vp_norm[1] < 0.0f ? 0.0f : (q.vp_norm[1] > 1.0f ? 1.0f : q.vp_norm[1]);
 					float qnx1 = q.vp_norm[2] < 0.0f ? 0.0f : (q.vp_norm[2] > 1.0f ? 1.0f : q.vp_norm[2]);
 					float qny1 = q.vp_norm[3] < 0.0f ? 0.0f : (q.vp_norm[3] > 1.0f ? 1.0f : q.vp_norm[3]);
+					if (use_pb)
+					{
+						float pbw = pb_norm[2] - pb_norm[0];
+						qnx0 = pb_norm[0] + qnx0 * pbw;
+						qnx1 = pb_norm[0] + qnx1 * pbw;
+					}
 					qvp.x = qnx0 * sw;
 					qvp.y = qny0 * sh;
 					qvp.width = (qnx1 - qnx0) * sw;
@@ -5074,6 +5119,12 @@ void vk_renderer_present(char const *map_name, long frame_number, char const *sc
 				float ny1 = p.vp_norm[3] < 0.0f ? 0.0f : (p.vp_norm[3] > 1.0f ? 1.0f : p.vp_norm[3]);
 				if (nx1 < nx0) { float t = nx0; nx0 = nx1; nx1 = t; }
 				if (ny1 < ny0) { float t = ny0; ny0 = ny1; ny1 = t; }
+				if (pb_active)
+				{
+					float pbw = pb_norm[2] - pb_norm[0];
+					nx0 = pb_norm[0] + nx0 * pbw;
+					nx1 = pb_norm[0] + nx1 * pbw;
+				}
 
 				float vx = nx0 * sw;
 				float vy = ny0 * sh;

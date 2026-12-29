@@ -673,6 +673,14 @@ static long fog_build_cluster_queue(long cluster_index, real_point3d const *came
 	long cluster_read_index = 0;
 	long cluster_write_index = 0;
 
+#ifdef OPENH2_NATIVE
+	/* port: validate fog BFS queue & cluster index bounds before touching stack arrays (closes OpenH2 PR #100). */
+	if (!global_structure_bsp || !cluster_queue || cluster_queue_length <= 0 ||
+		cluster_index < 0 || cluster_index >= MAXIMUM_FOG_CLUSTERS || cluster_index >= global_structure_bsp->clusters.count)
+	{
+		return 0;
+	}
+#endif
 	csmemset(visited_cluster_bitvector, 0, sizeof(visited_cluster_bitvector));
 
 	cluster_queue[cluster_write_index].cluster_index = cluster_index;
@@ -691,6 +699,12 @@ static long fog_build_cluster_queue(long cluster_index, real_point3d const *came
 		for (index = 0; index < cluster->portal_indices.count; index++)
 		{
 			long portal_index = *TAG_BLOCK_GET_ELEMENT(&cluster->portal_indices, index, short const);
+#ifdef OPENH2_NATIVE
+			if (portal_index < 0 || portal_index >= global_structure_bsp->cluster_portals.count)
+			{
+				continue;
+			}
+#endif
 			cluster_portal const *portal = TAG_BLOCK_GET_ELEMENT(&global_structure_bsp->cluster_portals, portal_index, cluster_portal const);
 			long neighbor_cluster_index = NONE;
 
@@ -703,19 +717,33 @@ static long fog_build_cluster_queue(long cluster_index, real_point3d const *came
 				neighbor_cluster_index = portal->cluster_indices[1];
 			}
 
+#ifdef OPENH2_NATIVE
+			if (neighbor_cluster_index >= 0 && neighbor_cluster_index < MAXIMUM_FOG_CLUSTERS && neighbor_cluster_index < global_structure_bsp->clusters.count)
+#else
 			if (neighbor_cluster_index != NONE)
+#endif
 			{
 				real distance = structure_distance_to_portal(global_structure_bsp, portal, camera_position);
 
 				if (BIT_VECTOR_TEST_FLAG(visited_cluster_bitvector, neighbor_cluster_index))
 				{
 					long queue_index = cluster_to_queue_indices[neighbor_cluster_index];
-					s_fog_cluster_queue_entry *queue_entry = &cluster_queue[queue_index];
-
-					queue_entry->distance = MIN(distance, queue_entry->distance);
+#ifdef OPENH2_NATIVE
+					if (queue_index >= 0 && queue_index < cluster_write_index)
+#endif
+					{
+						s_fog_cluster_queue_entry *queue_entry = &cluster_queue[queue_index];
+						queue_entry->distance = MIN(distance, queue_entry->distance);
+					}
 				}
 				else if (distance < k_maximum_fog_blend_distance)
 				{
+#ifdef OPENH2_NATIVE
+					if (cluster_write_index < 0 || cluster_write_index >= cluster_queue_length)
+					{
+						continue;
+					}
+#endif
 					match_assert(THIS_FILE, 523, cluster_write_index>=0 && cluster_write_index<cluster_queue_length);
 
 					cluster_queue[cluster_write_index].cluster_index = neighbor_cluster_index;

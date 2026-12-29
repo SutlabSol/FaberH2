@@ -23,6 +23,10 @@ NEW_HUD_WAYPOINTS.CPP
 #include "render/render.h"
 #include "render/render_cameras.h"
 #include "tag_files/tag_groups.h"
+#ifdef OPENH2_NATIVE
+/* port: apply per-bitmap logical HUD scale at draw time for MCC 2x HD HUD bitmaps */
+#include "port/mcc_content.h"
+#endif
 
 /* ---------- constants */
 
@@ -275,8 +279,14 @@ static real draw_waypoint_arrow(s_waypoint_arrow_draw_data *draw_data, s_waypoin
 				perpendicular2d(&render_data->direction, &perp);
 				scale_vector2d(&perp, 1.0f + render_data->arrow_offset, &perp);
 
+#ifdef OPENH2_NATIVE
+				real hud_scale = mcc_content_get_hud_bitmap_scale(data);
+				long width = (long)((texture_bounds.x1 - texture_bounds.x0) * (real)data->width * hud_scale * scale);
+				long height = (long)((texture_bounds.y1 - texture_bounds.y0) * (real)data->height * hud_scale * scale);
+#else
 				long width = (long)((texture_bounds.x1 - texture_bounds.x0) * (real)data->width * scale);
 				long height = (long)((texture_bounds.y1 - texture_bounds.y0) * (real)data->height * scale);
+#endif
 				long hw = width / 2;
 				arrow_height = (real)height;
 
@@ -442,10 +452,18 @@ static long draw_waypoint_icons(s_waypoint_arrow_draw_data *draw_data, s_waypoin
 						bool top = corner == 0 || corner == 1;
 						bool is_right = corner == 1 || corner == 2;
 						points[corner] = icon_center;
+#ifdef OPENH2_NATIVE
+						real hud_scale = mcc_content_get_hud_bitmap_scale(data);
+						offset_real_point2d(
+							&points[corner],
+							(real)data->width * hud_scale * render_data->scale * (is_right ? texture_bounds.x1 - registration_point.x : texture_bounds.x0 - registration_point.x),
+							(real)data->height * hud_scale * render_data->scale * (top ? texture_bounds.y0 - registration_point.y : texture_bounds.y1 - registration_point.y));
+#else
 						offset_real_point2d(
 							&points[corner],
 							(real)data->width * render_data->scale * (is_right ? texture_bounds.x1 - registration_point.x : texture_bounds.x0 - registration_point.x),
 							(real)data->height * render_data->scale * (top ? texture_bounds.y0 - registration_point.y : texture_bounds.y1 - registration_point.y));
+#endif
 					}
 
 					new_hud_global_shader_data.primary_color = draw_data->icons[i].primary_color;

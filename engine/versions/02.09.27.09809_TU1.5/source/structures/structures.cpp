@@ -269,6 +269,13 @@ short structure_clusters_in_cone(short position_cluster_index, real_point3d cons
 					&& sphere_intersects_cone3d(&portal->centroid, portal->bounding_radius, position, direction, distance, sine, cosine))
 				{
 					structure_cluster_mark(next_cluster_index);
+#ifdef OPENH2_NATIVE
+					/* port: guard cluster_stack push against exceeding MAXIMUM_CLUSTERS_PER_STRUCTURE. */
+					if (stack_depth >= MAXIMUM_CLUSTERS_PER_STRUCTURE)
+					{
+						continue;
+					}
+#endif
 					match_assert(THIS_FILE, 307, stack_depth<MAXIMUM_CLUSTERS_PER_STRUCTURE);
 					cluster_stack[stack_depth++] = next_cluster_index;
 				}
@@ -300,6 +307,12 @@ bool structure_cluster_unmarked(short cluster_index)
 {
 	match_assert(THIS_FILE, 337, structure_globals.cluster_marker_initialized);
 	match_assert(THIS_FILE, 338, cluster_index>=0 && cluster_index<MAXIMUM_CLUSTERS_PER_STRUCTURE);
+#ifdef OPENH2_NATIVE
+	if (cluster_index < 0 || cluster_index >= MAXIMUM_CLUSTERS_PER_STRUCTURE)
+	{
+		return false;
+	}
+#endif
 
 	if (structure_globals.cluster_magic_numbers[cluster_index] != structure_globals.cluster_marker)
 	{
@@ -315,6 +328,12 @@ bool structure_cluster_mark(short cluster_index)
 {
 	match_assert(THIS_FILE, 353, structure_globals.cluster_marker_initialized);
 	match_assert(THIS_FILE, 354, cluster_index>=0 && cluster_index<MAXIMUM_CLUSTERS_PER_STRUCTURE);
+#ifdef OPENH2_NATIVE
+	if (cluster_index < 0 || cluster_index >= MAXIMUM_CLUSTERS_PER_STRUCTURE)
+	{
+		return false;
+	}
+#endif
 
 	if (structure_globals.cluster_magic_numbers[cluster_index] != structure_globals.cluster_marker)
 	{
@@ -346,6 +365,12 @@ bool structure_instanced_geometry_unmarked(short instanced_geometry_index)
 {
 	match_assert(THIS_FILE, 392, structure_globals.instanced_geometry_marker_initialized);
 	match_assert(THIS_FILE, 393, instanced_geometry_index>=0 && instanced_geometry_index<k_maximum_instance_geometry_instances_per_structure_bsp);
+#ifdef OPENH2_NATIVE
+	if (instanced_geometry_index < 0 || instanced_geometry_index >= k_maximum_instance_geometry_instances_per_structure_bsp)
+	{
+		return false;
+	}
+#endif
 
 	if (structure_globals.instanced_geometry_magic_numbers[instanced_geometry_index] != structure_globals.instanced_geometry_marker)
 	{
@@ -361,6 +386,12 @@ bool structure_instanced_geometry_mark(short instanced_geometry_index)
 {
 	match_assert(THIS_FILE, 408, structure_globals.instanced_geometry_marker_initialized);
 	match_assert(THIS_FILE, 409, instanced_geometry_index>=0 && instanced_geometry_index<k_maximum_instance_geometry_instances_per_structure_bsp);
+#ifdef OPENH2_NATIVE
+	if (instanced_geometry_index < 0 || instanced_geometry_index >= k_maximum_instance_geometry_instances_per_structure_bsp)
+	{
+		return false;
+	}
+#endif
 
 	if (structure_globals.instanced_geometry_magic_numbers[instanced_geometry_index] != structure_globals.instanced_geometry_marker)
 	{

@@ -139,6 +139,7 @@ void oh2_config_defaults(oh2_user_settings *out)
 	copy_str(out->player_name, sizeof(out->player_name), "Spartan");
 	copy_str(out->network_compat_mode, sizeof(out->network_compat_mode), "retail");
 	out->listen_port = 0;
+	out->master_network_version = 0;
 	out->utility_drive_cache = true;
 	out->tu15_mp_balance = true;
 	out->classic_superbounce = false;
@@ -225,6 +226,11 @@ bool oh2_config_parse_string(char const *toml_text, oh2_user_settings *io_settin
 				int prt = atoi(val.c_str());
 				if (prt >= 0 && prt <= 65535) io_settings->listen_port = (uint16_t)prt;
 			}
+			else if (key == "master_network_version")
+			{
+				int mv = atoi(val.c_str());
+				if (mv >= 0 && mv <= 65535) io_settings->master_network_version = (uint16_t)mv;
+			}
 		}
 		else if (section == "content")
 		{
@@ -283,7 +289,7 @@ std::string oh2_config_serialize(oh2_user_settings const &in)
 	clamp_settings(&s);
 	char buf[4096];
 	snprintf(buf, sizeof(buf),
-		"# FaberH2 Native Configuration (based on OpenH2; defaults preserve stock Xbox behavior)\n\n"
+		"# FaberH2 Native Configuration (fork of OpenCommunityEdition/halo2; defaults preserve stock Xbox behavior)\n\n"
 		"[video]\n"
 		"width = %d\n"
 		"height = %d\n"
@@ -307,7 +313,8 @@ std::string oh2_config_serialize(oh2_user_settings const &in)
 		"ares_peer_id = \"%s\"\n"
 		"player_name = \"%s\"\n"
 		"network_compat_mode = \"%s\"\n"
-		"listen_port = %u\n\n"
+		"listen_port = %u\n"
+		"master_network_version = %u\n\n"
 		"[content]\n"
 		"mcc_dir = \"%s\"\n"
 		"vista_dir = \"%s\"\n"
@@ -339,6 +346,7 @@ std::string oh2_config_serialize(oh2_user_settings const &in)
 		escape_toml(s.player_name).c_str(),
 		escape_toml(s.network_compat_mode).c_str(),
 		(unsigned)s.listen_port,
+		(unsigned)s.master_network_version,
 		escape_toml(s.mcc_dir).c_str(),
 		escape_toml(s.vista_dir).c_str(),
 		escape_toml(s.iso_path).c_str(),
@@ -442,6 +450,7 @@ void oh2_config_apply_to_port_config(oh2_user_settings const &s, port_config *cf
 	if (!cfg->player_name[0] && s.player_name[0]) copy_str(cfg->player_name, sizeof(cfg->player_name), s.player_name);
 	cfg->network_compat_mode = (strcmp(s.network_compat_mode, "profile") == 0) ? 1 : 0;
 	if (cfg->listen_port == 0 && s.listen_port != 0) cfg->listen_port = s.listen_port;
+	if (cfg->master_network_version == 0 && s.master_network_version != 0) cfg->master_network_version = s.master_network_version;
 	if (!cfg->mcc_dir[0] && s.mcc_dir[0]) copy_str(cfg->mcc_dir, sizeof(cfg->mcc_dir), s.mcc_dir);
 	if (!cfg->vista_dir[0] && s.vista_dir[0]) copy_str(cfg->vista_dir, sizeof(cfg->vista_dir), s.vista_dir);
 	if (!cfg->iso_path[0] && s.iso_path[0]) copy_str(cfg->iso_path, sizeof(cfg->iso_path), s.iso_path);
@@ -482,6 +491,7 @@ void oh2_config_capture_from_port_config(port_config const *cfg, oh2_user_settin
 	copy_str(out->player_name, sizeof(out->player_name), cfg->player_name);
 	copy_str(out->network_compat_mode, sizeof(out->network_compat_mode), cfg->network_compat_mode == 1 ? "profile" : "retail");
 	out->listen_port = cfg->listen_port;
+	out->master_network_version = cfg->master_network_version;
 	copy_str(out->mcc_dir, sizeof(out->mcc_dir), cfg->mcc_dir);
 	copy_str(out->vista_dir, sizeof(out->vista_dir), cfg->vista_dir);
 	copy_str(out->iso_path, sizeof(out->iso_path), cfg->iso_path);

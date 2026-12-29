@@ -99,7 +99,7 @@ def main() -> int:
         return 1
     ut = subprocess.run([str(TESTS_EXE)], capture_output=True, text=True, timeout=60, cwd=str(REPO_ROOT))
     for line in ut.stdout.splitlines():
-        if any(k in line for k in ("[SCORECARD]", "1. ", "2. ", "3. ", "4. ", "5. ", "6. ", "v0500_", "v0510_", "v0540_", "v0370_", "v0340_", "Result:")):
+        if any(k in line for k in ("[SCORECARD]", "1. ", "2. ", "3. ", "4. ", "5. ", "6. ", "v0500_", "v0510_", "v0540_", "v0560_", "v0561_", "v0570_", "v0571_", "v0572_", "v0370_", "v0340_", "Result:")):
             print(" ", line)
     if ut.returncode != 0:
         print(f"[FAIL] faberh2_tests.exe exited {ut.returncode}")

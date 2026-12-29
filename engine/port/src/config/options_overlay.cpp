@@ -243,9 +243,9 @@ bool oh2_options_on_key(int vk_code)
 		switch (g_opt.selected)
 		{
 		case k_row_display_mode: cfg->fullscreen = !cfg->fullscreen; vk_renderer_set_fullscreen(cfg->fullscreen); break;
-		case k_row_fov:       step_fov(cfg, dir); break;
-		case k_row_fps_cap:   step_fps_cap(cfg, dir); break;
-		case k_row_interp:    cfg->frame_interpolation = !cfg->frame_interpolation; cfg->fps_mode = (cfg->fps_cap == 60 || (cfg->fps_cap != 30 && cfg->frame_interpolation)) ? 60 : 30; break;
+		case k_row_fov:       if (!cfg->xbox_authentic) step_fov(cfg, dir); break;
+		case k_row_fps_cap:   if (!cfg->xbox_authentic) step_fps_cap(cfg, dir); break;
+		case k_row_interp:    if (!cfg->xbox_authentic) { cfg->frame_interpolation = !cfg->frame_interpolation; cfg->fps_mode = (cfg->fps_cap == 60 || (cfg->fps_cap != 30 && cfg->frame_interpolation)) ? 60 : 30; } break;
 		case k_row_sens:      cfg->mouse_sensitivity = std::max(0.2f, std::min(4.0f, cfg->mouse_sensitivity + 0.1f * dir)); break;
 		case k_row_raw_mouse: cfg->raw_mouse_aim = !cfg->raw_mouse_aim; break;
 		case k_row_invert_y:  cfg->invert_y = !cfg->invert_y; break;
@@ -263,8 +263,8 @@ bool oh2_options_on_key(int vk_code)
 		switch (g_opt.selected)
 		{
 		case k_row_display_mode: cfg->fullscreen = !cfg->fullscreen; vk_renderer_set_fullscreen(cfg->fullscreen); break;
-		case k_row_fps_cap:   step_fps_cap(cfg, 1); break;
-		case k_row_interp:    cfg->frame_interpolation = !cfg->frame_interpolation; cfg->fps_mode = (cfg->fps_cap == 60 || (cfg->fps_cap != 30 && cfg->frame_interpolation)) ? 60 : 30; break;
+		case k_row_fps_cap:   if (!cfg->xbox_authentic) step_fps_cap(cfg, 1); break;
+		case k_row_interp:    if (!cfg->xbox_authentic) { cfg->frame_interpolation = !cfg->frame_interpolation; cfg->fps_mode = (cfg->fps_cap == 60 || (cfg->fps_cap != 30 && cfg->frame_interpolation)) ? 60 : 30; } break;
 		case k_row_raw_mouse: cfg->raw_mouse_aim = !cfg->raw_mouse_aim; break;
 		case k_row_invert_y:  cfg->invert_y = !cfg->invert_y; break;
 		case k_row_mute:        cfg->audio_mute = !cfg->audio_mute; break;
@@ -294,12 +294,13 @@ void oh2_options_render_overlay(float viewport_w, float viewport_h)
 	oh2_overlay_draw_rect(viewport_w, viewport_h, px, py, pw, 40.0f, 0.08f, 0.18f, 0.30f, 0.96f);
 
 	oh2_overlay_draw_text(viewport_w, viewport_h, px + 16.0f, py + 12.0f, 1.8f,
-		"FABERH2 OPTIONS (F10)", 0.72f, 0.90f, 1.0f, 1.0f);
+		cfg->xbox_authentic ? "XBOX AUTHENTIC OPTIONS (F10)" : "FABERH2 OPTIONS (F10)", 0.72f, 0.90f, 1.0f, 1.0f);
 	oh2_overlay_draw_text(viewport_w, viewport_h, px + 16.0f, py + 50.0f, 1.3f,
 		"UP/DOWN: SELECT | LEFT/RIGHT: ADJUST | ENTER: TOGGLE/SAVE", 0.60f, 0.72f, 0.85f, 1.0f);
 
 	char fov_buf[32];
-	if (cfg->fov_degrees < 1.0f) _snprintf_s(fov_buf, sizeof(fov_buf), _TRUNCATE, "STOCK");
+	if (cfg->xbox_authentic) _snprintf_s(fov_buf, sizeof(fov_buf), _TRUNCATE, "STOCK (XBOX 1:1)");
+	else if (cfg->fov_degrees < 1.0f) _snprintf_s(fov_buf, sizeof(fov_buf), _TRUNCATE, "STOCK");
 	else _snprintf_s(fov_buf, sizeof(fov_buf), _TRUNCATE, "%.0f DEG", cfg->fov_degrees);
 
 	char sens_buf[32];
@@ -309,7 +310,8 @@ void oh2_options_render_overlay(float viewport_w, float viewport_h)
 	_snprintf_s(vol_buf, sizeof(vol_buf), _TRUNCATE, "%d%%", (int)(cfg->master_volume * 100.0f + 0.5f));
 
 	char fps_buf[32];
-	if (cfg->fps_cap <= 0) _snprintf_s(fps_buf, sizeof(fps_buf), _TRUNCATE, "UNCAPPED");
+	if (cfg->xbox_authentic) _snprintf_s(fps_buf, sizeof(fps_buf), _TRUNCATE, "30 FPS (XBOX 1:1)");
+	else if (cfg->fps_cap <= 0) _snprintf_s(fps_buf, sizeof(fps_buf), _TRUNCATE, "UNCAPPED");
 	else if (cfg->fps_cap == 30) _snprintf_s(fps_buf, sizeof(fps_buf), _TRUNCATE, "30 FPS (STOCK)");
 	else _snprintf_s(fps_buf, sizeof(fps_buf), _TRUNCATE, "%d FPS", cfg->fps_cap);
 
@@ -331,7 +333,7 @@ void oh2_options_render_overlay(float viewport_w, float viewport_h)
 		cfg->fullscreen ? "BORDERLESS" : "WINDOWED",
 		fov_buf,
 		fps_buf,
-		cfg->frame_interpolation ? "ON" : "OFF",
+		cfg->xbox_authentic ? "OFF (XBOX 1:1)" : (cfg->frame_interpolation ? "ON" : "OFF"),
 		sens_buf,
 		cfg->raw_mouse_aim ? "ON" : "OFF",
 		cfg->invert_y ? "ON" : "OFF",

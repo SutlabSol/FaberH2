@@ -757,7 +757,7 @@ void main()
 			L = normalize(vec3(0.35, 0.45, 0.82));
 		}
 
-		float lmScale = (pc.uEmissiveColor.w > 0.01) ? pc.uEmissiveColor.w : 1.85;
+		float lmScale = (pc.uEmissiveColor.w > 0.01) ? pc.uEmissiveColor.w : 1.35;
 		bool isLm2d = (pc.uFlags & 2u) != 0u;
 		bool isVtxLit = (pc.uFlags & 32u) != 0u;
 		bool useObjLight = (pc.uObjLightIndex >= 0 && pc.uObjLightIndex < int(ubo.uLightCounts.y + 0.5) && pc.uObjLightIndex < 128);
@@ -776,8 +776,8 @@ void main()
 			float ndl0 = max(dot(Nb, L0), 0.0);
 			float wrap0 = clamp((dot(Nb, L0) + 0.40) / 1.40, 0.0, 1.0);
 			float ndl1 = max(dot(Nb, L1), 0.0);
-			vec3 ambHemi = max(ol.ambient.rgb * 1.65, vec3(0.22, 0.23, 0.26)) * (0.85 + 0.15 * Nb.z);
-			lm = ambHemi + ol.keyCol.rgb * 1.75 * mix(ndl0, wrap0, 0.55) + ol.rimCol.rgb * 1.45 * (0.25 + 0.75 * ndl1);
+			vec3 ambHemi = max(ol.ambient.rgb * 1.18, vec3(0.07, 0.08, 0.10)) * (0.82 + 0.18 * Nb.z);
+			lm = ambHemi + ol.keyCol.rgb * 1.32 * mix(ndl0, wrap0, 0.50) + ol.rimCol.rgb * 1.10 * (0.20 + 0.80 * ndl1);
 		}
 		else if (isLm2d)
 		{
@@ -804,7 +804,7 @@ void main()
 		{
 			float ndlG = max(dot(N, L), 0.20);
 			float ndlB = max(dot(Nb, L), 0.0);
-			float bumpMod = mix(1.0, clamp(ndlB / ndlG, 0.50, 1.45), 0.65);
+			float bumpMod = mix(1.0, clamp(ndlB / ndlG, 0.62, 1.32), 0.48);
 			lm *= bumpMod;
 		}
 
@@ -851,7 +851,7 @@ void main()
 				vec3 shadowed = lm * (1.0 - occ * edge * ubo.uShadowParams.z);
 				if (useObjLight)
 				{
-					vec3 floorAmb = max(ubo.uObjLights[pc.uObjLightIndex].ambient.rgb * 1.15, vec3(0.22));
+					vec3 floorAmb = max(ubo.uObjLights[pc.uObjLightIndex].ambient.rgb * 0.90, vec3(0.08));
 					lm = max(shadowed, min(lm, floorAmb));
 				}
 				else

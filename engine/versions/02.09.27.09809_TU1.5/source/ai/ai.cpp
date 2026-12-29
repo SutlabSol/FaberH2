@@ -1054,11 +1054,21 @@ short ai_test_line_of_sight(
 
 	profile_enter(profile_section_line_of_sight);
 
+	bool los_col_pushed = false;
 	if (global_collision_log_enable)
 	{
 		match_assert(THIS_FILE, 1438, global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH);
+#ifdef OPENH2_NATIVE
+		if (global_current_collision_user_depth >= 0 && global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH)
+		{
+			global_current_collision_users[global_current_collision_user_depth++] = _collision_user_ai_lineofsight;
+			los_col_pushed = true;
+		}
+#else
 		global_current_collision_users[global_current_collision_user_depth] = _collision_user_ai_lineofsight;
 		global_current_collision_user_depth++;
+		los_col_pushed = true;
+#endif
 	}
 
 	ai_profile.meters[_ai_meter_line_of_sight].current_count += 1;
@@ -1242,7 +1252,7 @@ short ai_test_line_of_sight(
 		}
 	}
 
-	if (global_collision_log_enable)
+	if (global_collision_log_enable && los_col_pushed)
 	{
 		match_assert(THIS_FILE, 1649, global_current_collision_user_depth > 1);
 		global_current_collision_user_depth--;
@@ -1271,11 +1281,21 @@ bool ai_test_ballistic_line_of_fire(
 		error(_error_silent, "WARNING: ai_test_ballistic_line_of_fire ignoring non-root object '%s' (this is probably a bug, tell damian)", object_describe(ignore_object_index));
 	}
 
+	bool lof_col_pushed = false;
 	if (global_collision_log_enable)
 	{
 		match_assert(THIS_FILE, 1682, global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH);
+#ifdef OPENH2_NATIVE
+		if (global_current_collision_user_depth >= 0 && global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH)
+		{
+			global_current_collision_users[global_current_collision_user_depth++] = _collision_user_ai_lineoffire;
+			lof_col_pushed = true;
+		}
+#else
 		global_current_collision_users[global_current_collision_user_depth] = _collision_user_ai_lineoffire;
 		global_current_collision_user_depth++;
+		lof_col_pushed = true;
+#endif
 	}
 
 	friend_pill_count = ai_find_line_of_fire_friend_pills(actor_index, k_maximum_line_of_fire_pills, friend_pills);
@@ -1363,7 +1383,7 @@ bool ai_test_ballistic_line_of_fire(
 #endif
 	}
 
-	if (global_collision_log_enable)
+	if (global_collision_log_enable && lof_col_pushed)
 	{
 		match_assert(THIS_FILE, 1793, global_current_collision_user_depth > 1);
 		global_current_collision_user_depth--;

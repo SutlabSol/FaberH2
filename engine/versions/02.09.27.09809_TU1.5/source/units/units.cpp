@@ -1744,7 +1744,14 @@ static long unit_get_weapon(unit_datum *unit, short inventory_index)
 	if (inventory_index != NONE)
 	{
 		match_assert(THIS_FILE, 8283, inventory_index>=0 && inventory_index<k_maximum_weapons_per_unit);
+#ifdef OPENH2_NATIVE
+		if (inventory_index >= 0 && inventory_index < k_maximum_weapons_per_unit)
+		{
+			weapon_index = unit->unit.weapon_object_indices[inventory_index];
+		}
+#else
 		weapon_index = unit->unit.weapon_object_indices[inventory_index];
+#endif
 	}
 
 	return weapon_index;
@@ -2153,6 +2160,9 @@ void unit_set_weapon_state(long unit_index, long inventory_index, long rounds_lo
 	match_assert(THIS_FILE, 10293, game_is_distributed());
 	match_assert(THIS_FILE, 10294, game_is_predicted());
 	match_assert(THIS_FILE, 10297, inventory_index>=0 && inventory_index<k_maximum_weapons_per_unit);
+#ifdef OPENH2_NATIVE
+	if (inventory_index < 0 || inventory_index >= k_maximum_weapons_per_unit) return;
+#endif
 
 	weapon_index = unit->unit.weapon_object_indices[inventory_index];
 
@@ -7993,6 +8003,9 @@ void unit_inventory_drop_weapon(long unit_index, short inventory_index, e_unit_d
 	long weapon_index;
 
 	match_assert(THIS_FILE, 8526, inventory_index>=0 && inventory_index<k_maximum_weapons_per_unit);
+#ifdef OPENH2_NATIVE
+	if (inventory_index < 0 || inventory_index >= k_maximum_weapons_per_unit) return;
+#endif
 
 	weapon_index = unit->unit.weapon_object_indices[inventory_index];
 
@@ -8313,6 +8326,9 @@ void unit_set_weapon_type(long unit_index, long inventory_index, long weapon_def
 	unit_verify_inventory(unit_index);
 
 	match_assert(THIS_FILE, 10171, inventory_index>=0 && inventory_index<k_maximum_weapons_per_unit);
+#ifdef OPENH2_NATIVE
+	if (inventory_index < 0 || inventory_index >= k_maximum_weapons_per_unit) return;
+#endif
 
 	weapon_index = unit->unit.weapon_object_indices[inventory_index];
 

@@ -142,6 +142,14 @@ void c_bitstream::push_position()
 {
 	match_assert(THIS_FILE, 193, reading() || writing());
 	match_assert(THIS_FILE, 196, m_position_stack_depth<k_bitstream_maximum_position_stack_size);
+#ifdef OPENH2_NATIVE
+	/* port: guard m_position_stack against overflow on malformed packets/streams. */
+	if (m_position_stack_depth < 0 || m_position_stack_depth >= k_bitstream_maximum_position_stack_size)
+	{
+		m_data_error_detected = true;
+		return;
+	}
+#endif
 
 	m_position_stack[m_position_stack_depth].bit_position = m_current_bit_position;
 
@@ -162,6 +170,14 @@ void c_bitstream::pop_position(bool reset_to_pushed_state)
 
 	match_assert(THIS_FILE, 224, reading() || writing());
 	match_assert(THIS_FILE, 227, m_position_stack_depth>0);
+#ifdef OPENH2_NATIVE
+	/* port: guard m_position_stack against underflow on mismatched pops. */
+	if (m_position_stack_depth <= 0 || m_position_stack_depth > k_bitstream_maximum_position_stack_size)
+	{
+		m_data_error_detected = true;
+		return;
+	}
+#endif
 
 	m_position_stack_depth--;
 	stored_bit_position = m_position_stack[m_position_stack_depth].bit_position;
@@ -1738,6 +1754,14 @@ void c_bitstream::push_structure_internal(char const *block_name, long instance,
 	if (writing())
 	{
 		match_assert(THIS_FILE, 2351, m_structure_stack_depth<k_bitstream_maximum_structure_stack_size);
+#ifdef OPENH2_NATIVE
+		/* port: guard m_structure_stack against overflow while writing. */
+		if (m_structure_stack_depth < 0 || m_structure_stack_depth >= k_bitstream_maximum_structure_stack_size)
+		{
+			m_structure_error_detected = true;
+			return;
+		}
+#endif
 
 		m_structure_stack[m_structure_stack_depth].description_index = m_structure_description_count;
 		m_structure_stack[m_structure_stack_depth].bit_position = m_current_bit_position;
@@ -1816,6 +1840,14 @@ void c_bitstream::push_structure_internal(char const *block_name, long instance,
 		}
 
 		match_assert(THIS_FILE, 2442, m_structure_stack_depth<k_bitstream_maximum_structure_stack_size);
+#ifdef OPENH2_NATIVE
+		/* port: guard m_structure_stack against overflow while reading untrusted streams. */
+		if (m_structure_stack_depth < 0 || m_structure_stack_depth >= k_bitstream_maximum_structure_stack_size)
+		{
+			m_structure_error_detected = true;
+			return;
+		}
+#endif
 
 		m_structure_stack[m_structure_stack_depth].description_index = m_structure_description_position;
 		m_structure_stack[m_structure_stack_depth].bit_position = m_current_bit_position;
@@ -1839,6 +1871,14 @@ void c_bitstream::pop_structure_internal(char const *block_name, long instance, 
 		unsigned long size_bits;
 
 		match_assert(THIS_FILE, 2468, m_structure_stack_depth>0);
+#ifdef OPENH2_NATIVE
+		/* port: guard m_structure_stack against underflow while writing. */
+		if (m_structure_stack_depth <= 0 || m_structure_stack_depth > k_bitstream_maximum_structure_stack_size)
+		{
+			m_structure_error_detected = true;
+			return;
+		}
+#endif
 
 		m_structure_stack_depth--;
 		structure_description_index = m_structure_stack[m_structure_stack_depth].description_index;
@@ -1874,6 +1914,14 @@ void c_bitstream::pop_structure_internal(char const *block_name, long instance, 
 		unsigned long size_bits;
 
 		match_assert(THIS_FILE, 2513, m_structure_stack_depth>0);
+#ifdef OPENH2_NATIVE
+		/* port: guard m_structure_stack against underflow while reading. */
+		if (m_structure_stack_depth <= 0 || m_structure_stack_depth > k_bitstream_maximum_structure_stack_size)
+		{
+			m_structure_error_detected = true;
+			return;
+		}
+#endif
 
 		m_structure_stack_depth--;
 		structure_description_index = m_structure_stack[m_structure_stack_depth].description_index;

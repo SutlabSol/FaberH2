@@ -75,6 +75,8 @@ static bool g_qos_listening = false;
 static BYTE g_qos_data[1024] = {};
 static unsigned int g_qos_data_len = 0;
 static DWORD g_qos_bps = 0;
+static uint16_t g_bound_game_port = 0;
+static uint32_t g_override_public_ipv4 = 0; /* network byte order */
 
 static BOOL CALLBACK init_xnet_lock_cb(PINIT_ONCE, PVOID, PVOID *)
 {
@@ -311,10 +313,23 @@ DWORD __stdcall XNetGetTitleXnAddr(OH2_XNADDR *pxna)
 	{
 		memset(pxna, 0, sizeof(*pxna));
 		IN_ADDR local = get_local_ipv4();
+		IN_ADDR online = local;
+		if (g_override_public_ipv4 != 0)
+		{
+			online.S_un.S_addr = g_override_public_ipv4;
+		}
 		pxna->ina = local;
-		pxna->inaOnline = local;
+		pxna->inaOnline = online;
 		port_config const *pcfg = port_get_config();
-		pxna->wPortOnline = htons((pcfg && pcfg->listen_port) ? pcfg->listen_port : 1000);
+		uint16_t eff_port = g_bound_game_port;
+		if (eff_port == 0)
+		{
+			if (pcfg && pcfg->listen_port != 0)
+				eff_port = pcfg->dedicated ? (uint16_t)(pcfg->listen_port + 1) : pcfg->listen_port;
+			else
+				eff_port = 1000;
+		}
+		pxna->wPortOnline = htons(eff_port);
 		pxna->abEnet[0] = 0x02; /* locally administered unicast MAC */
 		pxna->abEnet[1] = 0x48; /* 'H' */
 		pxna->abEnet[2] = 0x32; /* '2' */
@@ -323,6 +338,48 @@ DWORD __stdcall XNetGetTitleXnAddr(OH2_XNADDR *pxna)
 		pxna->abEnet[5] = (BYTE)(local.S_un.S_un_b.s_b4 ^ (BYTE)(pxna->wPortOnline & 0xFF));
 	}
 	return 4; /* XNET_GET_XNADDR_STATIC */
+}
+
+void oh2_xnet_set_bound_game_port(uint16_t port)
+{
+	g_bound_game_port = port;
+}
+
+uint16_t oh2_xnet_get_bound_game_port(void)
+{
+	if (g_bound_game_port != 0) return g_bound_game_port;
+	port_config const *pcfg = port_get_config();
+	if (pcfg && pcfg->listen_port != 0)
+		return pcfg->dedicated ? (uint16_t)(pcfg->listen_port + 1) : pcfg->listen_port;
+	return 1000;
+}
+
+void oh2_xnet_set_public_ipv4(uint32_t ipv4_net)
+{
+	g_override_public_ipv4 = ipv4_net;
+}
+
+void oh2_xnet_build_peer_xnaddr(uint32_t ipv4_net, uint16_t game_port, uint8_t out_xnaddr36[36])
+{
+	if (!out_xnaddr36) return;
+	memset(out_xnaddr36, 0, 36);
+	OH2_XNADDR *px = (OH2_XNADDR *)out_xnaddr36;
+	px->ina.S_un.S_addr = ipv4_net;
+	px->inaOnline.S_un.S_addr = ipv4_net;
+	px->wPortOnline = htons(game_port ? game_port : 1000);
+	px->abEnet[0] = 0x02;
+	px->abEnet[1] = 0x48;
+	px->abEnet[2] = 0x32;
+	px->abEnet[3] = (BYTE)(px->ina.S_un.S_un_b.s_b2);
+	px->abEnet[4] = (BYTE)(px->ina.S_un.S_un_b.s_b3);
+	px->abEnet[5] = (BYTE)(px->ina.S_un.S_un_b.s_b4 ^ (BYTE)(px->wPortOnline & 0xFF));
+}
+
+uint16_t oh2_xnet_extract_peer_port(void const *xnaddr36)
+{
+	if (!xnaddr36) return 0;
+	OH2_XNADDR const *px = (OH2_XNADDR const *)xnaddr36;
+	return ntohs(px->wPortOnline);
 }
 
 DWORD __stdcall XNetGetEthernetLinkStatus(void)

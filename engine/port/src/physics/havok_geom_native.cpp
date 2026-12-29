@@ -438,6 +438,240 @@ void oh2_prop_solve_impact_3d(
 	}
 }
 
+bool oh2_geom_obb_vs_obb(oh2_hk_obb const &a, oh2_hk_obb const &b, oh2_obb_contact *out)
+{
+	if (out)
+	{
+		out->hit = false;
+		out->normal = { 0.0f, 0.0f, 1.0f };
+		out->penetration = 0.0f;
+		out->contact_point = { 0.0f, 0.0f, 0.0f };
+	}
+	if (!out) return false;
+
+	oh2_hk_vec3 t = sub3(a.center, b.center);
+	float ha[3] = { a.half_extents.x, a.half_extents.y, a.half_extents.z };
+	float hb[3] = { b.half_extents.x, b.half_extents.y, b.half_extents.z };
+	for (int i = 0; i < 3; i++)
+	{
+		if (ha[i] <= 1e-5f) ha[i] = 1e-5f;
+		if (hb[i] <= 1e-5f) hb[i] = 1e-5f;
+	}
+
+	float R[3][3], AbsR[3][3];
+	for (int i = 0; i < 3; i++)
+	{
+		for (int j = 0; j < 3; j++)
+		{
+			R[i][j] = dot3(a.axes[i], b.axes[j]);
+			AbsR[i][j] = fabsf(R[i][j]) + 1e-6f;
+		}
+	}
+
+	float min_pen = 1e30f;
+	oh2_hk_vec3 best_axis = { 0.0f, 0.0f, 1.0f };
+	int best_type = 0; /* 0 = A face, 1 = B face, 2 = edge-edge */
+
+	auto test_axis = [&](oh2_hk_vec3 const &axis, float ra, float rb, float dist_signed, int type) -> bool
+	{
+		float len2 = dot3(axis, axis);
+		if (len2 < 1e-10f) return true; /* parallel edge pair */
+		float pen = (ra + rb) - fabsf(dist_signed);
+		if (pen <= 0.0f) return false;
+		/* Slight bias favoring face axes over edge-edge axes for stable flat-face stacking */
+		float score = (type == 2) ? (pen * 1.05f) : pen;
+		if (score < min_pen)
+		{
+			min_pen = pen;
+			float inv_l = 1.0f / sqrtf(len2);
+			best_axis = scale3(axis, inv_l);
+			if (dist_signed < 0.0f)
+			{
+				best_axis = scale3(best_axis, -1.0f);
+			}
+			best_type = type;
+		}
+		return true;
+	};
+
+	/* 3 face axes of A */
+	for (int i = 0; i < 3; i++)
+	{
+		float ra = ha[i];
+		float rb = hb[0] * AbsR[i][0] + hb[1] * AbsR[i][1] + hb[2] * AbsR[i][2];
+		float d = dot3(t, a.axes[i]);
+		if (!test_axis(a.axes[i], ra, rb, d, 0)) return false;
+	}
+
+	/* 3 face axes of B */
+	for (int j = 0; j < 3; j++)
+	{
+		float ra = ha[0] * AbsR[0][j] + ha[1] * AbsR[1][j] + ha[2] * AbsR[2][j];
+		float rb = hb[j];
+		float d = dot3(t, b.axes[j]);
+		if (!test_axis(b.axes[j], ra, rb, d, 1)) return false;
+	}
+
+	/* 9 edge cross-product axes Ai x Bj with parallel-edge epsilon guard */
+	for (int i = 0; i < 3; i++)
+	{
+		for (int j = 0; j < 3; j++)
+		{
+			oh2_hk_vec3 cross_ax = cross3(a.axes[i], b.axes[j]);
+			float cl2 = dot3(cross_ax, cross_ax);
+			if (cl2 < 1e-6f) continue; /* parallel edges */
+			float inv_l = 1.0f / sqrtf(cl2);
+			oh2_hk_vec3 un = scale3(cross_ax, inv_l);
+			float ra = ha[0] * fabsf(dot3(a.axes[0], un)) + ha[1] * fabsf(dot3(a.axes[1], un)) + ha[2] * fabsf(dot3(a.axes[2], un));
+			float rb = hb[0] * fabsf(dot3(b.axes[0], un)) + hb[1] * fabsf(dot3(b.axes[1], un)) + hb[2] * fabsf(dot3(b.axes[2], un));
+			float d = dot3(t, un);
+			if (!test_axis(un, ra, rb, d, 2)) return false;
+		}
+	}
+
+	if (min_pen >= 1e29f) return false;
+
+	/* Ensure normal points B -> A */
+	if (dot3(best_axis, t) < 0.0f)
+	{
+		best_axis = scale3(best_axis, -1.0f);
+	}
+
+	/* Approximate world contact point using support points clamped onto the opposing box */
+	oh2_hk_vec3 neg_n = scale3(best_axis, -1.0f);
+	auto support_obb = [](oh2_hk_obb const &box, oh2_hk_vec3 const &dir) -> oh2_hk_vec3
+	{
+		float sx = (dot3(dir, box.axes[0]) >= 0.0f) ? box.half_extents.x : -box.half_extents.x;
+		float sy = (dot3(dir, box.axes[1]) >= 0.0f) ? box.half_extents.y : -box.half_extents.y;
+		float sz = (dot3(dir, box.axes[2]) >= 0.0f) ? box.half_extents.z : -box.half_extents.z;
+		oh2_hk_vec3 p = box.center;
+		p = add3(p, scale3(box.axes[0], sx));
+		p = add3(p, scale3(box.axes[1], sy));
+		p = add3(p, scale3(box.axes[2], sz));
+		return p;
+	};
+	auto clamp_to_obb = [](oh2_hk_obb const &box, oh2_hk_vec3 const &pt) -> oh2_hk_vec3
+	{
+		oh2_hk_vec3 rel = sub3(pt, box.center);
+		oh2_hk_vec3 outp = box.center;
+		float hs[3] = { box.half_extents.x, box.half_extents.y, box.half_extents.z };
+		for (int i = 0; i < 3; i++)
+		{
+			float q = dot3(rel, box.axes[i]);
+			if (q > hs[i]) q = hs[i];
+			if (q < -hs[i]) q = -hs[i];
+			outp = add3(outp, scale3(box.axes[i], q));
+		}
+		return outp;
+	};
+	oh2_hk_vec3 sa = support_obb(a, neg_n);
+	oh2_hk_vec3 sb = support_obb(b, best_axis);
+	oh2_hk_vec3 ca = clamp_to_obb(b, sa);
+	oh2_hk_vec3 cb = clamp_to_obb(a, sb);
+	oh2_hk_vec3 cp = (best_type == 0) ? cb : ((best_type == 1) ? ca : scale3(add3(ca, cb), 0.5f));
+
+	out->hit = true;
+	out->normal = best_axis;
+	out->penetration = min_pen;
+	out->contact_point = cp;
+	return true;
+}
+
+void oh2_solve_pair_impulse_3d(
+	oh2_hk_vec3 const &vel_a,
+	oh2_hk_vec3 const &omega_a,
+	oh2_hk_vec3 const &r_a,
+	float inv_mass_a,
+	oh2_hk_vec3 const &inv_inertia_world_a,
+	oh2_hk_vec3 const &vel_b,
+	oh2_hk_vec3 const &omega_b,
+	oh2_hk_vec3 const &r_b,
+	float inv_mass_b,
+	oh2_hk_vec3 const &inv_inertia_world_b,
+	oh2_hk_vec3 const &normal_b_to_a,
+	float penetration,
+	float dt,
+	float restitution,
+	float friction_mu,
+	bool apply_baumgarte,
+	oh2_pair_impulse_result *out)
+{
+	if (!out) return;
+	out->vel_a = vel_a;
+	out->omega_a = omega_a;
+	out->vel_b = vel_b;
+	out->omega_b = omega_b;
+	out->normal_impulse = 0.0f;
+	out->tangent_impulse = 0.0f;
+
+	float inv_m_sum = inv_mass_a + inv_mass_b;
+	if (inv_m_sum <= 1e-9f) return;
+
+	oh2_hk_vec3 n = norm3(normal_b_to_a);
+	oh2_hk_vec3 va_pt = add3(vel_a, cross3(omega_a, r_a));
+	oh2_hk_vec3 vb_pt = add3(vel_b, cross3(omega_b, r_b));
+	oh2_hk_vec3 rv = sub3(va_pt, vb_pt);
+	float vn = dot3(rv, n);
+
+	oh2_hk_vec3 rna = cross3(r_a, n);
+	oh2_hk_vec3 rnb = cross3(r_b, n);
+	oh2_hk_vec3 ia_rna = { rna.x * inv_inertia_world_a.x, rna.y * inv_inertia_world_a.y, rna.z * inv_inertia_world_a.z };
+	oh2_hk_vec3 ib_rnb = { rnb.x * inv_inertia_world_b.x, rnb.y * inv_inertia_world_b.y, rnb.z * inv_inertia_world_b.z };
+	float ang_a = dot3(n, cross3(ia_rna, r_a));
+	float ang_b = dot3(n, cross3(ib_rnb, r_b));
+	if (ang_a < 0.0f) ang_a = 0.0f;
+	if (ang_b < 0.0f) ang_b = 0.0f;
+	float denom = inv_m_sum + ang_a + ang_b;
+	if (denom < 1e-6f) denom = 1e-6f;
+
+	float bias = 0.0f;
+	if (apply_baumgarte && dt > 1e-4f)
+	{
+		float slop = 0.004f;
+		float pen_corr = (penetration > slop) ? (penetration - slop) : 0.0f;
+		bias = (0.20f / dt) * pen_corr;
+		if (bias > 2.5f) bias = 2.5f;
+	}
+
+	float e = (restitution < 0.0f) ? 0.0f : ((restitution > 0.8f) ? 0.8f : restitution);
+	if (fabsf(vn) < 0.35f) e = 0.0f; /* low-speed restitution deadband */
+
+	float jn = (-(1.0f + e) * vn + bias) / denom;
+	if (jn < 0.0f) jn = 0.0f;
+	if (jn > 0.0f)
+	{
+		out->normal_impulse = jn;
+		out->vel_a = add3(out->vel_a, scale3(n, jn * inv_mass_a));
+		out->omega_a = add3(out->omega_a, scale3(ia_rna, jn));
+		out->vel_b = sub3(out->vel_b, scale3(n, jn * inv_mass_b));
+		out->omega_b = sub3(out->omega_b, scale3(ib_rnb, jn));
+	}
+
+	/* Tangential Coulomb friction impulse */
+	oh2_hk_vec3 vt = sub3(rv, scale3(n, vn));
+	float vt_len = sqrtf(dot3(vt, vt));
+	if (vt_len > 0.02f && friction_mu > 0.0f && jn > 0.0f)
+	{
+		oh2_hk_vec3 tdir = scale3(vt, 1.0f / vt_len);
+		oh2_hk_vec3 rta = cross3(r_a, tdir);
+		oh2_hk_vec3 rtb = cross3(r_b, tdir);
+		oh2_hk_vec3 ia_rta = { rta.x * inv_inertia_world_a.x, rta.y * inv_inertia_world_a.y, rta.z * inv_inertia_world_a.z };
+		oh2_hk_vec3 ib_rtb = { rtb.x * inv_inertia_world_b.x, rtb.y * inv_inertia_world_b.y, rtb.z * inv_inertia_world_b.z };
+		float ang_ta = dot3(tdir, cross3(ia_rta, r_a));
+		float ang_tb = dot3(tdir, cross3(ib_rtb, r_b));
+		float denom_t = inv_m_sum + ((ang_ta > 0.0f) ? ang_ta : 0.0f) + ((ang_tb > 0.0f) ? ang_tb : 0.0f);
+		if (denom_t < 1e-6f) denom_t = 1e-6f;
+		float jt = vt_len / denom_t;
+		float jt_max = friction_mu * jn;
+		if (jt > jt_max) jt = jt_max;
+		out->tangent_impulse = jt;
+		out->vel_a = sub3(out->vel_a, scale3(tdir, jt * inv_mass_a));
+		out->omega_a = sub3(out->omega_a, scale3(ia_rta, jt));
+		out->vel_b = add3(out->vel_b, scale3(tdir, jt * inv_mass_b));
+		out->omega_b = add3(out->omega_b, scale3(ib_rtb, jt));
+	}
+}
+
 bool oh2_superbounce_evaluate(
 	bool enabled,
 	bool crouch_loaded,
@@ -446,11 +680,11 @@ bool oh2_superbounce_evaluate(
 	float *out_launch_vz)
 {
 	if (out_launch_vz) *out_launch_vz = 0.0f;
-	if (!enabled || !crouch_loaded || !seam_detected || landing_vz > -2.8f)
+	if (!enabled || !crouch_loaded || !seam_detected || landing_vz > -2.4f)
 		return false;
-	float launch = fabsf(landing_vz) * 3.4f;
-	if (launch < 9.0f) launch = 9.0f;
-	if (launch > 22.0f) launch = 22.0f;
+	float launch = fabsf(landing_vz) * 3.6f;
+	if (launch < 10.5f) launch = 10.5f;
+	if (launch > 24.0f) launch = 24.0f;
 	if (out_launch_vz) *out_launch_vz = launch;
 	return true;
 }

@@ -179,6 +179,53 @@ void oh2_prop_solve_impact_3d(
 	float friction_mu,
 	oh2_prop_impact_result *out);
 
+/* Modular 3D OBB SAT + two-body Sequential Impulse (PGS) solver for props & vehicles. */
+struct oh2_hk_obb
+{
+	oh2_hk_vec3 center;
+	oh2_hk_vec3 axes[3]; /* unit world-space local X (forward), Y (left), Z (up) */
+	oh2_hk_vec3 half_extents;
+};
+
+struct oh2_obb_contact
+{
+	bool hit;
+	oh2_hk_vec3 normal; /* unit normal oriented B -> A */
+	float penetration;
+	oh2_hk_vec3 contact_point;
+};
+
+bool oh2_geom_obb_vs_obb(oh2_hk_obb const &a, oh2_hk_obb const &b, oh2_obb_contact *out);
+
+struct oh2_pair_impulse_result
+{
+	oh2_hk_vec3 vel_a;
+	oh2_hk_vec3 omega_a;
+	oh2_hk_vec3 vel_b;
+	oh2_hk_vec3 omega_b;
+	float normal_impulse;
+	float tangent_impulse;
+};
+
+void oh2_solve_pair_impulse_3d(
+	oh2_hk_vec3 const &vel_a,
+	oh2_hk_vec3 const &omega_a,
+	oh2_hk_vec3 const &r_a,
+	float inv_mass_a,
+	oh2_hk_vec3 const &inv_inertia_world_a,
+	oh2_hk_vec3 const &vel_b,
+	oh2_hk_vec3 const &omega_b,
+	oh2_hk_vec3 const &r_b,
+	float inv_mass_b,
+	oh2_hk_vec3 const &inv_inertia_world_b,
+	oh2_hk_vec3 const &normal_b_to_a,
+	float penetration,
+	float dt,
+	float restitution,
+	float friction_mu,
+	bool apply_baumgarte,
+	oh2_pair_impulse_result *out);
+
 /* Opt-in classic Halo 2 superbounce evaluator (Baumgarte crouch-load seam launch). */
 bool oh2_superbounce_evaluate(
 	bool enabled,

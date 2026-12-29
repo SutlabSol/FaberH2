@@ -84,6 +84,9 @@ struct oh2_join_result
 	std::string host_key_id;
 	int players;
 	int max_players;
+	bool native_tu15;
+	uint8_t session_id[8];
+	uint8_t session_key[16];
 	std::string error;
 };
 
@@ -109,6 +112,16 @@ bool oh2_listing_parse_and_verify(uint8_t const *bytes, size_t len, oh2_listing_
 bool oh2_dedicated_start(void);
 void oh2_dedicated_tick(void);
 void oh2_dedicated_shutdown(void);
+
+/* Native Halo 2 TU1.5 session host/join bridge & listen-host */
+bool oh2_native_session_host_start(char const *map_name, char const *variant_name, char const *server_name);
+bool oh2_native_session_get_info(uint8_t out_sid[8], uint8_t out_skey[16], uint16_t *out_game_port);
+bool oh2_native_session_join(char const *host_ipv4, uint16_t game_port, uint8_t const sid[8], uint8_t const skey[16], char const *server_name);
+bool oh2_listen_host_start(char const *map_name, char const *variant_name, char const *server_name);
+void oh2_listen_host_stop(void);
+bool oh2_listen_host_is_active(void);
+void oh2_listen_host_tick(void);
+uint16_t oh2_net_get_effective_master_version(void);
 
 /* Dedicated-only server browser (game_id=2, strictly rejects all P2P listings) */
 bool oh2_browser_fetch_servers(

@@ -13,6 +13,10 @@
 #include "math/integer_math.h"
 #include "rasterizer/rasterizer_swizzle.h"
 #include "rasterizer/xbox/rasterizer_xbox_bitmaps.h"
+#ifdef OPENH2_NATIVE
+/* port: PR #112 — overflow-safe bitmap sizing (non-throwing, fail-closed). */
+#include <limits.h>
+#endif
 
 /* ---------- constants */
 
@@ -218,6 +222,26 @@ bool bitmap_format_is_compressed(short format)
 	return compressed;
 }
 
+#ifdef OPENH2_NATIVE
+/* port: PR #112 — fail closed if sizing or allocation fails (non-throwing). */
+static bool bitmap_new_pixels(bitmap_data *bitmap, long line)
+{
+	long size = bitmap_get_pixel_data_size(bitmap);
+	if (size <= 0)
+	{
+		match_free(THIS_FILE, line, bitmap);
+		return false;
+	}
+	bitmap->base_address = match_malloc(THIS_FILE, line, size);
+	if (!bitmap->base_address)
+	{
+		match_free(THIS_FILE, line, bitmap);
+		return false;
+	}
+	return true;
+}
+#endif
+
 bitmap_data *bitmap_2d_new(short width, short height, short mipmap_count_excluding_highest, short format, word flags)
 {
 	match_assert(THIS_FILE, 213, bitmap_format_type_valid_width (format, _bitmap_type_2d, width));
@@ -256,7 +280,12 @@ bitmap_data *bitmap_2d_new(short width, short height, short mipmap_count_excludi
 
 		if (!TEST_BIT(flags, _bitmap_preallocated_bit))
 		{
+#ifdef OPENH2_NATIVE
+			if (!bitmap_new_pixels(bitmap, 249))
+				return NULL;
+#else
 			bitmap->base_address = match_malloc(THIS_FILE, 249, bitmap_get_pixel_data_size(bitmap));
+#endif
 		}
 
 		if (bitmap->base_address || TEST_BIT(flags, _bitmap_preallocated_bit))
@@ -280,6 +309,10 @@ bitmap_data *bitmap_3d_new(short width, short height, short depth, short mipmap_
 {
 	match_assert(THIS_FILE, 279, bitmap_format_type_valid_width (format, _bitmap_type_3d, width));
 	match_assert(THIS_FILE, 280, bitmap_format_type_valid_height(format, _bitmap_type_3d, height));
+#ifdef OPENH2_NATIVE
+	if (depth < 1 || depth > CHAR_MAX)
+		return NULL;
+#endif
 	match_assert(THIS_FILE, 281, bitmap_format_type_valid_depth (format, _bitmap_type_3d, depth));
 
 	bitmap_data *bitmap = (bitmap_data *)match_malloc(THIS_FILE, 283, sizeof(bitmap_data));
@@ -311,7 +344,12 @@ bitmap_data *bitmap_3d_new(short width, short height, short depth, short mipmap_
 			SET_BIT(bitmap->flags, _bitmap_palettized_bit, true);
 		}
 
+#ifdef OPENH2_NATIVE
+		if (!bitmap_new_pixels(bitmap, 312))
+			return NULL;
+#else
 		bitmap->base_address = match_malloc(THIS_FILE, 312, bitmap_get_pixel_data_size(bitmap));
+#endif
 
 		if (bitmap->base_address)
 		{
@@ -362,7 +400,12 @@ bitmap_data *bitmap_cube_map_new(short width, short mipmap_count_excluding_highe
 			SET_BIT(bitmap->flags, _bitmap_palettized_bit, true);
 		}
 
+#ifdef OPENH2_NATIVE
+		if (!bitmap_new_pixels(bitmap, 372))
+			return NULL;
+#else
 		bitmap->base_address = match_malloc(THIS_FILE, 372, bitmap_get_pixel_data_size(bitmap));
+#endif
 
 		if (bitmap->base_address)
 		{
@@ -1047,11 +1090,28 @@ long bitmap_get_pixel_count(bitmap_data const *bitmap)
 {
 	long pixel_count = 0;
 
+#ifdef OPENH2_NATIVE
+	if (!bitmap || !bitmap_verify(bitmap, false) ||
+		(bitmap->type == _bitmap_type_cube_map && bitmap->height != bitmap->width) ||
+		bitmap_format_is_compressed(bitmap->format) != TEST_BIT(bitmap->flags, _bitmap_compressed_bit))
+		return 0;
+	long bits = bitmap_format_get_bits_per_pixel(bitmap->format);
+	if (bits <= 0)
+		return 0;
+#else
 	match_assert(THIS_FILE, 1200, bitmap_verify(bitmap, FALSE));
+#endif
 
 	for (short mipmap_index = 0; mipmap_index <= bitmap->mipmap_count; mipmap_index++)
 	{
+#ifdef OPENH2_NATIVE
+		long count = bitmap_mipmap_get_pixel_count(bitmap, mipmap_index);
+		if (count <= 0 || count > LONG_MAX / bits - pixel_count)
+			return 0;
+		pixel_count += count;
+#else
 		pixel_count += bitmap_mipmap_get_pixel_count(bitmap, mipmap_index);
+#endif
 	}
 
 	return pixel_count;
@@ -1139,6 +1199,11 @@ long bitmap_mipmap_get_pixel_count(bitmap_data const *bitmap, short mipmap_index
 	width = bitmap_mipmap_get_width(bitmap, mipmap_index);
 	height = bitmap_mipmap_get_height(bitmap, mipmap_index);
 	depth = bitmap_mipmap_get_depth(bitmap, mipmap_index);
+#ifdef OPENH2_NATIVE
+	long faces = bitmap->type == _bitmap_type_cube_map ? k_faces_per_cube_count : 1;
+	if (depth <= 0 || width <= 0 || height <= 0 || width > LONG_MAX / faces / depth / height)
+		return 0;
+#endif
 	mipmap_pixel_count = width * height * depth;
 
 	if (bitmap->type == _bitmap_type_cube_map)
@@ -1361,7 +1426,17 @@ bool bitmap_write_pixels_to_buffer(bitmap_data *bitmap, long mipmap_index, long 
 			postprocessed_size = rasterizer_xbox_bitmap_get_pixel_data_size(&local_bitmap);
 			match_assert(THIS_FILE, 1578, postprocessed_size<=buffer_size);
 
+#ifdef OPENH2_NATIVE
+			/* port: reject invalid/oversized postprocessed bitmap output size (OpenH2 PR #113). */
+			success = postprocessed_size > 0 && postprocessed_size <= buffer_size &&
+				rasterizer_xbox_bitmap_rebuild_hardware_format(&local_bitmap, _texture_size_standard, &swizzled);
+			if (!success)
+			{
+				postprocessed_size = 0;
+			}
+#else
 			rasterizer_xbox_bitmap_rebuild_hardware_format(&local_bitmap, _texture_size_standard, &swizzled);
+#endif
 
 			if (swizzled)
 			{

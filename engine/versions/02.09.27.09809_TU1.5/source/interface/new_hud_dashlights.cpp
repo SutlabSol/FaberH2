@@ -20,6 +20,10 @@ NEW_HUD_DASHLIGHTS.CPP
 #include "render/render.h"
 #include "sound/game_sound.h"
 #include "tag_files/tag_groups.h"
+#ifdef OPENH2_NATIVE
+/* port: apply per-bitmap logical HUD scale at draw time for MCC 2x HD HUD bitmaps */
+#include "port/mcc_content.h"
+#endif
 
 /* ---------- constants */
 
@@ -123,7 +127,11 @@ void new_hud_render_dashlights(long user_index)
 			if (bitmap_index != NONE)
 			{
 				bitmap_data *bm = TAG_BLOCK_GET_ELEMENT(&bitmap->bitmaps, bitmap_index, bitmap_data);
+#ifdef OPENH2_NATIVE
+				real element_width = (real)bm->width * mcc_content_get_hud_bitmap_scale(bm) * sprite_scale;
+#else
 				real element_width = (real)bm->width * sprite_scale;
+#endif
 
 				SET_BIT(visible_mask, dashlight_index, true);
 				count++;
@@ -169,8 +177,14 @@ void new_hud_render_dashlights(long user_index)
 					bitmap_data *bitmap_element = TAG_BLOCK_GET_ELEMENT(&bitmap->bitmaps, bitmap_index, bitmap_data);
 					real scale = dashlight_size_scale_from_state(dashlight_state, false);
 					real offset_scale = dashlight_size_scale_from_state(dashlight_state, true);
+#ifdef OPENH2_NATIVE
+					real hud_scale = mcc_content_get_hud_bitmap_scale(bitmap_element);
+					real half_width = (real)bitmap_element->width * hud_scale * 0.5f * (texture_bounds.x1 - texture_bounds.x0);
+					real half_height = (real)bitmap_element->height * hud_scale * 0.5f * (texture_bounds.y1 - texture_bounds.y0);
+#else
 					real half_width = (real)bitmap_element->width * 0.5f * (texture_bounds.x1 - texture_bounds.x0);
 					real half_height = (real)bitmap_element->height * 0.5f * (texture_bounds.y1 - texture_bounds.y0);
+#endif
 
 					offset_real_point2d(&position, offset_scale * half_width, 0.0f);
 

@@ -2143,7 +2143,15 @@ static void network_session_calculate_peer_connectivity(
 					long latency_msec = PIN(qos_result.ping_msec_median, k_network_latency_minimum_msec, k_network_latency_maximum_msec);
 					match_assert(THIS_FILE, 928, latency_count<NUMBEROF(latency_array));
 
+#ifdef OPENH2_NATIVE
+					/* port: guard latency_array stack buffer against exceeding k_network_maximum_machines_per_session. */
+					if (latency_count < (long)NUMBEROF(latency_array))
+					{
+						latency_array[latency_count++] = latency_msec;
+					}
+#else
 					latency_array[latency_count++] = latency_msec;
+#endif
 					latency_maximum = MAX(latency_maximum, latency_msec);
 					latency_minimum = MIN(latency_minimum, latency_msec);
 					has_probe = true;

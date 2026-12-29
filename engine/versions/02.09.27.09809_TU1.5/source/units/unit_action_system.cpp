@@ -1974,8 +1974,14 @@ static void unit_action_weapon_ready(long unit_index, string_id desired_mode, bo
 	if (desired_inventory_index != NONE)
 	{
 		match_assert(THIS_FILE, 1938, desired_inventory_index>=0 && desired_inventory_index<k_maximum_weapons_per_unit);
-
+#ifdef OPENH2_NATIVE
+		if (desired_inventory_index >= 0 && desired_inventory_index < k_maximum_weapons_per_unit)
+		{
+			desired_weapon_index = unit->unit.weapon_object_indices[desired_inventory_index];
+		}
+#else
 		desired_weapon_index = unit->unit.weapon_object_indices[desired_inventory_index];
+#endif
 	}
 
 	if (desired_weapon_index != NONE)

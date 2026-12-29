@@ -57,6 +57,9 @@ VISUAL_TEST_KEYS = (
     "embm_water_and_signed_bumps",
     "v0397_camera_pivot_interp",
     "v0470_mcc13_and_interp_upgrades",
+    "v0570_xemu_tu15_visual_physics_parity",
+    "v0571_xbox_1to1_and_faberh2_split",
+    "v0572_xbox_4x3_ui_pillarbox_parity",
     "Result:",
 )
 

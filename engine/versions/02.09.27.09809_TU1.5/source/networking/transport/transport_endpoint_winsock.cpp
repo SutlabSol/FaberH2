@@ -350,6 +350,19 @@ bool transport_endpoint_bind(transport_endpoint *endpoint, transport_address *ad
 				long error = WSAGetLastError();
 				NETWORK_EVENT(error_level(error), ("transport:endpoint: bind() failed: error= %s", winsock_error_to_string(error)));
 			}
+#ifdef OPENH2_NATIVE /* port: record actual bound UDP game channel port for multi-instance XNADDR */
+			if (success && address->port == 1000)
+			{
+				sockaddr_in bound_sa;
+				int bound_len = (int)sizeof(bound_sa);
+				memset(&bound_sa, 0, sizeof(bound_sa));
+				if (getsockname(endpoint->socket, (sockaddr *)&bound_sa, &bound_len) == 0 &&
+					bound_sa.sin_family == AF_INET)
+				{
+					oh2_xnet_set_bound_game_port((uint16_t)ntohs(bound_sa.sin_port));
+				}
+			}
+#endif
 		}
 	}
 

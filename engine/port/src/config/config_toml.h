@@ -35,6 +35,7 @@ struct oh2_user_settings
 	/* [network] */
 	char master_url[256];
 	char master_key[128];
+	uint16_t master_network_version; /* 0 = default 1002 */
 	char ares_url[256];
 	char ares_peer_id[128];
 	char player_name[64];

@@ -3219,6 +3219,13 @@ bool vehicle_about_to_detonate_near_any_player(long *dangerous_object_index)
 			{
 				real dummy;
 
+#ifdef OPENH2_NATIVE
+				/* port: guard stack arrays unit_indices/players_centers against over-capacity player counts. */
+				if (player_count < 0 || player_count >= k_maximum_players)
+				{
+					break;
+				}
+#endif
 				match_assert(THIS_FILE, 4388, player_count>=0 && player_count<k_maximum_players);
 				unit_indices[player_count] = player->unit_index;
 				object_get_bounding_sphere(player->unit_index, &players_centers[player_count], &dummy);

@@ -272,7 +272,15 @@ void impact_delete(long impact_datum_index)
 	if (impact->m_score_sorted_order != NONE)
 	{
 		match_assert(THIS_FILE, 297, IN_RANGE(impact->m_score_sorted_order, 0, c_impact::k_maximum_impact_count-1));
+#ifdef OPENH2_NATIVE
+		/* port: guard sorted_indexes array against out-of-range m_score_sorted_order. */
+		if (impact->m_score_sorted_order >= 0 && impact->m_score_sorted_order < c_impact::k_maximum_impact_count)
+		{
+			g_impact_globals.sorted_indexes[impact->m_score_sorted_order] = NONE;
+		}
+#else
 		g_impact_globals.sorted_indexes[impact->m_score_sorted_order] = NONE;
+#endif
 	}
 
 	impact->halt_managed_effects(true, true);
@@ -668,6 +676,13 @@ static void impacts_quicksort()
 	iterator.begin(g_impact_data);
 	while (iterator.next())
 	{
+#ifdef OPENH2_NATIVE
+		/* port: guard sorted_indexes array capacity. */
+		if (sorted_indexes_count >= c_impact::k_maximum_impact_count)
+		{
+			break;
+		}
+#endif
 		match_assert(THIS_FILE, 784, IN_RANGE(sorted_indexes_count, 0, c_impact::k_maximum_impact_count-1));
 
 		g_impact_globals.sorted_indexes[sorted_indexes_count++] = iterator.get_index();

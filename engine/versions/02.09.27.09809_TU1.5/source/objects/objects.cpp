@@ -95,6 +95,10 @@
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
+#ifdef OPENH2_NATIVE
+/* port: PR #116/#117 — validate object names, definitions, and node/region storage (non-throwing). */
+#include "cache/cache_file_tag_blocks.h"
+#endif
 
 /* ---------- constants */
 
@@ -1401,6 +1405,46 @@ void c_object_identifier::clear()
 	m_unique_id = NONE;
 }
 
+#ifdef OPENH2_NATIVE
+/* port: PR #117 — validate concrete type and block sizes before placement or narrowing to shorts. */
+static bool object_definition_blocks_valid(long definition_index)
+{
+	object_definition const *definition = (object_definition const *)tag_try_and_get_unsafe(OBJECT_DEFINITION_TAG, definition_index);
+	if (!definition || (unsigned long)definition % alignof(object_definition))
+		return false;
+	cache_file_tag_instance const &instance = global_tag_instances[DATUM_INDEX_TO_ABSOLUTE_INDEX(definition_index)];
+	if (instance.size < (long)sizeof(*definition))
+		return false;
+
+	_object_definition const &object = definition->object;
+	if (object.type < 0 || object.type >= NUMBER_OF_OBJECT_TYPES ||
+		object_type_definition_get((e_object_type)object.type)->group_tag != instance.group_tag ||
+		!cache_file_tag_block_valid<object_attachment_definition>(object.attachments) ||
+		!cache_file_tag_block_valid<object_change_color_definition>(object.change_colors) ||
+		object.attachments.count > SHORT_MAX / (long)sizeof(s_object_attachment) ||
+		object.change_colors.count > SHORT_MAX / (long)(2 * sizeof(real_rgb_color)))
+		return false;
+
+	if (object.model.index == NONE)
+		return true;
+	s_model_definition const *model = (s_model_definition const *)tag_try_and_get_unsafe(MODEL_DEFINITION_TAG, object.model.index);
+	if (!model || (unsigned long)model % alignof(s_model_definition) ||
+		global_tag_instances[DATUM_INDEX_TO_ABSOLUTE_INDEX(object.model.index)].size < (long)sizeof(*model) ||
+		model->runtime_nodes.count > MAXIMUM_NODES_PER_MODEL || model->runtime_regions.count > MAXIMUM_REGIONS_PER_MODEL ||
+		!cache_file_tag_block_valid<s_model_node>(model->runtime_nodes) ||
+		!cache_file_tag_block_valid<s_model_region>(model->runtime_regions) ||
+		!cache_file_tag_block_valid<s_model_damage_info>(model->damage_info))
+		return false;
+	if (model->damage_info.count)
+	{
+		tag_block const &sections = ((s_model_damage_info const *)model->damage_info.address)->damage_sections;
+		if (!cache_file_tag_block_valid<s_model_damage_section>(sections) || sections.count > SHORT_MAX / (long)sizeof(object_damage_section))
+			return false;
+	}
+	return true;
+}
+#endif
+
 long object_new(object_placement_data *data)
 {
 	long object_index = NONE;
@@ -1411,6 +1455,11 @@ long object_new(object_placement_data *data)
 	match_assert_valid_real_vector3d(THIS_FILE, 1812, &data->angular_velocity);
 	match_assert_valid_real_vector3d(THIS_FILE, 1813, &data->translational_velocity);
 	match_assert(THIS_FILE, 1814, data->scale>0.0f);
+
+#ifdef OPENH2_NATIVE
+	if (data->definition_index != NONE && !object_definition_blocks_valid(data->definition_index))
+		return NONE;
+#endif
 
 	if (!TEST_BIT(data->flags, _new_object_exact_placement_bit) && data->definition_index != NONE)
 	{
@@ -2212,6 +2261,15 @@ real_matrix4x3 *object_get_node_matrices(long object_index, long *out_node_count
 	object_datum *object = object_get(object_index);
 
 	match_assert(THIS_FILE, 2845, out_node_count);
+#ifdef OPENH2_NATIVE
+	/* port: PR #117 — fail closed if node matrix storage exceeds TU scratch space. */
+	long bytes = object->object.node_matrices.size;
+	if (bytes < 0 || bytes % sizeof(real_matrix4x3) || bytes / sizeof(real_matrix4x3) > MAXIMUM_NODES_PER_MODEL)
+	{
+		*out_node_count = 0;
+		return NULL;
+	}
+#endif
 
 	return (real_matrix4x3 *)OBJECT_HEADER_BLOCK_GET_WITH_COUNT(object_index, object, &object->object.node_matrices, sizeof(real_matrix4x3), out_node_count);
 }
@@ -3128,6 +3186,18 @@ void object_get_region_information(long object_index, long *region_count, char *
 	char *char_data;
 
 	match_assert(THIS_FILE, 4003, region_count);
+#ifdef OPENH2_NATIVE
+	/* port: PR #117 — fail closed if region array storage exceeds TU permutation space. */
+	long bytes = object->object.region_information.size;
+	if (bytes < 0 || bytes % k_storage_per_region || bytes / k_storage_per_region > MAXIMUM_REGIONS_PER_MODEL)
+	{
+		*region_count = 0;
+		if (region_permutation_indices) *region_permutation_indices = NULL;
+		if (region_render_permutation_indices) *region_render_permutation_indices = NULL;
+		if (region_information) *region_information = NULL;
+		return;
+	}
+#endif
 
 	char_data = (char *)OBJECT_HEADER_BLOCK_GET_WITH_COUNT(object_index, object, &object->object.region_information, sizeof(char), region_count);
 	*region_count = *region_count / k_storage_per_region;
@@ -3781,9 +3851,40 @@ void object_set_scenario_permutation(long object_index, s_scenario_object_permut
 {
 }
 
+#ifdef OPENH2_NATIVE
+/* port: PR #116 — validate object name index and back-reference before creation/displacement. */
+static bool object_name_index_valid(short name_index)
+{
+	tag_block const &names = global_scenario_get()->object_names;
+	return name_index >= 0 && name_index < names.count && names.count <= MAXIMUM_OBJECT_NAMES_PER_SCENARIO &&
+		cache_file_tag_block_valid<scenario_object_name>(names);
+}
+
+static bool object_name_placement_valid(scenario_object_name const *name, short name_index)
+{
+	long index = name->runtime_scenario_datum_index;
+	if (index < 0 || name->runtime_object_type < 0 || name->runtime_object_type >= NUMBER_OF_OBJECT_TYPES)
+		return false;
+	long size;
+	tag_block *datums = scenario_get_object_type_scenario_datums(global_scenario_get(), (e_object_type)name->runtime_object_type, &size);
+	if (!datums || index >= datums->count)
+		return false;
+	s_scenario_object const *object = (s_scenario_object const *)tag_block_get_element_with_size(datums, index, size);
+	return object && object->header.name_index == name_index;
+}
+#endif
+
 long object_new_by_name(short name_index, bool displace_previous_object)
 {
+#ifdef OPENH2_NATIVE
+	if (!object_name_index_valid(name_index))
+		return NONE;
+#endif
 	scenario_object_name *name = TAG_BLOCK_GET_ELEMENT(&global_scenario_get()->object_names, name_index, scenario_object_name);
+#ifdef OPENH2_NATIVE
+	if (!object_name_placement_valid(name, name_index))
+		return NONE;
+#endif
 	long previous_object_index = object_name_list_lookup(name_index);
 	long object_index = NONE;
 
@@ -3841,7 +3942,11 @@ long object_index_from_name_index(short name_index)
 
 void object_set_object_index_for_name_index(short name_index, long object_index)
 {
+#ifdef OPENH2_NATIVE
+	if (object_name_index_valid(name_index))
+#else
 	if (name_index >= 0 && name_index < global_scenario_get()->object_names.count)
+#endif
 	{
 		g_object_name_list[name_index] = object_index;
 	}
@@ -4481,6 +4586,15 @@ bool object_header_block_allocate(long object_index, short block_reference_offse
 	object_header_datum *object_header = object_header_get(object_index);
 	bool success = false;
 
+#ifdef OPENH2_NATIVE
+	/* port: account for alignment padding before mutating object_header->data_size (OpenH2 PR #117). */
+	if (size < 0 || alignment_bits < 0 || alignment_bits >= 8 || block_reference_offset < 0 ||
+		block_reference_offset + (long)sizeof(object_header_block_reference) > object_header->data_size ||
+		(size && size + MASK(alignment_bits) > SHORT_MAX - object_header->data_size))
+	{
+		return false;
+	}
+#endif
 	match_assert(THIS_FILE, 5673, size>=0);
 	match_assert(THIS_FILE, 5674, object_header->data_size+size<=SHORT_MAX);
 	match_assert(THIS_FILE, 5675, alignment_bits>=0 && alignment_bits<8);
@@ -7090,7 +7204,11 @@ static void object_name_list_delete(long object_index)
 
 		object->object.name_index = NONE;
 
+#ifdef OPENH2_NATIVE
+		for (short name_index = 0; name_index < MAXIMUM_OBJECT_NAMES_PER_SCENARIO && name_index < scenario->object_names.count; name_index++)
+#else
 		for (short name_index = 0; name_index < scenario->object_names.count; name_index++)
+#endif
 		{
 			if (g_object_name_list[name_index] == object_index)
 			{
@@ -7126,6 +7244,10 @@ static long object_new_from_scenario_internal(e_object_type object_type, long sc
 		match_assert(THIS_FILE, 8902, identifier.get_source()==_object_source_editor || identifier.get_source()==_object_source_structure_object);
 	}
 
+#ifdef OPENH2_NATIVE
+	if (scenario_object->header.name_index != NONE && !object_name_index_valid(scenario_object->header.name_index))
+		return NONE;
+#endif
 	if (scenario_object->header.palette_entry_index != NONE &&
 		(scenario_object->header.name_index == NONE || object_name_list_lookup(scenario_object->header.name_index) == NONE))
 	{

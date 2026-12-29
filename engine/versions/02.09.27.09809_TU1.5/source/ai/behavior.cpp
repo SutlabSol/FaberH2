@@ -14880,14 +14880,24 @@ static bool behavior_grapple_perform(long actor_index, behavior_state *data)
 		real_vector3d test_vector;
 		scale_vector3d(global_down3d, 4.0f, &test_vector);
 		point_from_line3d(&position, global_up3d, 1.0f, &position);
+		bool grapple_col_pushed = false;
 		if (global_collision_log_enable)
 		{
 			match_assert(BEHAVIOR_GRAPPLE_INL, 198, global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH);
+#ifdef OPENH2_NATIVE
+			if (global_current_collision_user_depth >= 0 && global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH)
+			{
+				global_current_collision_users[global_current_collision_user_depth++] = _collision_user_ai_move;
+				grapple_col_pushed = true;
+			}
+#else
 			global_current_collision_users[global_current_collision_user_depth] = _collision_user_ai_move;
 			global_current_collision_user_depth++;
+			grapple_col_pushed = true;
+#endif
 		}
 		bool found_ground = collision_test_vector(k_movement_collision_flags & ~FLAG(_collision_test_objects_vehicles_bit), &position, &test_vector, pref->object_index, actor->meta.unit_index, &collision_result);
-		if (global_collision_log_enable)
+		if (global_collision_log_enable && grapple_col_pushed)
 		{
 			match_assert(BEHAVIOR_GRAPPLE_INL, 206, global_current_collision_user_depth > 1);
 			global_current_collision_user_depth--;
@@ -14957,14 +14967,24 @@ bool cure_isolation_test_vector(long actor_index, real_vector3d *target_vector, 
 		pathfinding_test_ray2d(pathfinding, &actor->input.position.body_position, actor->input.pathfinding_sector_index, NONE, target_vector, 5.0f, &ray2d_result);
 		start_point = ray2d_result.point;
 		distance = ray2d_result.t;
+		bool iso_col_pushed0 = false;
 		if (global_collision_log_enable)
 		{
 			match_assert(BEHAVIOR_CURE_ISOLATION_INL, 0x2e, global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH);
+#ifdef OPENH2_NATIVE
+			if (global_current_collision_user_depth >= 0 && global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH)
+			{
+				global_current_collision_users[global_current_collision_user_depth++] = _collision_user_ai_path;
+				iso_col_pushed0 = true;
+			}
+#else
 			global_current_collision_users[global_current_collision_user_depth] = _collision_user_ai_path;
 			global_current_collision_user_depth++;
+			iso_col_pushed0 = true;
+#endif
 		}
 		bool ray_obstructed = collision_test_vector(k_movement_collision_flags, &start_point, global_down3d, actor->meta.unit_index, NONE, &collision_result);
-		if (global_collision_log_enable)
+		if (global_collision_log_enable && iso_col_pushed0)
 		{
 			match_assert(BEHAVIOR_CURE_ISOLATION_INL, 0x30, global_current_collision_user_depth > 1);
 			global_current_collision_user_depth--;
@@ -14985,14 +15005,24 @@ bool cure_isolation_test_vector(long actor_index, real_vector3d *target_vector, 
 		point_from_line3d(&origin, global_up3d, 0.4f, &origin);
 		real_vector3d test_vector;
 		vector_from_points3d(&test_point, &origin, &test_vector);
+		bool iso_col_pushed1 = false;
 		if (global_collision_log_enable)
 		{
 			match_assert(BEHAVIOR_CURE_ISOLATION_INL, 0x46, global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH);
+#ifdef OPENH2_NATIVE
+			if (global_current_collision_user_depth >= 0 && global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH)
+			{
+				global_current_collision_users[global_current_collision_user_depth++] = _collision_user_ai_path;
+				iso_col_pushed1 = true;
+			}
+#else
 			global_current_collision_users[global_current_collision_user_depth] = _collision_user_ai_path;
 			global_current_collision_user_depth++;
+			iso_col_pushed1 = true;
+#endif
 		}
 		bool ray_obstructed = collision_test_vector(k_movement_collision_flags, &test_point, &test_vector, actor->meta.unit_index, NONE, &collision_result);
-		if (global_collision_log_enable)
+		if (global_collision_log_enable && iso_col_pushed1)
 		{
 			match_assert(BEHAVIOR_CURE_ISOLATION_INL, 0x48, global_current_collision_user_depth > 1);
 			global_current_collision_user_depth--;

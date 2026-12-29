@@ -305,7 +305,7 @@ utf8 const *c_language_pack::get_string_utf8(string_id string, long start_index,
 	if (!found)
 	{
 #ifdef OPENH2_NATIVE
-		if (mcc_content_is_active())
+		if (mcc_content_is_map_open())
 		{
 			string_id remapped = (string_id)mcc_content_remap_xbox_to_mcc_string_id((uint32_t)string);
 			if (remapped != string)

@@ -39,6 +39,7 @@ struct port_config
 	char instance_name[64];
 	char master_url[256];
 	char master_key[128];
+	uint16_t master_network_version; /* 0 = default k_openh2_network_version (1002) */
 	char operator_key[256];
 	char public_address[128];
 	char connect_address[128];
@@ -72,6 +73,7 @@ struct port_config
 	char ffmpeg_path[512];
 	char dump_trace_path[512];
 	char physics_trace_path[512];
+	char bench_vehicles_path[512];
 	bool has_fixed_seed;
 	uint32_t fixed_seed;
 	bool classic_superbounce;
@@ -137,5 +139,22 @@ void oh2_achievement_event_weapon_picked_up(char const *weapon_tag_name);
 void oh2_achievement_event_multiplayer_kill(char const *weapon_tag_name, bool dual_wielding, bool is_bxr_combo);
 void oh2_achievement_event_medal_received(char const *medal_key);
 void oh2_achievement_event_multiplayer_match_complete(bool won, int kills, int deaths, int assists);
+
+/* Headless Coagulation vehicle/grenade/camera physics parity benchmark (physics_native.cpp) */
+void oh2_bench_vehicles_on_tick(void);
+bool oh2_bench_vehicles_get_input(short *lx, short *ly, short *rx, short *ry, bool *ltrig, bool *rtrig, bool *a_btn);
+
+/* Per-peer XNet / multi-instance UDP port helpers (winsock_native.cpp) */
+#ifdef __cplusplus
+extern "C" {
+#endif
+void oh2_xnet_set_bound_game_port(uint16_t port);
+uint16_t oh2_xnet_get_bound_game_port(void);
+void oh2_xnet_set_public_ipv4(uint32_t ipv4_net);
+void oh2_xnet_build_peer_xnaddr(uint32_t ipv4_net, uint16_t game_port, uint8_t out_xnaddr36[36]);
+uint16_t oh2_xnet_extract_peer_port(void const *xnaddr36);
+#ifdef __cplusplus
+}
+#endif
 
 #endif // __PORT_RUNTIME_H__

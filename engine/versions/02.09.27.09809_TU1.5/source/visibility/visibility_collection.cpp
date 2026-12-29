@@ -894,6 +894,13 @@ unsigned long *c_visibility_collection::get_subpart_bitvector_space(long subpart
 		bitvector = m_items.visible_subpart_bitvector;
 
 		long max_long_size = NUMBEROF(m_items.visible_subpart_bitvector);
+#ifdef OPENH2_NATIVE
+		/* port: TU reserves the last word; return NULL if subpart_count cannot fit (OpenH2 PR #107). */
+		if (subpart_count > (max_long_size - 1) * LONG_BITS)
+		{
+			return NULL;
+		}
+#endif
 		long subpart_long_size = BIT_VECTOR_SIZE_IN_LONGS(subpart_count);
 
 		if (m_items.visible_subpart_bitvector_count + subpart_long_size < max_long_size)

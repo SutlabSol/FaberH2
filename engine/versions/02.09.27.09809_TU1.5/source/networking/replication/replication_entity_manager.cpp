@@ -96,6 +96,13 @@ bool c_replication_entity_manager::create_local_entity_collection(long entity_co
 	long absolute_indices[k_replication_entity_manager_maximum_collection_size];
 	long entity_num;
 
+#ifdef OPENH2_NATIVE
+	/* port: fail closed if entity_count exceeds absolute_indices stack array. */
+	if (!out_entity_indices || entity_count < 2 || entity_count > k_replication_entity_manager_maximum_collection_size)
+	{
+		return false;
+	}
+#endif
 	match_assert(THIS_FILE, 142, entity_count>=2 && entity_count<=k_replication_entity_manager_maximum_collection_size);
 	match_assert(THIS_FILE, 143, out_entity_indices);
 

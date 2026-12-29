@@ -193,6 +193,13 @@ void model_select_initial_permutation(long model_index, long variant_index, char
 
 				if (!TEST_BIT(permutation->flags, _model_permutation_cannot_be_chosen_randomly_bit))
 				{
+#ifdef OPENH2_NATIVE
+					/* port: guard possibilities stack array against over-capacity region permutations. */
+					if (possibility_count >= (long)NUMBEROF(possibilities))
+					{
+						break;
+					}
+#endif
 					match_assert(THIS_FILE, 234, possibility_count<NUMBEROF(possibilities));
 
 					possibilities[possibility_count].region_permutation_index = permutation_index;
@@ -427,6 +434,13 @@ void model_node_matrices_from_orientations(render_model_definition const *render
 
 			if (node->next_sibling_node_index != NONE)
 			{
+#ifdef OPENH2_NATIVE
+				/* port: guard node_stack queue write index against exceeding MAXIMUM_NODES_PER_MODEL. */
+				if (write_index >= (long)NUMBEROF(node_stack))
+				{
+					break;
+				}
+#endif
 				match_assert(THIS_FILE, 512, write_index<NUMBEROF(node_stack));
 
 				node_stack[write_index++] = node->next_sibling_node_index;
@@ -434,6 +448,12 @@ void model_node_matrices_from_orientations(render_model_definition const *render
 
 			if (node->first_child_node_index != NONE)
 			{
+#ifdef OPENH2_NATIVE
+				if (write_index >= (long)NUMBEROF(node_stack))
+				{
+					break;
+				}
+#endif
 				match_assert(THIS_FILE, 518, write_index<NUMBEROF(node_stack));
 
 				node_stack[write_index++] = node->first_child_node_index;

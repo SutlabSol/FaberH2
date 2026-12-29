@@ -288,6 +288,25 @@ void cache_files_dispose(void)
 	oh2_utility_drives_unmount();
 }
 
+bool xbox_virtual_map_exists(char const *xbox_path)
+{
+	if (!xbox_path || !xbox_path[0]) return false;
+	if (xiso_is_mounted())
+	{
+		xiso_entry probe = {};
+		if (xiso_find(xbox_path, &probe) && !probe.is_directory) return true;
+	}
+	char host[512] = "";
+	bool is_game = false;
+	if (port_translate_path(xbox_path, host, sizeof(host), &is_game) && host[0])
+	{
+		DWORD attr = GetFileAttributesA(host);
+		if (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY))
+			return true;
+	}
+	return false;
+}
+
 bool cache_file_open(char const *scenario_name, void *void_header)
 {
 	/* port: honor active map source selector (Standard / MCC / Custom) */
@@ -307,13 +326,12 @@ bool cache_file_open(char const *scenario_name, void *void_header)
 		if (is_mainmenu)
 		{
 			char xbox_mm_path[260] = "";
+			char short_mm_path[260] = "";
 			cache_file_get_path(scenario_name, xbox_mm_path, sizeof(xbox_mm_path));
-			bool have_xbox_mm = (xbox_mm_path[0] && GetFileAttributesA(xbox_mm_path) != INVALID_FILE_ATTRIBUTES);
-			if (!have_xbox_mm && xiso_is_mounted())
-			{
-				xiso_entry probe = {};
-				have_xbox_mm = xiso_find("d:\\maps\\mainmenu.map", &probe) && !probe.is_directory;
-			}
+			build_short_map_path("mainmenu", short_mm_path, sizeof(short_mm_path));
+			bool have_xbox_mm = xbox_virtual_map_exists(xbox_mm_path) ||
+				xbox_virtual_map_exists(short_mm_path) ||
+				xbox_virtual_map_exists("d:\\maps\\mainmenu.map");
 			if (have_xbox_mm)
 			{
 				port_log("cache_file_open: keeping Xbox mainmenu.map shell instead of MCC stub");
@@ -342,8 +360,11 @@ bool cache_file_open(char const *scenario_name, void *void_header)
 	{
 		/* Standard Xbox map path if present, otherwise fall back gracefully to active MCC pack. */
 		char test_path[260] = "";
+		char short_test_path[260] = "";
 		cache_file_get_path(scenario_name, test_path, sizeof(test_path));
-		if (GetFileAttributesA(test_path) == INVALID_FILE_ATTRIBUTES && mcc_content_open_map(scenario_name, void_header))
+		build_short_map_path(scenario_name, short_test_path, sizeof(short_test_path));
+		if (!xbox_virtual_map_exists(test_path) && !xbox_virtual_map_exists(short_test_path) &&
+			mcc_content_open_map(scenario_name, void_header))
 		{
 			g_active_map_is_mcc = true;
 			_snprintf_s(g_load_display_name, sizeof(g_load_display_name), _TRUNCATE, "%s", scenario_name ? scenario_name : "");
@@ -364,6 +385,7 @@ bool cache_file_open(char const *scenario_name, void *void_header)
 			s_cache_file_header *hdr = (s_cache_file_header *)void_header;
 			if (open_slot(&g_active_map, cm.full_path, hdr))
 			{
+				if (mcc_content_is_map_open()) mcc_content_close_map();
 				g_active_map_is_mcc = false;
 				char const *dn = hdr ? hdr->name.get_string() : scenario_name;
 				port_set_current_map(dn);
@@ -386,6 +408,7 @@ bool cache_file_open(char const *scenario_name, void *void_header)
 			return false;
 		}
 	}
+	if (mcc_content_is_map_open()) mcc_content_close_map();
 	g_active_map_is_mcc = false;
 	char const *display_name = hdr ? hdr->name.get_string() : scenario_name;
 	port_set_current_map(display_name);
@@ -419,7 +442,7 @@ void cache_file_close(void)
 		}
 	}
 	if (g_cache_io_cs_init) EnterCriticalSection(&g_cache_io_cs);
-	if (g_active_map_is_mcc || mcc_content_is_active())
+	if (g_active_map_is_mcc || mcc_content_is_map_open())
 	{
 		mcc_content_close_map();
 	}

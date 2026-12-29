@@ -595,6 +595,13 @@ static void bsp3d_test_sphere_recursive(
 
 		if (above && below)
 		{
+#ifdef OPENH2_NATIVE
+			/* port: guard plane_stack against exceeding MAXIMUM_BSP3D_DEPTH on deep/cyclic BSP trees. */
+			if (data->stack_depth < 0 || data->stack_depth >= MAXIMUM_BSP3D_DEPTH)
+			{
+				return;
+			}
+#endif
 			match_assert(THIS_FILE, 580, data->stack_depth>=0 && data->stack_depth<MAXIMUM_BSP3D_DEPTH);
 
 			data->plane_stack[data->stack_depth++] = (short)(node->plane_index & k_bsp3d_plane_designator_index_mask | k_bsp3d_plane_designator_back_flag);
@@ -1163,6 +1170,13 @@ static bool bsp3d_test_pill_recursive(
 		{
 			bool plane_negated = vn > 0.0f;
 
+#ifdef OPENH2_NATIVE
+			/* port: guard plane_stack against exceeding MAXIMUM_BSP3D_DEPTH on deep/cyclic BSP trees. */
+			if (data->stack_depth < 0 || data->stack_depth >= MAXIMUM_BSP3D_DEPTH)
+			{
+				return false;
+			}
+#endif
 			match_assert(THIS_FILE, 1175, data->stack_depth>=0 && data->stack_depth<MAXIMUM_BSP3D_DEPTH);
 
 			data->plane_stack[data->stack_depth++] = (short)(node->plane_index & k_bsp3d_plane_designator_index_mask | (plane_negated ? k_bsp3d_plane_designator_back_flag : 0));

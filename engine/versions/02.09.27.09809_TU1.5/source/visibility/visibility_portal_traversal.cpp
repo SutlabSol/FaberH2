@@ -513,6 +513,13 @@ static void build_working_portal_stack_build_region(cluster_working_portals_s *c
 	for (working_portal_index = 0, working_portal_count = working_portal_stack->portal_stack.count(); working_portal_index < working_portal_count; working_portal_index++)
 	{
 		long cluster_index = working_portal_stack->portal_stack.get(working_portal_index)->cluster_index;
+#ifdef OPENH2_NATIVE
+		/* port: guard clusters_to_region_clusters against out-of-range cluster index. */
+		if (cluster_index < 0 || cluster_index >= MAXIMUM_CLUSTERS_PER_STRUCTURE)
+		{
+			continue;
+		}
+#endif
 		long first_working_portal_index = cluster_working_portals->get_first((short)cluster_index);
 
 		if (working_portal_index == first_working_portal_index)

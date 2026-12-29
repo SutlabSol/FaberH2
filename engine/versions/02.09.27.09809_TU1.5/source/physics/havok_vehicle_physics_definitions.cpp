@@ -118,7 +118,7 @@ bool havok_vehicle_physics_definition_valid(s_havok_vehicle_physics_definition c
 			(unsigned long)block.count <= (size - offset) / element_size;
 	};
 
-	bool const mcc = mcc_content_is_active();
+	bool const mcc = mcc_content_is_map_open();
 	if (physics->anti_gravity_points.count > k_maximum_anti_gravity_points_per_vehicle_physics_definition ||
 		physics->friction_points.count > k_maximum_friction_points_per_vehicle_physics_definition ||
 		!(valid_block(physics->anti_gravity_points, sizeof(s_anti_gravity_point_definition)) ||

@@ -10,6 +10,9 @@
 #include "networking/transport/transport_private.h"
 #include "networking/transport/transport_security.h"
 #include "networking/transport/winsockx.h"
+#ifdef OPENH2_NATIVE /* port: per-peer XNADDR.wPortOnline helper */
+#include "port/port_runtime.h"
+#endif
 
 /* ---------- constants */
 
@@ -886,6 +889,16 @@ static bool transport_secure_address_decode_internal(
 
 		if (succeeded)
 		{
+#ifdef OPENH2_NATIVE /* port: remap destination port using peer XNADDR.wPortOnline for multi-instance / NAT */
+			if (key_platform == _transport_platform_xbox && port >= 1000 && port <= 1010)
+			{
+				uint16_t peer_base = oh2_xnet_extract_peer_port(secure_address);
+				if (peer_base != 0)
+				{
+					port = (unsigned short)(peer_base + (port - 1000));
+				}
+			}
+#endif
 			transport_address_ipv4_build(usable_address, SWAP4(xbox_address.S_un.S_addr), port);
 			succeeded = transport_address_valid(usable_address);
 		}

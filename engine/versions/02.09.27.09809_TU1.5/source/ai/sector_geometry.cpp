@@ -684,15 +684,25 @@ long sector_index_from_point(
 	point_from_line3d(point, normal, k_sector_raycast_offset, &collision_origin);
 	scale_vector3d(normal, -4.0f, &collision_vector);
 
+	bool collision_user_pushed = false;
 	if (global_collision_log_enable)
 	{
 		match_assert(THIS_FILE, 727, global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH);
+#ifdef OPENH2_NATIVE
+		if (global_current_collision_user_depth >= 0 && global_current_collision_user_depth < MAXIMUM_COLLISION_USER_STACK_DEPTH)
+		{
+			global_current_collision_users[global_current_collision_user_depth++] = _collision_user_ai_path;
+			collision_user_pushed = true;
+		}
+#else
 		global_current_collision_users[global_current_collision_user_depth++] = _collision_user_ai_path;
+		collision_user_pushed = true;
+#endif
 	}
 
 	success = collision_test_vector(_collision_test_pathfinding_flags, &collision_origin, &collision_vector, NONE, NONE, &result);
 
-	if (global_collision_log_enable)
+	if (global_collision_log_enable && collision_user_pushed)
 	{
 		match_assert(THIS_FILE, 735, global_current_collision_user_depth > 1);
 		global_current_collision_user_depth--;

@@ -61,6 +61,20 @@ static void render_lod_new_set_last_level_of_detail_rendered(long object_index, 
 static bool g_warn_about_missing_geometry = true;
 static long g_missing_geometry_warning_delay = 0;
 
+#ifdef OPENH2_NATIVE
+/* port: PR #115 — sh_rotate and sh_dot_order3 both require the TU order (non-throwing). */
+static prt_info *render_model_prt_info_get(render_model_definition const *model)
+{
+	if (!model || !model->prt_info.count || !cache_file_tag_block_valid<prt_info>(model->prt_info))
+		return NULL;
+
+	prt_info *info = TAG_BLOCK_GET_ELEMENT(&model->prt_info, 0, prt_info);
+	if (!info || info->m_sh_order != k_prt_sh_order)
+		return NULL;
+	return info;
+}
+#endif
+
 /* ---------- public code */
 
 void render_lod_new_get_model_info(
@@ -200,6 +214,26 @@ void render_lod_new_get_model_info(
 				if (TEST_BIT(info->effect_flags, _render_object_effect_prt_bit))
 				{
 					render_model_definition const *render_model = render_model_definition_get(info->render_model_index[render_model_storage_index]);
+#ifdef OPENH2_NATIVE
+					/* port: PR #115 — validate model PRT lighting order before precomputing PCA. */
+					prt_info *model_prt_info = render_model_prt_info_get(render_model);
+					if (model_prt_info)
+					{
+						success = c_prt_manager::precompute_pca_new(
+							*object_center,
+							model_prt_info,
+							info->level_of_detail,
+							info->object_index[render_model_storage_index],
+							(s_model_skinning *)rasterizer_memory_get(info->skinning_memory_index[render_model_storage_index]),
+							info->region_count[render_model_storage_index],
+							info->region_section_indices[render_model_storage_index],
+							info->render_model_index[render_model_storage_index]);
+					}
+					else
+					{
+						success = false;
+					}
+#else
 					prt_info *model_prt_info = TAG_BLOCK_GET_ELEMENT(&render_model->prt_info, 0, prt_info);
 
 					success = c_prt_manager::precompute_pca_new(
@@ -211,6 +245,7 @@ void render_lod_new_get_model_info(
 						info->region_count[render_model_storage_index],
 						info->region_section_indices[render_model_storage_index],
 						info->render_model_index[render_model_storage_index]);
+#endif
 				}
 
 				render_object_update_change_colors(info->object_index[render_model_storage_index], false);
@@ -435,9 +470,15 @@ static short render_object_get_object_render_info(
 
 					if (render_model->prt_info.count > 0)
 					{
+#ifdef OPENH2_NATIVE
+						/* port: PR #115 — validate model PRT lighting data before loading cache block. */
+						prt_info *model_prt_info = render_model_prt_info_get(render_model);
+						if (model_prt_info && geometry_cache_block_load(&model_prt_info->block_info))
+#else
 						prt_info *model_prt_info = TAG_BLOCK_GET_ELEMENT(&render_model->prt_info, 0, prt_info);
 
 						if (geometry_cache_block_load(&model_prt_info->block_info))
+#endif
 						{
 							SET_BIT(info->effect_flags, _render_object_effect_prt_bit, true);
 						}

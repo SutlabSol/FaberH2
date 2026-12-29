@@ -35,6 +35,10 @@
 #include "shaders/shader_postprocess_definitions.h"
 #include "tag_files/tag_group_tags.h"
 #include "tag_files/tag_groups.h"
+#ifdef OPENH2_NATIVE
+/* port: PR #102 — check cloth vertex/index/link storage before attaching. */
+#include "cache/cache_file_tag_blocks.h"
+#endif
 #include "units/units.h"
 
 /* ---------- constants */
@@ -348,6 +352,38 @@ static bool cloth_should_render(long cloth_datum_index)
 	return should_render;
 }
 
+#ifdef OPENH2_NATIVE
+/* port: PR #102 — validate cloth mesh indices and link bounds (non-throwing). */
+static bool cloth_indices_valid(tag_block const &indices, long vertex_count)
+{
+	if (!cache_file_tag_block_valid<cloth_index_definition>(indices))
+		return false;
+	for (long index = 0; index < indices.count; index++)
+	{
+		long vertex = TAG_BLOCK_GET_ELEMENT(&indices, index, cloth_index_definition const)->index;
+		if (!VALID_INDEX(vertex, vertex_count))
+			return false;
+	}
+	return true;
+}
+
+static bool cloth_definition_valid(cloth_definition const *definition)
+{
+	long count = definition->vertices.count;
+	if (count <= 0 || count > k_maximum_vertices_per_cloth || !cache_file_tag_block_valid<cloth_vertex_definition>(definition->vertices) ||
+		definition->indices.count % 3 || !cloth_indices_valid(definition->indices, count) ||
+		!cloth_indices_valid(definition->strip_indices, count) || !cache_file_tag_block_valid<cloth_link_definition>(definition->links))
+		return false;
+	for (long index = 0; index < definition->links.count; index++)
+	{
+		cloth_link_definition const *link = TAG_BLOCK_GET_ELEMENT(&definition->links, index, cloth_link_definition const);
+		if (!VALID_INDEX(link->indices[0], count) || !VALID_INDEX(link->indices[1], count))
+			return false;
+	}
+	return true;
+}
+#endif
+
 static bool cloth_new_attachment(long cloth_datum_index, long object_index)
 {
 	cloth_datum *cloth = DATUM_GET(cloth_data, cloth_datum_index, cloth_datum);
@@ -358,6 +394,10 @@ static bool cloth_new_attachment(long cloth_datum_index, long object_index)
 	match_assert(THIS_FILE, 460, cloth->object_index==object_index);
 	match_assert(THIS_FILE, 461, object_index!=NONE);
 
+#ifdef OPENH2_NATIVE
+	if (!cloth_definition_valid(cloth_definition))
+		return false;
+#endif
 	bool success = cloth_setup_attachments(cloth_datum_index);
 
 	if (success)
@@ -438,6 +478,10 @@ static bool cloth_setup_attachments(long cloth_datum_index)
 				index = (long)(ceilf((real)marker_index * increment) * cloth_definition->grid[0]);
 			}
 
+#ifdef OPENH2_NATIVE
+			if (!VALID_INDEX(index, cloth_definition->vertices.count))
+				return false;
+#endif
 			attachment->marker_index = (short)order[marker_index];
 			attachment->vertex_index = (short)index;
 		}

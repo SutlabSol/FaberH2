@@ -363,6 +363,16 @@ void game_initialize_for_new_map(game_options const *options)
 
 	real_math_reset_precision();
 	random_seed_allow_use();
+#ifdef OPENH2_NATIVE
+	/* port: apply fixed RNG seed before map/spawn initialization for tick-1 determinism */
+	{
+		port_config const *pcfg = port_get_config();
+		if (pcfg && pcfg->has_fixed_seed)
+		{
+			set_random_seed((unsigned long)pcfg->fixed_seed);
+		}
+	}
+#endif
 	game_globals->initializing = true;
 	game_globals_initialize_for_new_map(options);
 
@@ -917,7 +927,13 @@ void game_options_setup_default_players(long player_count, game_options *options
 		desired_controllers[controller_index] = k_no_controller;
 	}
 
+#ifdef OPENH2_NATIVE
+	/* port: bound player_count and controller_index to fixed stack controller arrays. */
+	long max_player_count = MIN(player_count, k_number_of_controllers);
+	for (player_index = 0; player_index < max_player_count; player_index++)
+#else
 	for (player_index = 0; player_index < player_count; player_index++)
+#endif
 	{
 		e_controller_index controller_index = k_no_controller;
 
@@ -949,6 +965,13 @@ void game_options_setup_default_players(long player_count, game_options *options
 			}
 		}
 
+#ifdef OPENH2_NATIVE
+		/* port: guard desired_controllers/occupied_controllers writes when controller_index is out of range. */
+		if (controller_index < 0 || controller_index >= k_number_of_controllers)
+		{
+			break;
+		}
+#endif
 		match_assert(THIS_FILE, 1453, controller_index>=0 && controller_index<k_number_of_controllers);
 		match_assert(THIS_FILE, 1454, !occupied_controllers[controller_index]);
 

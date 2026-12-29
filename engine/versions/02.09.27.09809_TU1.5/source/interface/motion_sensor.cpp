@@ -748,7 +748,12 @@ static void motion_sensor_blip_set_type_and_size(
 			short blip_size = unit_def->unit.blip_type;
 
 			/* an original bug: PIN includes its upper bound, so a bad tag value becomes 3 and blip_size_get reads past the end of its table */
+#ifdef OPENH2_NATIVE
+			/* port: clamp blip_size to valid table range [0, NUMBER_OF_HUD_BLIP_TYPES - 1] */
+			blip_size = (short)PIN(blip_size, 0, NUMBER_OF_HUD_BLIP_TYPES - 1);
+#else
 			blip_size = (short)PIN(blip_size, 0, NUMBER_OF_HUD_BLIP_TYPES);
+#endif
 			blip->size = (char)blip_size;
 
 			if (game_is_multiplayer() &&
@@ -763,7 +768,12 @@ static void motion_sensor_blip_set_type_and_size(
 			creature_definition *creature_def = (creature_definition *)tag_get(CREATURE_DEFINITION_TAG, creature->definition_index);
 			short blip_size_type = creature_def->creature.blip_type;
 
+#ifdef OPENH2_NATIVE
+			/* port: clamp blip_size_type to valid table range [0, NUMBER_OF_HUD_BLIP_TYPES - 1] */
+			blip_size_type = (short)PIN(blip_size_type, 0, NUMBER_OF_HUD_BLIP_TYPES - 1);
+#else
 			blip_size_type = (short)PIN(blip_size_type, 0, NUMBER_OF_HUD_BLIP_TYPES);
+#endif
 			blip->size = (char)blip_size_type;
 		}
 	}
@@ -1015,7 +1025,13 @@ static real blip_size_get(
 	char size_type)
 {
 	static real sizes[NUMBER_OF_HUD_BLIP_TYPES] = { 0.0f, -0.75f, 1.0f };
+#ifdef OPENH2_NATIVE
+	/* port: guard against out-of-bounds blip size_type index */
+	long idx = PIN((long)size_type, 0, NUMBER_OF_HUD_BLIP_TYPES - 1);
+	real size = sizes[idx];
+#else
 	real size = sizes[size_type];
+#endif
 
 	return size;
 }

@@ -5219,6 +5219,13 @@ void game_engine_multiplayer_weapons_delete_all(void)
 
 	for (long tracker_index = 0; tracker_index < game_engine_globals->multiplayer_weapon_count; tracker_index++)
 	{
+#ifdef OPENH2_NATIVE
+		/* port: guard weapon_indices stack array against over-capacity multiplayer_weapon_count. */
+		if (weapon_count >= (long)NUMBEROF(weapon_indices))
+		{
+			break;
+		}
+#endif
 		match_assert(THIS_FILE, 6145, weapon_count<NUMBEROF(weapon_indices));
 		weapon_indices[weapon_count++] = game_engine_globals->multiplayer_weapons[tracker_index].weapon_index;
 	}

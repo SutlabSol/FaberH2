@@ -1436,7 +1436,12 @@ static void colony_grow(long colony_index)
 		spore_count = 0;
 		csmemset(spore_desire_totals, 0, sizeof(spore_desire_totals));
 
+#ifdef OPENH2_NATIVE
+		/* port: bound spore_count before indexing stack array spore_info_array. */
+		while (spore_index != NONE && spore_count < k_maximum_spores_per_colony)
+#else
 		while (spore_index != NONE)
+#endif
 		{
 			spore_growth_info *spore_info = &spore_info_array[spore_count++];
 			spore_datum *spore = DATUM_GET(colony_globals->spores, spore_index, spore_datum);

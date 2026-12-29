@@ -143,7 +143,7 @@ extern bool debug_frame_rate_based_on_system_time;
 static inline void *safe_tag_get(unsigned long group_tag, long tag_index)
 {
 	if (tag_index == NONE) return NULL;
-	return tag_get(group_tag, tag_index);
+	return tag_try_and_get_unsafe(group_tag, tag_index);
 }
 
 static bool g_rasterizer_initialized = false;
@@ -949,6 +949,7 @@ static void submit_textured_rect(float fw, float fh, int tex_handle, float x, fl
 	q.verts[1] = { x + w, y,     u1, v0, u1, v0, 1.0f, 1.0f, 1.0f, 1.0f };
 	q.verts[2] = { x + w, y + h, u1, v1, u1, v1, 1.0f, 1.0f, 1.0f, 1.0f };
 	q.verts[3] = { x,     y + h, u0, v1, u0, v1, 1.0f, 1.0f, 1.0f, 1.0f };
+	q.ignore_pillarbox = true;
 	vk_renderer_submit_2d_quad(&q);
 }
 
@@ -1252,9 +1253,18 @@ static int resolve_bitmap_vk_texture_ex(bitmap_data const *bitmap, bool linear_f
 			src_size = (size_t)bitmap->pixels_size[0];
 		}
 	}
-	else if (mcc_content_is_active() && mcc_content_has_bitmap_resource(bitmap))
+	else if (mcc_content_is_map_open() && mcc_content_has_bitmap_resource(bitmap))
 	{
-		size_t est = estimate_bitmap_size(bitmap);
+		int phys_w = w, phys_h = h;
+		if (mcc_content_get_bitmap_resource_dims(bitmap, &phys_w, &phys_h) && phys_w > 0 && phys_h > 0)
+		{
+			w = phys_w;
+			h = phys_h;
+		}
+		bitmap_data phys_bm = *bitmap;
+		phys_bm.width = (short)w;
+		phys_bm.height = (short)h;
+		size_t est = estimate_bitmap_size(&phys_bm);
 		size_t cap = est * 2 + 65536;
 		if (cap < 65536) cap = 65536;
 		entry->cached_src_copy.resize(cap);
@@ -1412,7 +1422,7 @@ static int resolve_bitmap_vk_texture_ex(bitmap_data const *bitmap, bool linear_f
 	uint8_t const *decode_src = src_pixels;
 	size_t decode_size = src_size;
 	std::vector<uint8_t> depitched_src;
-	if (!mcc_content_is_active() && TEST_BIT(bitmap->flags, _bitmap_linear_bit) &&
+	if (!mcc_content_is_map_open() && TEST_BIT(bitmap->flags, _bitmap_linear_bit) &&
 		!TEST_BIT(bitmap->flags, _bitmap_compressed_bit) && !swizzled)
 	{
 		short bpp_bits = bitmap_format_get_bits_per_pixel(bitmap->format);
@@ -1521,9 +1531,18 @@ static int upload_persistent_loading_bitmap(long bitmap_group_index, long sub_in
 			src_size = (size_t)bm->pixels_size[0];
 		}
 	}
-	else if (mcc_content_is_active() && mcc_content_has_bitmap_resource(bm))
+	else if (mcc_content_is_map_open() && mcc_content_has_bitmap_resource(bm))
 	{
-		size_t cap = estimate_bitmap_size(bm) * 2 + 65536;
+		int phys_w = w, phys_h = h;
+		if (mcc_content_get_bitmap_resource_dims(bm, &phys_w, &phys_h) && phys_w > 0 && phys_h > 0)
+		{
+			w = phys_w;
+			h = phys_h;
+		}
+		bitmap_data phys_bm = *bm;
+		phys_bm.width = (short)w;
+		phys_bm.height = (short)h;
+		size_t cap = estimate_bitmap_size(&phys_bm) * 2 + 65536;
 		if (cap < 65536) cap = 65536;
 		tmp_src.resize(cap);
 		size_t got = 0;
@@ -1593,7 +1612,7 @@ static int upload_persistent_loading_bitmap(long bitmap_group_index, long sub_in
 	uint8_t const *decode_src = src_pixels;
 	size_t decode_size = src_size;
 	std::vector<uint8_t> depitched;
-	if (!mcc_content_is_active() && TEST_BIT(bm->flags, _bitmap_linear_bit) &&
+	if (!mcc_content_is_map_open() && TEST_BIT(bm->flags, _bitmap_linear_bit) &&
 		!TEST_BIT(bm->flags, _bitmap_compressed_bit) && !swizzled)
 	{
 		short bpp_bits = bitmap_format_get_bits_per_pixel(bm->format);
@@ -1680,9 +1699,16 @@ static int resolve_bitmap_vk_cubemap(bitmap_data const *bitmap)
 			src_size = (size_t)bitmap->pixels_size[0];
 		}
 	}
-	else if (mcc_content_is_active() && mcc_content_has_bitmap_resource(bitmap))
+	else if (mcc_content_is_map_open() && mcc_content_has_bitmap_resource(bitmap))
 	{
-		size_t est = estimate_bitmap_size(bitmap);
+		bitmap_data phys_bm = *bitmap;
+		int phys_w = bitmap->width, phys_h = bitmap->height;
+		if (mcc_content_get_bitmap_resource_dims(bitmap, &phys_w, &phys_h) && phys_w > 0 && phys_h > 0)
+		{
+			phys_bm.width = (short)phys_w;
+			phys_bm.height = (short)phys_h;
+		}
+		size_t est = estimate_bitmap_size(&phys_bm);
 		size_t cap = est * 2 + 65536;
 		if (cap < 65536) cap = 65536;
 		entry->cached_src_copy.resize(cap);
@@ -2112,7 +2138,11 @@ static bool build_view_proj_matrix(float out_vp[16], float out_cam_origin[3])
 			oh2_interp_vec3 p1 = { render.camera.position.x, render.camera.position.y, render.camera.position.z };
 			oh2_interp_vec3 f0 = { ci.curr_fwd.i, ci.curr_fwd.j, ci.curr_fwd.k };
 			oh2_interp_vec3 f1 = { render.camera.forward.i, render.camera.forward.j, render.camera.forward.k };
-			bool cut = oh2_frame_interp_is_cut(p0, p1, f0, f1, ci.curr_tick, cur_tick, 2.25f, 0.80f);
+			/* port: strict cut thresholds only for cinematics; wider gameplay thresholds prevent false
+			 * 30 Hz snaps during fast mouse flicks or 3P vehicle orbit turns (piv_cut handles teleports). */
+			float const cut_pos_sq = is_cin ? 2.25f : 16.0f;
+			float const cut_min_dot = is_cin ? 0.80f : -0.50f;
+			bool cut = oh2_frame_interp_is_cut(p0, p1, f0, f1, ci.curr_tick, cur_tick, cut_pos_sq, cut_min_dot);
 			if (is_cin && cut)
 			{
 				/* Flush object/skin/light caches on hard cinematic camera cuts to prevent single-frame smearing. */
@@ -2728,7 +2758,7 @@ static s_cached_shader_mat const *resolve_shader_material(long shader_index, lon
 			entry.bump_illum_scales[0] = 1.0f; entry.bump_illum_scales[1] = 1.0f;
 			entry.bump_illum_scales[2] = 1.0f; entry.bump_illum_scales[3] = 1.0f;
 			entry.spec_color_str[0] = 1.0f; entry.spec_color_str[1] = 1.0f; entry.spec_color_str[2] = 1.0f; entry.spec_color_str[3] = 0.0f;
-			entry.emissive_color[0] = 1.0f; entry.emissive_color[1] = 1.0f; entry.emissive_color[2] = 1.0f; entry.emissive_color[3] = 1.85f;
+			entry.emissive_color[0] = 1.0f; entry.emissive_color[1] = 1.0f; entry.emissive_color[2] = 1.0f; entry.emissive_color[3] = 1.35f;
 			entry.trans_tint[0] = 1.0f; entry.trans_tint[1] = 1.0f; entry.trans_tint[2] = 1.0f; entry.trans_tint[3] = 1.0f;
 			entry.trans_tint2[0] = 1.0f; entry.trans_tint2[1] = 1.0f; entry.trans_tint2[2] = 1.0f; entry.trans_tint2[3] = 1.0f;
 			entry.vc_alpha_scale = 1.0f;
@@ -4507,8 +4537,8 @@ static bool unpack_geometry_section_vertices(
 	bool decomp_pos = TEST_BIT(cflags, _geometry_compression_position_bit) && has_pos_bounds;
 	bool decomp_uv0 = TEST_BIT(cflags, _geometry_compression_texcoord_bit) && has_uv0_bounds;
 	/* port: MCC mode sections clear geometry_compression_flags while keeping normalized [-1,+1] floats */
-	bool mcc_decomp_pos = mcc_content_is_active() && has_pos_bounds && (decomp_pos || force_mcc_bounds_decomp);
-	bool mcc_decomp_uv0 = mcc_content_is_active() && has_uv0_bounds && (decomp_uv0 || force_mcc_bounds_decomp);
+	bool mcc_decomp_pos = mcc_content_is_map_open() && has_pos_bounds && (decomp_pos || force_mcc_bounds_decomp);
+	bool mcc_decomp_uv0 = mcc_content_is_map_open() && has_uv0_bounds && (decomp_uv0 || force_mcc_bounds_decomp);
 
 	if (p_inc) out_has_incident_dir = true;
 	else if (probe_dir) out_has_incident_dir = true;
@@ -4583,7 +4613,7 @@ static bool unpack_geometry_section_vertices(
 		pos_off = 0;
 		pos_is_short3 = (vb0->stride < 12);
 	}
-	nw_off = mcc_resolve_node_weights_offset(mcc_content_is_active(), (int)vb0->type, (int)vb0->stride, ni_off, nw_off);
+	nw_off = mcc_resolve_node_weights_offset(mcc_content_is_map_open(), (int)vb0->type, (int)vb0->stride, ni_off, nw_off);
 
 	for (uint32_t i = 0; i < vcount; i++)
 	{
@@ -5379,7 +5409,7 @@ static void submit_geometry_section_parts(
 			dp.detail_scales[0] = dp.detail_scales[1] = dp.detail_scales[2] = dp.detail_scales[3] = 1.0f;
 			dp.bump_illum_scales[0] = dp.bump_illum_scales[1] = dp.bump_illum_scales[2] = dp.bump_illum_scales[3] = 1.0f;
 			dp.emissive_color[0] = dp.emissive_color[1] = dp.emissive_color[2] = 1.0f;
-			dp.emissive_color[3] = 1.85f;
+			dp.emissive_color[3] = 1.35f;
 		}
 
 		bool not_sky = !is_sky && pipe_mode != VK_WORLD_SKY && pipe_mode != VK_WORLD_SKY_PREMULT && pipe_mode != VK_WORLD_SKY_OPAQUE && pipe_mode != VK_WORLD_SKY_ADD;
@@ -7699,9 +7729,9 @@ static void submit_world_decorators(vk_world_draw_params const &base)
 				real_rgb_color lm_col = { 0.5f, 0.5f, 0.5f };
 				real_rgb_color tint_col = { 1.0f, 1.0f, 1.0f };
 				perm.apply_tinting(pl, lm_col, tint_col);
-				float cr = std::min<float>(1.6f, std::max<float>(0.28f, lm_col.red * tint_col.red * 1.65f));
-				float cg = std::min<float>(1.6f, std::max<float>(0.28f, lm_col.green * tint_col.green * 1.65f));
-				float cb = std::min<float>(1.6f, std::max<float>(0.28f, lm_col.blue * tint_col.blue * 1.65f));
+				float cr = std::min<float>(1.25f, std::max<float>(0.08f, lm_col.red * tint_col.red * 1.08f));
+				float cg = std::min<float>(1.25f, std::max<float>(0.08f, lm_col.green * tint_col.green * 1.08f));
+				float cb = std::min<float>(1.25f, std::max<float>(0.08f, lm_col.blue * tint_col.blue * 1.08f));
 
 				float ang = decompress_rotation(pl.compressed_rotation) * 6.2831853f;
 				float ca = cosf(ang), sa = sinf(ang);
@@ -9341,18 +9371,27 @@ void D3DDevice::End(void)
 			memcpy(cmd.tint1, g_se_tint1, sizeof(cmd.tint1));
 			s_se_vertex const *q[4] = { &v0, &v1, &v2, &v3 };
 			float cx_emb = 0.0f;
-			float cy_emb = 0.0f;
-			float target_cy = 0.0f;
-			float shift_x = 0.0f;
+			float anchor_x = 0.0f;
 			float squash_x = 1.0f;
-			float scale_y = 1.0f;
-			bool adjust_small_emb = false;
 			if (g_se_is_emblem_quad && game_is_ui_shell())
 			{
 				uint32_t win_w = 0, win_h = 0;
 				vk_renderer_get_window_size(&win_w, &win_h);
 				cx_emb = 0.25f * ((v0.x - vp_x0) + (v1.x - vp_x0) + (v2.x - vp_x0) + (v3.x - vp_x0));
-				if (win_w > 0 && win_h > 0 && vp_w > 0 && vp_h > 0)
+				anchor_x = cx_emb;
+				if (g_se_is_small_emblem_quad)
+				{
+					/* port: anchor small UI emblem (pregame lobby / player list) flush against speaker icon's right edge */
+					float min_x = q[0]->x - vp_x0;
+					for (int i = 1; i < 4; i++)
+					{
+						float vx = q[i]->x - vp_x0;
+						if (vx < min_x) min_x = vx;
+					}
+					anchor_x = min_x;
+				}
+				if (!(port_get_config() && port_get_config()->xbox_authentic) &&
+					win_w > 0 && win_h > 0 && vp_w > 0 && vp_h > 0)
 				{
 					float win_aspect = (float)win_w / (float)win_h;
 					float vp_aspect = (float)vp_w / (float)vp_h;
@@ -9361,43 +9400,14 @@ void D3DDevice::End(void)
 						squash_x = vp_aspect / win_aspect;
 					}
 				}
-				if (g_se_is_small_emblem_quad && !(port_get_config() && port_get_config()->xbox_authentic))
-				{
-					float min_y = q[0]->y - vp_y0;
-					float max_y = min_y;
-					cy_emb = 0.0f;
-					for (int i = 0; i < 4; i++)
-					{
-						float vy = q[i]->y - vp_y0;
-						if (vy < min_y) min_y = vy;
-						if (vy > max_y) max_y = vy;
-						cy_emb += vy;
-					}
-					cy_emb *= 0.25f;
-					float h_emb = max_y - min_y;
-					if (h_emb > 1.0f)
-					{
-						scale_y = 0.75f;
-						squash_x *= scale_y;
-						target_cy = cy_emb - 0.25f * h_emb;
-						/* port: nudge pregame lobby emblem LEFT into gap between speaker icon and gamertag */
-						shift_x = -0.45f * h_emb;
-						adjust_small_emb = true;
-					}
-				}
 			}
 			for (int i = 0; i < 4; i++)
 			{
 				float px_v = q[i]->x - vp_x0;
 				float py_v = q[i]->y - vp_y0;
-				if (squash_x < 0.999f || scale_y < 0.999f)
+				if (squash_x < 0.999f)
 				{
-					px_v = cx_emb + (px_v - cx_emb) * squash_x;
-				}
-				if (adjust_small_emb)
-				{
-					px_v += shift_x;
-					py_v = target_cy + (py_v - cy_emb) * scale_y;
+					px_v = anchor_x + (px_v - anchor_x) * squash_x;
 				}
 				cmd.verts[i].x = px_v;
 				cmd.verts[i].y = py_v;
@@ -9635,7 +9645,7 @@ void rasterizer_vertex_buffer_register(rasterizer_vertex_buffer *vertex_buffer, 
 	 * Normalize once on cache-block load (is_dynamic==false) so Halo 2 engine subsystems
 	 * (object_lights, decoratorutils, render_prt) and our Vulkan unpacker see exact Xbox enums.
 	 */
-	if (!is_dynamic && mcc_content_is_active() &&
+	if (!is_dynamic && mcc_content_is_map_open() &&
 		vertex_buffer->local_d3d_vertex_buffer.Common != (D3DCOMMON_TYPE_VERTEXBUFFER | 1))
 	{
 		vertex_buffer->type = (byte)mcc_normalize_vertex_decl_type(true, (int)vertex_buffer->type);
@@ -10190,6 +10200,7 @@ void rasterizer_present(bitmap_data *, bool)
 	}
 
 	draw_faberlive_main_menu_card();
+	vk_renderer_set_ui_pillarbox(cfg && cfg->xbox_authentic && game_is_available() && game_is_ui_shell());
 	vk_renderer_present(cfg->current_map, next_frame, shot_path);
 	rasterizer_globals.frame_index++;
 	if (cfg->headless || !g_qpc_inited)
@@ -10744,6 +10755,12 @@ void rasterizer_postprocess_scene(long, bool, bool draw_bloom)
 				}
 			}
 		}
+	}
+
+	if (game_is_ui_shell() && pp.desat_amount > 0.5f && pp.blur_amount < 0.01f)
+	{
+		pp.blur_amount = 0.42f;
+		if (pp.blur_radius_px < 2.2f) pp.blur_radius_px = 2.2f;
 	}
 
 	if (draw_bloom)

@@ -498,6 +498,13 @@ static long find_aim_assist_targets(aim_assist_parameters const *parameters, sho
 
 				if (object_mark(parent_index))
 				{
+#ifdef OPENH2_NATIVE
+					/* port: guard object_indices stack array against exceeding k_maximum_objects_per_map. */
+					if (object_count < 0 || object_count >= k_maximum_objects_per_map)
+					{
+						break;
+					}
+#endif
 					match_assert(THIS_FILE, 605, object_count<k_maximum_objects_per_map);
 					object_indices[object_count++] = parent_index;
 				}

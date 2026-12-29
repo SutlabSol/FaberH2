@@ -648,10 +648,6 @@ static s_multiplayer_ui_level_definition *mcc_synth_ui_level(e_map_id map_id)
 
 static s_multiplayer_ui_level_definition *levels_get_multiplayer_ui_level_internal(e_map_id map_id)
 {
-#ifdef OPENH2_NATIVE
-	if ((int32_t)map_id >= k_mcc_synthetic_map_id_base)
-		return mcc_synth_ui_level(map_id);
-#endif
 	s_ui_levels_definition *ui_level_definitions = ui_get_level_definitions();
 	s_multiplayer_ui_level_definition *result = NULL;
 
@@ -668,6 +664,12 @@ static s_multiplayer_ui_level_definition *levels_get_multiplayer_ui_level_intern
 			}
 		}
 	}
+
+#ifdef OPENH2_NATIVE
+	/* port: fall back to synthetic MCC metadata only after searching real tag entries */
+	if (result == NULL && (int32_t)map_id >= k_mcc_synthetic_map_id_base)
+		return mcc_synth_ui_level(map_id);
+#endif
 
 	return result;
 }
@@ -795,6 +797,11 @@ static void build_campaign_map_handles(s_data_array *map_handles, e_campaign_id 
 
 			if (campaign_level->campaign_id == campaign_id && campaign_level->map_id != _map_id_none)
 			{
+#ifdef OPENH2_NATIVE
+				/* port: guard fixed-size campaign levels stack array */
+				if (count >= k_maximum_campaign_levels)
+					break;
+#endif
 				levels[count] = campaign_level->map_id;
 				count++;
 			}
@@ -819,11 +826,19 @@ static void build_multiplayer_map_handles(s_data_array *map_handles)
 
 			if (multiplayer_level->map_id != _map_id_none)
 			{
+#ifdef OPENH2_NATIVE
+				/* port: guard fixed-size multiplayer map_ids and unlockable_levels stacks */
+				if (count >= k_maximum_multiplayer_levels)
+					break;
+#endif
 				map_ids[count] = multiplayer_level->map_id;
 				count++;
 
 				if (multiplayer_level->flags.test(_multiplayer_ui_level_requires_unlock_bit))
 				{
+#ifdef OPENH2_NATIVE
+					if (!unlockable_levels.full())
+#endif
 					unlockable_levels.push_back(multiplayer_level->map_id);
 				}
 			}
@@ -919,6 +934,29 @@ static int __cdecl sort_multiplayer_map(void const *a, void const *b)
 {
 	e_map_id id_a = *(e_map_id const *)a;
 	e_map_id id_b = *(e_map_id const *)b;
+#ifdef OPENH2_NATIVE
+	/* port: read sort_order_a before fetching b to avoid NULL deref and static s_synth aliasing */
+	s_multiplayer_ui_level_definition const *level_data_a = levels_get_multiplayer_ui_level(id_a);
+	long sort_order_a = level_data_a ? level_data_a->sort_order : 0;
+	s_multiplayer_ui_level_definition const *level_data_b = levels_get_multiplayer_ui_level(id_b);
+	long sort_order_b = level_data_b ? level_data_b->sort_order : 0;
+	int result;
+
+	if (sort_order_a > sort_order_b)
+	{
+		result = 1;
+	}
+	else if (sort_order_a < sort_order_b)
+	{
+		result = -1;
+	}
+	else
+	{
+		result = 0;
+	}
+
+	return result;
+#else
 	s_multiplayer_ui_level_definition const *level_data_a = levels_get_multiplayer_ui_level(id_a);
 	s_multiplayer_ui_level_definition const *level_data_b = levels_get_multiplayer_ui_level(id_b);
 	int result;
@@ -937,4 +975,5 @@ static int __cdecl sort_multiplayer_map(void const *a, void const *b)
 	}
 
 	return result;
+#endif
 }

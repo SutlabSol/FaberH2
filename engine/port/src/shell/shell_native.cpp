@@ -114,9 +114,17 @@ void port_on_frame_presented(void)
 		oh2_dedicated_tick();
 		if (g_port_cfg.ares_url[0]) oh2_ares_host_tick();
 	}
-	else if (oh2_mp_client_is_active())
+	else
 	{
-		oh2_mp_client_tick();
+		if (oh2_listen_host_is_active())
+		{
+			oh2_listen_host_tick();
+			if (g_port_cfg.ares_url[0]) oh2_ares_host_tick();
+		}
+		if (oh2_mp_client_is_active())
+		{
+			oh2_mp_client_tick();
+		}
 	}
 
 	if (!s_launched_initial_map && g_port_cfg.initial_map[0] && g_port_cfg.frames_presented >= 2 && !main_game_change_in_progress())
@@ -330,6 +338,11 @@ void port_on_frame_presented(void)
 				port_log("trace: wrote %ld simulation records to '%s'", s_trace_count, g_port_cfg.dump_trace_path);
 			}
 		}
+	}
+
+	if (g_port_cfg.bench_vehicles_path[0] != '\0')
+	{
+		oh2_bench_vehicles_on_tick();
 	}
 
 	if (g_port_cfg.max_frames > 0 && g_port_cfg.frames_presented == g_port_cfg.max_frames)
@@ -699,9 +712,17 @@ void shell_idle(void)
 		oh2_dedicated_tick();
 		if (g_port_cfg.ares_url[0]) oh2_ares_host_tick();
 	}
-	else if (oh2_mp_client_is_active())
+	else
 	{
-		oh2_mp_client_tick();
+		if (oh2_listen_host_is_active())
+		{
+			oh2_listen_host_tick();
+			if (g_port_cfg.ares_url[0]) oh2_ares_host_tick();
+		}
+		if (oh2_mp_client_is_active())
+		{
+			oh2_mp_client_tick();
+		}
 	}
 
 	if (port_is_exit_requested())
@@ -1227,6 +1248,11 @@ int port_main(int argc, char **argv)
 			_snprintf_s(g_port_cfg.physics_trace_path, sizeof(g_port_cfg.physics_trace_path), _TRUNCATE, "%s", argv[++i]);
 			oh2_havok_trace_configure(g_port_cfg.physics_trace_path);
 		}
+		else if (strcmp(argv[i], "--bench-vehicles") == 0 && i + 1 < argc)
+		{
+			_snprintf_s(g_port_cfg.bench_vehicles_path, sizeof(g_port_cfg.bench_vehicles_path), _TRUNCATE, "%s", argv[++i]);
+			g_port_cfg.raw_mouse_aim = false;
+		}
 		else if (strcmp(argv[i], "--seed") == 0 && i + 1 < argc)
 		{
 			g_port_cfg.has_fixed_seed = true;
@@ -1272,6 +1298,11 @@ int port_main(int argc, char **argv)
 		else if (strcmp(argv[i], "--master-key") == 0 && i + 1 < argc)
 		{
 			_snprintf_s(g_port_cfg.master_key, sizeof(g_port_cfg.master_key), _TRUNCATE, "%s", argv[++i]);
+		}
+		else if (strcmp(argv[i], "--net-version") == 0 && i + 1 < argc)
+		{
+			int mv = atoi(argv[++i]);
+			if (mv > 0 && mv <= 65535) g_port_cfg.master_network_version = (uint16_t)mv;
 		}
 		else if (strcmp(argv[i], "--operator-key") == 0 && i + 1 < argc)
 		{
@@ -1332,9 +1363,18 @@ int port_main(int argc, char **argv)
 	}
 
 	g_port_cfg.xbox_authentic = xbox_authentic_mode;
-	if (xbox_authentic_mode && !cli_tu15_explicit)
+	if (xbox_authentic_mode)
 	{
-		g_port_cfg.tu15_mp_balance = false;
+		/* port: lock retail Xbox Halo 2 TU1.5 parity (30 Hz sim/present, no frame interp, stock FOV, TU1.5 balance, classic superbounce ON) */
+		g_port_cfg.fps_cap = 30;
+		g_port_cfg.fps_mode = 30;
+		g_port_cfg.frame_interpolation = false;
+		g_port_cfg.fov_degrees = 0.0f;
+		g_port_cfg.classic_superbounce = true;
+		if (!cli_tu15_explicit)
+		{
+			g_port_cfg.tu15_mp_balance = true;
+		}
 	}
 
 	/* Default FaberLive/OpenCE master & BlamLive URLs in Faber mode when unset (never in --xbox-authentic). */
@@ -1715,6 +1755,11 @@ int port_main(int argc, char **argv)
 				if (g_port_cfg.ares_url[0]) oh2_ares_host_shutdown();
 				oh2_dedicated_shutdown();
 			}
+			if (oh2_listen_host_is_active())
+			{
+				if (g_port_cfg.ares_url[0]) oh2_ares_host_shutdown();
+				oh2_listen_host_stop();
+			}
 			oh2_mp_client_shutdown();
 			shell_dispose();
 		}
@@ -1725,6 +1770,11 @@ int port_main(int argc, char **argv)
 		{
 			if (g_port_cfg.ares_url[0]) oh2_ares_host_shutdown();
 			oh2_dedicated_shutdown();
+		}
+		if (oh2_listen_host_is_active())
+		{
+			if (g_port_cfg.ares_url[0]) oh2_ares_host_shutdown();
+			oh2_listen_host_stop();
 		}
 		oh2_mp_client_shutdown();
 		oh2_ares_client_shutdown();

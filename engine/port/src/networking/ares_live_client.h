@@ -279,6 +279,54 @@ bool oh2_ares_decode_secure_address(
 	std::string *out_variant,
 	std::string *out_server_name);
 
+/* Optional native Halo 2 TU1.5 session descriptor packed into OH2A bytes [238..267] */
+void oh2_ares_encode_native_session_meta(
+	oh2_ares_secure_address *io_addr,
+	uint8_t const sid[8],
+	uint8_t const skey[16],
+	uint16_t tu15_game_port);
+
+bool oh2_ares_decode_native_session_meta(
+	oh2_ares_secure_address const &addr,
+	uint8_t out_sid[8],
+	uint8_t out_skey[16],
+	uint16_t *out_tu15_game_port);
+
+/* Pure RFC 5389 STUN Binding codec & NAT traversal helpers */
+enum
+{
+	k_oh2_stun_magic_cookie = 0x2112A442u,
+	k_oh2_relay_header_size = 12
+};
+
+std::vector<uint8_t> oh2_stun_build_binding_request(uint8_t const txid12[12]);
+bool oh2_stun_parse_binding_response(
+	uint8_t const *bytes,
+	size_t len,
+	uint8_t const expected_txid12[12],
+	std::string *out_ipv4,
+	uint16_t *out_port);
+bool oh2_stun_discover_mapped_endpoint(
+	char const *stun_host,
+	uint16_t stun_port,
+	uint16_t local_port,
+	std::string *out_ipv4,
+	uint16_t *out_port);
+bool oh2_udp_hole_punch_burst(
+	char const *remote_ip,
+	uint16_t remote_port,
+	uint16_t local_port,
+	int probes);
+
+/* "FBR1" UDP NAT relay packet framing (4B magic + 8B session_id + payload) */
+std::vector<uint8_t> oh2_relay_wrap_packet(uint8_t const session_id[8], uint8_t const *payload, size_t payload_len);
+bool oh2_relay_unwrap_packet(
+	uint8_t const *packet,
+	size_t packet_len,
+	uint8_t out_session_id[8],
+	uint8_t const **out_payload,
+	size_t *out_payload_len);
+
 /* BLF file framing (big-endian chunk headers: _blf -> athr -> <payload> -> _eof) */
 std::vector<uint8_t> oh2_ares_blf_wrap(char const magic4[4], void const *payload, size_t payload_len, char const *name = "");
 bool oh2_ares_blf_unwrap(uint8_t const *bytes, size_t len, char const expected_magic4[4], std::vector<uint8_t> *out_payload, std::string *out_err);

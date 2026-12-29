@@ -1519,6 +1519,13 @@ void c_life_cycle_state_handler_matchmaking::check_join_remote_group()
 					if (TEST_BIT(squad_membership->player_valid_flags, player_index) &&
 						squad_membership->players[player_index].peer_index == local_peer_index)
 					{
+#ifdef OPENH2_NATIVE
+						/* port: bound local_player_count before writing k_number_of_users stack arrays. */
+						if (local_player_count >= k_number_of_users)
+						{
+							break;
+						}
+#endif
 						match_assert(THIS_FILE, 1794, local_player_count<k_number_of_users);
 						local_player_ids[local_player_count] = squad_membership->players[player_index].player_identifier;
 						local_player_skill_levels[local_player_count] = NONE;

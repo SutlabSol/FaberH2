@@ -1006,7 +1006,12 @@ bool matchmaking_calculate_group_session_squad_composition(c_network_session con
 			composition->average_player_skill_level /= composition->non_guest_player_count;
 		}
 
+#ifdef OPENH2_NATIVE
+		/* port: guard squad_identifiers/composition squad arrays against out-of-range m_squad_count. */
+		composition->squad_count = PIN(matchmaking_composition->m_squad_count, 0, (long)NUMBEROF(squad_identifiers));
+#else
 		composition->squad_count = matchmaking_composition->m_squad_count;
+#endif
 		for (long squad_index = 0; squad_index < composition->squad_count; squad_index++)
 		{
 			squad_identifiers[squad_index] = matchmaking_composition->m_squad_nonces[squad_index];

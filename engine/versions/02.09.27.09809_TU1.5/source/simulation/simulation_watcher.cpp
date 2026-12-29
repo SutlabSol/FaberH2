@@ -428,7 +428,13 @@ void c_simulation_watcher::generate_player_updates(long *player_update_count, lo
 			s_machine_identifier peer_machine_identifiers[k_network_maximum_machines_per_session];
 			unsigned long unable_to_create_player_mask = 0;
 
+#ifdef OPENH2_NATIVE
+			/* port: clamp peer_count before indexing peer_machine_identifiers stack array. */
+			long safe_peer_count = PIN(membership->peer_count, 0, k_network_maximum_machines_per_session);
+			for (long peer_index = 0; peer_index < safe_peer_count; peer_index++)
+#else
 			for (long peer_index = 0; peer_index < membership->peer_count; peer_index++)
+#endif
 			{
 				transport_secure_address_extract_identifier(&membership->peers[peer_index].secure_address, (s_transport_unique_identifier *)&peer_machine_identifiers[peer_index]);
 			}
@@ -456,6 +462,13 @@ void c_simulation_watcher::generate_player_updates(long *player_update_count, lo
 					{
 						bool create_player = true;
 
+#ifdef OPENH2_NATIVE
+						/* port: guard peer_machine_identifiers index against corrupt peer_index. */
+						if (network_player->peer_index < 0 || network_player->peer_index >= k_network_maximum_machines_per_session || network_player->peer_index >= membership->peer_count)
+						{
+							continue;
+						}
+#endif
 						match_assert(THIS_FILE, 679, network_player->peer_index>=0 && network_player->peer_index<membership->peer_count);
 						s_machine_identifier const *machine_identifier = &peer_machine_identifiers[network_player->peer_index];
 
@@ -1197,7 +1210,13 @@ bool c_simulation_watcher::update_machines(s_transport_secure_address const *ses
 		unsigned long machine_valid_mask = MASK(session_peer_count);
 		s_machine_identifier machine_identifiers[k_maximum_machines];
 		csmemset(machine_identifiers, 0, sizeof(machine_identifiers));
+#ifdef OPENH2_NATIVE
+		/* port: clamp session_peer_count to k_maximum_machines before filling machine_identifiers. */
+		long safe_session_peer_count = PIN(session_peer_count, 0, k_maximum_machines);
+		for (long peer_index = 0; peer_index < safe_session_peer_count; peer_index++)
+#else
 		for (long peer_index = 0; peer_index < session_peer_count; peer_index++)
+#endif
 		{
 			match_assert(THIS_FILE, 1658, sizeof(s_transport_unique_identifier)==sizeof(s_machine_identifier));
 			transport_secure_address_extract_identifier(&session_peers[peer_index].secure_address, (s_transport_unique_identifier *)&machine_identifiers[peer_index]);

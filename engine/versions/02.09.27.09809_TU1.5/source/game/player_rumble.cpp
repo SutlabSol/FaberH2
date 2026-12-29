@@ -150,7 +150,15 @@ void rumble_update(real dt)
 				{
 					input_set_gamepad_rumbler_state((short)player->controller_index, vibration.left_frequency, vibration.right_frequency);
 					match_assert(THIS_FILE, 186, player->controller_index>=0 && player->controller_index<k_number_of_controllers);
+#ifdef OPENH2_NATIVE
+					/* port: guard vibration_updated stack array index. */
+					if (player->controller_index >= 0 && player->controller_index < k_number_of_controllers)
+					{
+						vibration_updated[player->controller_index] = true;
+					}
+#else
 					vibration_updated[player->controller_index] = true;
+#endif
 				}
 			}
 		}

@@ -1145,6 +1145,14 @@ static short path_add_steps(pathfinding_data const *pf_data, obstacle_path *path
 	short stack[MAXIMUM_DISC_COUNT];
 	short stack_top = 0;
 
+#ifdef OPENH2_NATIVE
+	/* port: guard DFS stack and visited_disc_flags against over-capacity obstacle counts. */
+	if (path->obstacles->disc_count < 0 || path->obstacles->disc_count > MAXIMUM_DISC_COUNT ||
+		seed_disc_index < 0 || seed_disc_index >= path->obstacles->disc_count)
+	{
+		return 0;
+	}
+#endif
 	match_assert(THIS_FILE, 516, path->obstacles->disc_count>=0 && path->obstacles->disc_count<=MAXIMUM_DISC_COUNT);
 	visited_disc_flags.clear_range(path->obstacles->disc_count);
 
@@ -1192,10 +1200,22 @@ static short path_add_steps(pathfinding_data const *pf_data, obstacle_path *path
 
 			if (result.disc_index != NONE)
 			{
+#ifdef OPENH2_NATIVE
+				if (result.disc_index < 0 || result.disc_index >= path->obstacles->disc_count)
+				{
+					continue;
+				}
+#endif
 				match_assert(THIS_FILE, 562, result.disc_index>=0 && result.disc_index<path->obstacles->disc_count);
 				if (!visited_disc_flags.test(result.disc_index))
 				{
 					visited_disc_flags.set(result.disc_index, true);
+#ifdef OPENH2_NATIVE
+					if (stack_top >= MAXIMUM_DISC_COUNT)
+					{
+						continue;
+					}
+#endif
 					match_assert(THIS_FILE, 567, stack_top<MAXIMUM_DISC_COUNT);
 					stack[stack_top++] = result.disc_index;
 				}

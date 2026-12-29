@@ -300,6 +300,10 @@ void c_single_player_level_list::single_player_level_selected(s_event_record *co
 			m_source_stage = false;
 			populate_level_list();
 			reset_list_item_indices();
+			for (c_user_interface_widget *c = get_children(); c != NULL; c = c->get_next())
+			{
+				if (c->has_focus()) c->set_focus(false);
+			}
 			if (get_children() != NULL)
 			{
 				transfer_focus_to_child(get_children());

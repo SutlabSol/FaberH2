@@ -15,6 +15,10 @@
 #include "physics/collision_usage.h"
 #include "tag_files/tag_group_tags.h"
 #include "tag_files/tag_groups.h"
+#ifdef OPENH2_NATIVE
+/* port: PR #105 — validate model regions before collision iteration (non-throwing). */
+#include "cache/cache_file_tag_blocks.h"
+#endif
 
 /* ---------- constants */
 
@@ -84,6 +88,15 @@ void collision_model_bsp_iterator_new(
 	}
 	else
 	{
+#ifdef OPENH2_NATIVE
+		/* port: PR #105 — zero out slots and bail if model region table is invalid. */
+		if (model->runtime_regions.count > MAXIMUM_REGIONS_PER_MODEL ||
+			!cache_file_tag_block_valid<s_model_region>(model->runtime_regions))
+		{
+			csmemset(iterator->collision_region_permutation_indices, NONE, sizeof(iterator->collision_region_permutation_indices));
+			return;
+		}
+#endif
 		long region_count = MIN(model->runtime_regions.count, MAXIMUM_REGIONS_PER_MODEL);
 		long region_index;
 
@@ -95,6 +108,12 @@ void collision_model_bsp_iterator_new(
 		{
 			s_model_region const *region = TAG_BLOCK_GET_ELEMENT(&model->runtime_regions, region_index, s_model_region const);
 			long permutation_index = region_permutation_indices[region_index];
+#ifdef OPENH2_NATIVE
+			if (region->collision_region_index != NONE &&
+				(!VALID_INDEX(region->collision_region_index, MAXIMUM_REGIONS_PER_MODEL) ||
+				!cache_file_tag_block_valid<s_model_permutation>(region->permutations)))
+				continue;
+#endif
 
 			if (region->collision_region_index != NONE && permutation_index >= 0 && permutation_index < region->permutations.count)
 			{

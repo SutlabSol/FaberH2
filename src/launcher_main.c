@@ -33,13 +33,13 @@
 #define APP_SLUG       "faberh2"
 #define APP_TITLE      "HALO 2"
 #define APP_SUBTITLE   "FaberH2 - Native Halo 2 PC Port (Vulkan)"
-#define APP_VERSION    "0.15.1"
+#define APP_VERSION    "0.18.0"
 #define APP_GAME_ID    2
 #define APP_XBOX_EXE   "default.xbe"
 #define APP_XBOX_SUB   "halo2_xbox"
 #define APP_MCC_REL    "halo2\\h2_maps_win64_dx11"
 #define APP_UPSTREAM   "Fork of OpenCommunityEdition/halo2 (AGPL-3.0)"
-#define APP_FEATURES   "Vulkan renderer, Modern (60 FPS + interp) & Xbox Authentic (30 FPS / stock FOV), game_id=2"
+#define APP_FEATURES   "Vulkan renderer, Modern (60-240+/Uncapped FPS + interp + FaberOnline) & Xbox Authentic (TU1.5 1:1 30 FPS / stock FOV)"
 #define APP_ACCENT     ((COLORREF)0x00FFA848)
 
 #define IDC_BTN_TEST_CGNAT 1001
@@ -677,6 +677,35 @@ static void normalize_mcc_root_path(const char *in, char *out, size_t out_sz)
 
 static int g_display_override = 0; /* 0=default borderless (unless config.toml says false), 1=fullscreen, -1=windowed */
 
+static int config_toml_has_key(const char *user_dir, const char *key)
+{
+	char path[760], line[512];
+	size_t klen;
+	FILE *f;
+	if (!user_dir || !user_dir[0] || !key || !key[0]) return 0;
+	klen = strlen(key);
+	snprintf(path, sizeof(path), "%s\\config.toml", user_dir);
+	f = fopen(path, "r");
+	if (!f) return 0;
+	while (fgets(line, sizeof(line), f))
+	{
+		char *hash = strchr(line, '#');
+		char *p = line;
+		if (hash) *hash = '\0';
+		while (*p == ' ' || *p == '\t') p++;
+		if (strncmp(p, key, klen) == 0 && (p[klen] == ' ' || p[klen] == '\t' || p[klen] == '='))
+		{
+			if (strchr(p + klen, '='))
+			{
+				fclose(f);
+				return 1;
+			}
+		}
+	}
+	fclose(f);
+	return 0;
+}
+
 static int config_toml_explicitly_windowed(const char *user_dir)
 {
 	char path[760], line[256];
@@ -827,7 +856,7 @@ static int launch_real_faberh2(const char *exe_dir)
 		return 1;
 	if (g_st.xbox_authentic)
 	{
-		if (!append_raw(cmd, sizeof(cmd), &off, " --xbox-authentic --fps 30 --no-interp --no-tu15-balance")) return 1;
+		if (!append_raw(cmd, sizeof(cmd), &off, " --xbox-authentic --fps 30 --no-interp --tu15-balance")) return 1;
 		SetEnvironmentVariableA("HALO_FABERONLINE_HOST_OVERLAY", NULL);
 		SetEnvironmentVariableA("HALO_FABERLIVE_OVERLAY", NULL);
 		SetEnvironmentVariableA("HALO_FABERLIVE_OVERLAY_PID", NULL);
@@ -853,7 +882,15 @@ static int launch_real_faberh2(const char *exe_dir)
 	{
 		char master_url[256], master_key[128];
 		DWORD mn, kn;
-		if (!append_raw(cmd, sizeof(cmd), &off, " --fps 60 --interp --tu15-balance")) return 1;
+		if (!append_raw(cmd, sizeof(cmd), &off, " --tu15-balance")) return 1;
+		if (!config_toml_has_key(user_dir, "fps_cap"))
+		{
+			if (!append_raw(cmd, sizeof(cmd), &off, " --fps 60")) return 1;
+		}
+		if (!config_toml_has_key(user_dir, "frame_interpolation"))
+		{
+			if (!append_raw(cmd, sizeof(cmd), &off, " --interp")) return 1;
+		}
 		if (g_st.gamertag[0] &&
 			!append_quoted_win32_arg(cmd, sizeof(cmd), &off, "--player-name", g_st.gamertag))
 			return 1;

@@ -207,8 +207,15 @@ void collision_log_begin_period(short time_period)
 
 		match_assert(THIS_FILE, 251, (time_period >= 0) && (time_period < NUMBER_OF_COLLISION_TIME_PERIODS));
 		match_assert(THIS_FILE, 252, global_collision_period_depth < MAXIMUM_COLLISION_PERIOD_STACK_DEPTH);
-
+#ifdef OPENH2_NATIVE
+		/* port: guard global_collision_periods stack depth against overflow. */
+		if (global_collision_period_depth >= 0 && global_collision_period_depth < MAXIMUM_COLLISION_PERIOD_STACK_DEPTH)
+		{
+			global_collision_periods[global_collision_period_depth++] = time_period;
+		}
+#else
 		global_collision_periods[global_collision_period_depth++] = time_period;
+#endif
 	}
 }
 

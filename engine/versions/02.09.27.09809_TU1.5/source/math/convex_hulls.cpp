@@ -426,8 +426,18 @@ long convex_hull2d_create_from_points3d(long incoming_point_count, real_point3d 
 long convex_hull2d_create_from_points2d(long incoming_point_count, real_point2d const *input_points, real_point2d *output_points)
 {
 	long const k_max_points = 48;
+#ifdef OPENH2_NATIVE
+	/* port: pin both loop count and memcpy size to k_max_points so removed_duplicate_points cannot overflow. */
+	long pinned_incoming_point_count = PIN(incoming_point_count, 0, k_max_points);
+	short removed_duplicate_point_count = (short)pinned_incoming_point_count;
+	if (pinned_incoming_point_count <= 0 || !input_points || !output_points)
+	{
+		return 0;
+	}
+#else
 	short removed_duplicate_point_count = (short)incoming_point_count;
 	long pinned_incoming_point_count = MIN(incoming_point_count, k_max_points);
+#endif
 	short output_point_count;
 	real_point2d removed_duplicate_points[k_max_points];
 	short indices[k_max_points];
@@ -963,6 +973,17 @@ short convex_polygon2d_clip_to_plane_new(short count, real_point2d const *points
 
 	match_assert(THIS_FILE, 1576, count < MAX_COUNT);
 	match_assert(THIS_FILE, 1577, maximum_count >= count+1);
+#ifdef OPENH2_NATIVE
+	/* port: bound polygon count to stack arrays inouts/storage and output buffer capacity. */
+	if (count <= 0 || maximum_count <= 0 || !points || !outputs)
+	{
+		return 0;
+	}
+	if (count > MAX_COUNT)
+	{
+		count = MAX_COUNT;
+	}
+#endif
 
 	if (points == outputs)
 	{
@@ -998,7 +1019,11 @@ short convex_polygon2d_clip_to_plane_new(short count, real_point2d const *points
 
 	if (negative == 0)
 	{
+#ifdef OPENH2_NATIVE
+		out_count = MIN(count, maximum_count);
+#else
 		out_count = count;
+#endif
 		csmemcpy(outputs, points, sizeof(real_point2d) * out_count);
 		return (short)out_count;
 	}

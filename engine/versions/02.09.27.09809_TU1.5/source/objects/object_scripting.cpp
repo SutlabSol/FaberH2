@@ -187,6 +187,13 @@ void object_scripting_set_function_variable(long object_index, string_id functio
 			}
 		}
 
+#ifdef OPENH2_NATIVE
+		/* port: fail closed if variable index is outside the fixed variables/variable_owner_indexes array. */
+		if (working_variable_index < 0 || working_variable_index >= (long)NUMBEROF(g_object_scripting_state->variables))
+		{
+			return;
+		}
+#endif
 		match_assert(THIS_FILE, 215, IN_RANGE(working_variable_index, 0, static_cast<long>(NUMBEROF(g_object_scripting_state->variables))-1));
 
 		{

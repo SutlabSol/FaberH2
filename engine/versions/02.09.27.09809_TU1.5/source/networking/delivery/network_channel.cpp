@@ -882,6 +882,13 @@ void c_network_channel::send_packet(
 		{
 			long client_bits = iterator.client->space_required_bits(total_bits_available, total_bits_available - space_required_bits_total);
 
+#ifdef OPENH2_NATIVE
+			/* port: guard space_required_bits_per_client stack array index. */
+			if (iterator.client_index < 0 || iterator.client_index >= k_network_channel_maximum_clients)
+			{
+				continue;
+			}
+#endif
 			match_assert(THIS_FILE, 1015, iterator.client_index>=0 && iterator.client_index<k_network_channel_maximum_clients);
 			match_assert(THIS_FILE, 1016, space_required_bits_per_client[iterator.client_index]==0);
 
@@ -906,6 +913,12 @@ void c_network_channel::send_packet(
 			while (iterator_next(&iterator))
 			{
 				long initial_space_remaining = packet->get_space_left_in_bits();
+#ifdef OPENH2_NATIVE
+				if (iterator.client_index < 0 || iterator.client_index >= k_network_channel_maximum_clients)
+				{
+					continue;
+				}
+#endif
 				match_assert(THIS_FILE, 1043, iterator.client_index>=0 && iterator.client_index<k_network_channel_maximum_clients);
 
 				long client_reserved_bits = space_required_bits_per_client[iterator.client_index];

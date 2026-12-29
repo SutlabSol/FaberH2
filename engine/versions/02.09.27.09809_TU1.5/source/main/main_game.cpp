@@ -889,7 +889,11 @@ void main_game_launch_set_multiplayer_splitscreen_count(long splitscreen_count)
 		if (main_game_globals.launch_game_options.game_variant.game_engine_index == _game_engine_type_none)
 		{
 			build_default_game_variant(&main_game_globals.launch_game_options.game_variant, _game_variant_type_slayer);
+#ifndef OPENH2_NATIVE
 			main_game_globals.launch_game_options.game_variant.round_time_limit = 0;
+#else
+			/* port: keep build_default_game_variant 8:00 round_time_limit for retail scoreboard timer parity */
+#endif
 		}
 	}
 	else
@@ -935,7 +939,11 @@ void main_game_launch_set_multiplayer_variant(char const *variant_name)
 		build_default_game_variant(&main_game_globals.launch_game_options.game_variant, variant_pairs[variant_index].type);
 	}
 
+#ifndef OPENH2_NATIVE
 	main_game_globals.launch_game_options.game_variant.round_time_limit = 0;
+#else
+	/* port: keep build_default_game_variant 8:00 round_time_limit for retail scoreboard timer parity */
+#endif
 }
 
 void main_game_launch_set_initial_structure_bsp_index(long structure_bsp_index)

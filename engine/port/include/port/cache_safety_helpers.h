@@ -124,4 +124,37 @@ static inline bool oh2_safe_audio_chunk_bytes(uint32_t byte_size)
 	return byte_size > 0u && byte_size <= (32u * 1024u * 1024u);
 }
 
+static inline bool oh2_safe_stack_push(long top, long capacity)
+{
+	return top >= 0 && capacity > 0 && top < capacity;
+}
+
+static inline bool oh2_safe_clump_prop_count(long count)
+{
+	return count >= 0 && count < 50;
+}
+
+static inline bool oh2_safe_object_header_block_alloc(long data_size, long block_ref_offset, long block_ref_size, long size, long alignment_bits, long max_bytes)
+{
+	long mask;
+	if (data_size < 0 || size < 0 || alignment_bits < 0 || alignment_bits >= 8 || block_ref_offset < 0 || block_ref_size < 0)
+	{
+		return false;
+	}
+	if (block_ref_offset > data_size || block_ref_size > (data_size - block_ref_offset))
+	{
+		return false;
+	}
+	if (size == 0)
+	{
+		return true;
+	}
+	mask = (1L << alignment_bits) - 1L;
+	if (data_size > max_bytes || size > (max_bytes - data_size))
+	{
+		return false;
+	}
+	return mask <= (max_bytes - data_size - size);
+}
+
 #endif /* __OPENH2_CACHE_SAFETY_HELPERS_H__ */

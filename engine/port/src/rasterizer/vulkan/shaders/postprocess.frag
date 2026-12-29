@@ -74,8 +74,10 @@ void main()
 
 	if (pc.uParams0.w > 0.001)
 	{
-		float lum = clamp(dot(col, vec3(0.502, 0.702, 0.200)), 0.0, 1.0);
-		vec3 graded = lum * pc.uDesatColor.rgb * 1.15;
+		float lum = clamp(dot(col, vec3(0.35, 0.55, 0.10)), 0.0, 1.0);
+		vec3 darkFloor = pc.uDesatColor.rgb * 0.18;
+		vec3 hiTint = pc.uDesatColor.rgb * 1.50 + vec3(0.01, 0.015, 0.03);
+		vec3 graded = mix(darkFloor, hiTint, pow(lum, 0.90));
 		col = mix(col, graded, clamp(pc.uParams0.w, 0.0, 1.0));
 	}
 

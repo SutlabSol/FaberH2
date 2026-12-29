@@ -258,12 +258,30 @@ void c_custom_game_map_list::custom_game_map_selected(s_event_record *const &eve
 			m_source_stage = false;
 			populate_map_list();
 			reset_list_item_indices();
+#ifdef OPENH2_NATIVE
+			/* port: clear stale focus before restoring last-used map so child 0 never keeps a ghost highlight */
+			for (c_user_interface_widget *c = get_children(); c != NULL; c = c->get_next())
+			{
+				if (c->has_focus()) c->set_focus(false);
+			}
+			try_setting_list_to_last_used_profile();
+			if (get_children() != NULL && get_focused_child() == NULL)
+			{
+				transfer_focus_to_child(get_children());
+				send_highlighted_signal_for_item(get_children());
+			}
+			else if (get_focused_child() != NULL)
+			{
+				send_highlighted_signal_for_item(get_focused_child());
+			}
+#else
 			if (get_children() != NULL)
 			{
 				transfer_focus_to_child(get_children());
 				send_highlighted_signal_for_item(get_children());
 			}
 			try_setting_list_to_last_used_profile();
+#endif
 			return;
 		}
 #endif

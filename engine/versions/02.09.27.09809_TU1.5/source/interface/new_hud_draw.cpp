@@ -347,7 +347,15 @@ void new_hud_draw_text_widget(
 			switch (current_size)
 			{
 			case _hud_size_fullscreen:
+#ifdef OPENH2_NATIVE
+				/* port: MCC nhdt fullscreen_offset values are authored at 2x Xbox resolution */
+				{
+					real ofs_scale = mcc_hud_fullscreen_offset_scale(mcc_content_is_map_open());
+					offset_real_point2d(&position, (real)definition->fullscreen_offset.x * ofs_scale, (real)definition->fullscreen_offset.y * ofs_scale);
+				}
+#else
 				offset_real_point2d(&position, (real)definition->fullscreen_offset.x, (real)definition->fullscreen_offset.y);
+#endif
 				break;
 			case _hud_size_halfscreen:
 				offset_real_point2d(&position, (real)definition->halfscreen_offset.x, (real)definition->halfscreen_offset.y);
@@ -414,7 +422,7 @@ real new_hud_get_function_value(long user_index, string_id name)
 {
 	real out_value = 1.0f;
 #ifdef OPENH2_NATIVE
-	if (mcc_content_is_active())
+	if (mcc_content_is_map_open())
 	{
 		name = (string_id)mcc_content_remap_mcc_to_xbox_string_id((uint32_t)name);
 	}
@@ -555,8 +563,15 @@ static void new_hud_get_bitmap_widget_bitmap_data(
 				bitmap_group_sprite *sprite = TAG_BLOCK_GET_ELEMENT(&sequence->sprites, sprite_index, bitmap_group_sprite);
 				bitmap_data *data = TAG_BLOCK_GET_ELEMENT(&bitmap->bitmaps, sprite->bitmap_index, bitmap_data);
 
+#ifdef OPENH2_NATIVE
+				/* port: apply per-bitmap logical HUD scale at draw time (0.5x for MCC 2x HD HUD, 1.0x for Xbox/custom) */
+				real hud_scale = mcc_content_get_hud_bitmap_scale(data);
+				*out_width = (long)((real)data->width * hud_scale + 0.5f);
+				*out_height = (long)((real)data->height * hud_scale + 0.5f);
+#else
 				*out_width = data->width;
 				*out_height = data->height;
+#endif
 				*out_bitmap_index = sprite->bitmap_index;
 				*out_texture_bounds = sprite->bounds;
 			}
@@ -571,8 +586,14 @@ static void new_hud_get_bitmap_widget_bitmap_data(
 
 				bitmap_data *bitmap_datum = TAG_BLOCK_GET_ELEMENT(&bitmap->bitmaps, sequence->first_bitmap_index + bitmap_offset, bitmap_data);
 
+#ifdef OPENH2_NATIVE
+				real hud_scale = mcc_content_get_hud_bitmap_scale(bitmap_datum);
+				*out_width = (long)((real)bitmap_datum->width * hud_scale + 0.5f);
+				*out_height = (long)((real)bitmap_datum->height * hud_scale + 0.5f);
+#else
 				*out_width = bitmap_datum->width;
 				*out_height = bitmap_datum->height;
+#endif
 				*out_bitmap_index = sequence->first_bitmap_index + bitmap_offset;
 				set_real_rectangle2d(out_texture_bounds, 0.0f, 1.0f, 0.0f, 1.0f);
 			}
@@ -581,8 +602,14 @@ static void new_hud_get_bitmap_widget_bitmap_data(
 		{
 			bitmap_data *bitmap_datum = TAG_BLOCK_GET_ELEMENT(&bitmap->bitmaps, 0, bitmap_data);
 
+#ifdef OPENH2_NATIVE
+			real hud_scale = mcc_content_get_hud_bitmap_scale(bitmap_datum);
+			*out_width = (long)((real)bitmap_datum->width * hud_scale + 0.5f);
+			*out_height = (long)((real)bitmap_datum->height * hud_scale + 0.5f);
+#else
 			*out_width = bitmap_datum->width;
 			*out_height = bitmap_datum->height;
+#endif
 			*out_bitmap_index = 0;
 			set_real_rectangle2d(out_texture_bounds, 0.0f, 1.0f, 0.0f, 1.0f);
 		}
@@ -621,7 +648,15 @@ void new_hud_draw_bitmap_widget(
 			switch (size)
 			{
 			case _hud_size_fullscreen:
+#ifdef OPENH2_NATIVE
+				/* port: MCC nhdt fullscreen_offset values are authored at 2x Xbox resolution */
+				{
+					real ofs_scale = mcc_hud_fullscreen_offset_scale(mcc_content_is_map_open());
+					offset_real_point2d(&anchor, (real)definition->fullscreen_offset.x * ofs_scale, (real)definition->fullscreen_offset.y * ofs_scale);
+				}
+#else
 				offset_real_point2d(&anchor, (real)definition->fullscreen_offset.x, (real)definition->fullscreen_offset.y);
+#endif
 				set_real_point2d(
 					&texture_pivot,
 					(texture_bounds.x1 - texture_bounds.x0) * definition->fullscreen_registration_point.x + texture_bounds.x0,
@@ -678,10 +713,18 @@ void new_hud_draw_bitmap_widget(
 			case _special_hud_type_scoreboard_player_emblem:
 				set_global_hud_emblem_player_index(state->friendly_player_index);
 				new_hud_global_shader_data.color0 = state->friendly_color;
+#ifdef OPENH2_NATIVE
+				/* port: propagate HUD user fade to shader_data.alpha so rasterizer_native draws scoreboard emblems */
+				new_hud_global_shader_data.alpha = get_global_hud_fade(user_index);
+#endif
 				break;
 			case _special_hud_type_scoreboard_other_player_emblem:
 				set_global_hud_emblem_player_index(state->enemy_player_index);
 				new_hud_global_shader_data.color0 = state->enemy_color;
+#ifdef OPENH2_NATIVE
+				/* port: propagate HUD user fade to shader_data.alpha so rasterizer_native draws scoreboard emblems */
+				new_hud_global_shader_data.alpha = get_global_hud_fade(user_index);
+#endif
 				break;
 			case _special_hud_type_scoreboard_player_score_meter:
 				new_hud_global_shader_data.color0 = state->friendly_color;
@@ -1084,7 +1127,15 @@ void new_hud_draw_screen_effect_widget(
 			switch (current_size)
 			{
 			case _hud_size_fullscreen:
+#ifdef OPENH2_NATIVE
+				/* port: MCC nhdt fullscreen_offset values are authored at 2x Xbox resolution */
+				{
+					real ofs_scale = mcc_hud_fullscreen_offset_scale(mcc_content_is_map_open());
+					offset_real_point2d(&anchor, (real)definition->fullscreen_offset.x * ofs_scale, (real)definition->fullscreen_offset.y * ofs_scale);
+				}
+#else
 				offset_real_point2d(&anchor, (real)definition->fullscreen_offset.x, (real)definition->fullscreen_offset.y);
+#endif
 				break;
 			case _hud_size_halfscreen:
 				offset_real_point2d(&anchor, (real)definition->halfscreen_offset.x, (real)definition->halfscreen_offset.y);

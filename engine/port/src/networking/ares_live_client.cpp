@@ -713,6 +713,236 @@ bool oh2_ares_decode_secure_address(
 	return true;
 }
 
+void oh2_ares_encode_native_session_meta(
+	oh2_ares_secure_address *io_addr,
+	uint8_t const sid[8],
+	uint8_t const skey[16],
+	uint16_t tu15_game_port)
+{
+	if (!io_addr || !sid || !skey) return;
+	/* Bytes [238..267] inside OH2A 320-byte opaque secure_address */
+	memcpy(io_addr->data + 238, "TU15", 4);
+	memcpy(io_addr->data + 242, sid, 8);
+	memcpy(io_addr->data + 250, skey, 16);
+	memcpy(io_addr->data + 266, &tu15_game_port, 2);
+}
+
+bool oh2_ares_decode_native_session_meta(
+	oh2_ares_secure_address const &addr,
+	uint8_t out_sid[8],
+	uint8_t out_skey[16],
+	uint16_t *out_tu15_game_port)
+{
+	if (memcmp(addr.data + 238, "TU15", 4) != 0) return false;
+	if (out_sid) memcpy(out_sid, addr.data + 242, 8);
+	if (out_skey) memcpy(out_skey, addr.data + 250, 16);
+	if (out_tu15_game_port)
+	{
+		uint16_t prt = 0;
+		memcpy(&prt, addr.data + 266, 2);
+		*out_tu15_game_port = prt;
+	}
+	return true;
+}
+
+/* ---------- RFC 5389 STUN Binding codec & UDP NAT traversal helpers */
+
+std::vector<uint8_t> oh2_stun_build_binding_request(uint8_t const txid12[12])
+{
+	std::vector<uint8_t> pkt(20, 0);
+	/* Message Type: Binding Request (0x0001), Message Length: 0x0000 */
+	pkt[0] = 0x00; pkt[1] = 0x01;
+	pkt[2] = 0x00; pkt[3] = 0x00;
+	/* Magic Cookie: 0x2112A442 (big-endian) */
+	pkt[4] = 0x21; pkt[5] = 0x12; pkt[6] = 0xA4; pkt[7] = 0x42;
+	if (txid12) memcpy(pkt.data() + 8, txid12, 12);
+	return pkt;
+}
+
+bool oh2_stun_parse_binding_response(
+	uint8_t const *bytes,
+	size_t len,
+	uint8_t const expected_txid12[12],
+	std::string *out_ipv4,
+	uint16_t *out_port)
+{
+	if (!bytes || len < 20) return false;
+	/* Binding Success Response = 0x0101 */
+	if (bytes[0] != 0x01 || bytes[1] != 0x01) return false;
+	uint16_t msg_len = (uint16_t)(((uint16_t)bytes[2] << 8) | bytes[3]);
+	if ((size_t)msg_len + 20u > len) return false;
+	if (bytes[4] != 0x21 || bytes[5] != 0x12 || bytes[6] != 0xA4 || bytes[7] != 0x42) return false;
+	if (expected_txid12 && memcmp(bytes + 8, expected_txid12, 12) != 0) return false;
+
+	size_t pos = 20;
+	size_t end = 20 + (size_t)msg_len;
+	bool found_mapped = false;
+	uint32_t mapped_ip_be = 0;
+	uint16_t mapped_port = 0;
+
+	while (pos + 4 <= end)
+	{
+		uint16_t attr_type = (uint16_t)(((uint16_t)bytes[pos] << 8) | bytes[pos + 1]);
+		uint16_t attr_len = (uint16_t)(((uint16_t)bytes[pos + 2] << 8) | bytes[pos + 3]);
+		pos += 4;
+		if (pos + attr_len > end) break;
+		/* XOR-MAPPED-ADDRESS (0x0020) preferred, MAPPED-ADDRESS (0x0001) fallback */
+		if (attr_type == 0x0020 && attr_len >= 8 && bytes[pos + 1] == 0x01)
+		{
+			uint16_t xp = (uint16_t)(((uint16_t)bytes[pos + 2] << 8) | bytes[pos + 3]);
+			mapped_port = (uint16_t)(xp ^ (uint16_t)(k_oh2_stun_magic_cookie >> 16));
+			uint8_t ipb[4];
+			ipb[0] = (uint8_t)(bytes[pos + 4] ^ 0x21);
+			ipb[1] = (uint8_t)(bytes[pos + 5] ^ 0x12);
+			ipb[2] = (uint8_t)(bytes[pos + 6] ^ 0xA4);
+			ipb[3] = (uint8_t)(bytes[pos + 7] ^ 0x42);
+			memcpy(&mapped_ip_be, ipb, 4);
+			found_mapped = true;
+			break;
+		}
+		else if (attr_type == 0x0001 && attr_len >= 8 && bytes[pos + 1] == 0x01 && !found_mapped)
+		{
+			mapped_port = (uint16_t)(((uint16_t)bytes[pos + 2] << 8) | bytes[pos + 3]);
+			memcpy(&mapped_ip_be, bytes + pos + 4, 4);
+			found_mapped = true;
+		}
+		pos += (attr_len + 3u) & ~3u;
+	}
+
+	if (!found_mapped) return false;
+	struct in_addr ina = {};
+	ina.S_un.S_addr = mapped_ip_be;
+	char ipbuf[64] = {};
+	inet_ntop(AF_INET, &ina, ipbuf, sizeof(ipbuf));
+	if (out_ipv4) *out_ipv4 = ipbuf;
+	if (out_port) *out_port = mapped_port;
+	return true;
+}
+
+bool oh2_stun_discover_mapped_endpoint(
+	char const *stun_host,
+	uint16_t stun_port,
+	uint16_t local_port,
+	std::string *out_ipv4,
+	uint16_t *out_port)
+{
+	if (!stun_host || !stun_host[0] || stun_port == 0) return false;
+	WSADATA wsa = {};
+	WSAStartup(MAKEWORD(2, 2), &wsa);
+
+	struct addrinfo hints = {};
+	hints.ai_family = AF_INET;
+	hints.ai_socktype = SOCK_DGRAM;
+	hints.ai_protocol = IPPROTO_UDP;
+	char port_str[16];
+	_snprintf_s(port_str, sizeof(port_str), _TRUNCATE, "%u", (unsigned)stun_port);
+	struct addrinfo *res = NULL;
+	if (getaddrinfo(stun_host, port_str, &hints, &res) != 0 || !res) return false;
+
+	SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+	if (s == INVALID_SOCKET) { freeaddrinfo(res); return false; }
+
+	DWORD to_ms = 600;
+	setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (char const *)&to_ms, sizeof(to_ms));
+	if (local_port != 0)
+	{
+		BOOL reuse = TRUE;
+		setsockopt(s, SOL_SOCKET, SO_REUSEADDR, (char const *)&reuse, sizeof(reuse));
+		sockaddr_in la = {};
+		la.sin_family = AF_INET;
+		la.sin_addr.S_un.S_addr = htonl(INADDR_ANY);
+		la.sin_port = htons(local_port);
+		bind(s, (sockaddr const *)&la, sizeof(la));
+	}
+
+	uint8_t txid[12] = {};
+	DWORD t = GetTickCount();
+	memcpy(txid, &t, 4);
+	uint32_t pid = (uint32_t)GetCurrentProcessId();
+	memcpy(txid + 4, &pid, 4);
+	uint32_t seq = (uint32_t)(local_port ^ 0xA5A5u);
+	memcpy(txid + 8, &seq, 4);
+
+	std::vector<uint8_t> req = oh2_stun_build_binding_request(txid);
+	sendto(s, (char const *)req.data(), (int)req.size(), 0, res->ai_addr, (int)res->ai_addrlen);
+	freeaddrinfo(res);
+
+	uint8_t rx[512];
+	sockaddr_in from = {};
+	int from_len = sizeof(from);
+	int n = recvfrom(s, (char *)rx, sizeof(rx), 0, (sockaddr *)&from, &from_len);
+	closesocket(s);
+	if (n <= 0) return false;
+	return oh2_stun_parse_binding_response(rx, (size_t)n, txid, out_ipv4, out_port);
+}
+
+bool oh2_udp_hole_punch_burst(
+	char const *remote_ip,
+	uint16_t remote_port,
+	uint16_t local_port,
+	int probes)
+{
+	if (!remote_ip || !remote_ip[0] || remote_port == 0) return false;
+	if (probes <= 0) probes = 3;
+	if (probes > 8) probes = 8;
+
+	WSADATA wsa = {};
+	WSAStartup(MAKEWORD(2, 2), &wsa);
+
+	sockaddr_in dst = {};
+	dst.sin_family = AF_INET;
+	dst.sin_port = htons(remote_port);
+	if (inet_pton(AF_INET, remote_ip, &dst.sin_addr) != 1) return false;
+
+	SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+	if (s == INVALID_SOCKET) return false;
+	if (local_port != 0)
+	{
+		BOOL reuse = TRUE;
+		setsockopt(s, SOL_SOCKET, SO_REUSEADDR, (char const *)&reuse, sizeof(reuse));
+		sockaddr_in la = {};
+		la.sin_family = AF_INET;
+		la.sin_addr.S_un.S_addr = htonl(INADDR_ANY);
+		la.sin_port = htons(local_port);
+		bind(s, (sockaddr const *)&la, sizeof(la));
+	}
+	char const k_punch[8] = { 'F', 'B', 'P', 'U', 'N', 'C', 'H', 0 };
+	int sent = 0;
+	for (int i = 0; i < probes; i++)
+	{
+		if (sendto(s, k_punch, (int)sizeof(k_punch), 0, (sockaddr const *)&dst, sizeof(dst)) == (int)sizeof(k_punch))
+			sent++;
+	}
+	closesocket(s);
+	return sent > 0;
+}
+
+std::vector<uint8_t> oh2_relay_wrap_packet(uint8_t const session_id[8], uint8_t const *payload, size_t payload_len)
+{
+	std::vector<uint8_t> out;
+	if (!session_id || (payload_len > 0 && !payload) || payload_len > 1400) return out;
+	out.reserve(k_oh2_relay_header_size + payload_len);
+	out.push_back('F'); out.push_back('B'); out.push_back('R'); out.push_back('1');
+	out.insert(out.end(), session_id, session_id + 8);
+	if (payload_len > 0) out.insert(out.end(), payload, payload + payload_len);
+	return out;
+}
+
+bool oh2_relay_unwrap_packet(
+	uint8_t const *packet,
+	size_t packet_len,
+	uint8_t out_session_id[8],
+	uint8_t const **out_payload,
+	size_t *out_payload_len)
+{
+	if (!packet || packet_len < k_oh2_relay_header_size) return false;
+	if (memcmp(packet, "FBR1", 4) != 0) return false;
+	if (out_session_id) memcpy(out_session_id, packet + 4, 8);
+	if (out_payload) *out_payload = packet + k_oh2_relay_header_size;
+	if (out_payload_len) *out_payload_len = packet_len - k_oh2_relay_header_size;
+	return true;
+}
+
 /* ---------- BLF framing (_blf -> athr -> <payload> -> _eof) */
 
 std::vector<uint8_t> oh2_ares_blf_wrap(char const magic4[4], void const *payload, size_t payload_len, char const *name)
@@ -2148,6 +2378,18 @@ bool oh2_ares_host_start(void)
 		effective_map,
 		cfg->variant_name[0] ? cfg->variant_name : "slayer",
 		cfg->server_name[0] ? cfg->server_name : "OpenH2 Dedicated Server");
+#if !defined(OPENH2_UNIT_TEST)
+	{
+		extern bool oh2_native_session_get_info(uint8_t out_sid[8], uint8_t out_skey[16], uint16_t *out_game_port);
+		uint8_t tu_sid[8] = {};
+		uint8_t tu_key[16] = {};
+		uint16_t tu_port = 0;
+		if (oh2_native_session_get_info(tu_sid, tu_key, &tu_port) && tu_port != 0)
+		{
+			oh2_ares_encode_native_session_meta(&xscc.secure_address, tu_sid, tu_key, tu_port);
+		}
+	}
+#endif
 	xscc.flags = k_ares_flag_create_as_host | k_ares_flag_uses_presence | k_ares_flag_uses_stats | k_ares_flag_uses_matchmaking | k_ares_flag_multiplayer;
 	xscc.max_public_slots = 16;
 	xscc.max_private_slots = 0;
@@ -2284,6 +2526,9 @@ bool oh2_ares_matchmake_join(port_config *cfg)
 	}
 
 	_snprintf_s(cfg->connect_address, sizeof(cfg->connect_address), _TRUNCATE, "%s:%u", host_ip.c_str(), (unsigned)host_port);
+#if !defined(OPENH2_UNIT_TEST)
+	oh2_udp_hole_punch_burst(host_ip.c_str(), host_port, cfg->listen_port, 3);
+#endif
 	port_log("ares-client: matched session=%s host=%s map='%s' variant='%s' name='%s' stats_queried=%d",
 		oh2_ares_format_session_id(sid).c_str(),
 		cfg->connect_address,
@@ -2328,6 +2573,9 @@ bool oh2_ares_join_session_by_id(port_config *cfg, char const *session_id_hex, s
 		return false;
 	}
 	_snprintf_s(cfg->connect_address, sizeof(cfg->connect_address), _TRUNCATE, "%s:%u", host_ip.c_str(), (unsigned)host_port);
+#if !defined(OPENH2_UNIT_TEST)
+	oh2_udp_hole_punch_burst(host_ip.c_str(), host_port, cfg->listen_port, 3);
+#endif
 	port_log("ares-client: joining session=%s host=%s map='%s' variant='%s' name='%s'",
 		oh2_ares_format_session_id(sid).c_str(),
 		cfg->connect_address,

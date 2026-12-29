@@ -19,6 +19,10 @@
 #include "render/render_debug.h"
 #include "tag_files/tag_group_tags.h"
 #include "tag_files/tag_groups.h"
+#ifdef OPENH2_NATIVE
+/* port: PR #101 — validate light volume sprite counts before drawing (non-throwing). */
+#include "cache/cache_file_tag_blocks.h"
+#endif
 
 #include <math.h>
 #include <xtl.h>
@@ -68,6 +72,24 @@ void rasterizer_light_volume_stop(void)
 	light_volume_widget_ended = true;
 }
 
+#ifdef OPENH2_NATIVE
+/* port: PR #101 — fail closed if light volume definitions are invalid. */
+static bool rasterizer_light_volume_check_definition(light_volume_definition const *definition)
+{
+	if (!definition || !cache_file_tag_block_valid<s_light_volume>(definition->volumes))
+		return false;
+	for (long index = 0; index < definition->volumes.count; index++)
+	{
+		s_light_volume const *volume = TAG_BLOCK_GET_ELEMENT(&definition->volumes, index, s_light_volume const);
+		if (volume->sprite_count < 0 || volume->sprite_count > k_maximum_light_volume_sprites ||
+			!cache_file_tag_block_valid<s_light_volume_aspect>(volume->aspect) ||
+			!cache_file_tag_block_valid<s_light_volume_runtime_offset>(volume->runtime_offsets))
+			return false;
+	}
+	return true;
+}
+#endif
+
 void rasterizer_light_volume_draw(byte *render_data)
 {
 	s_light_volume_render_func_data const *data = (s_light_volume_render_func_data const *)render_data;
@@ -75,6 +97,10 @@ void rasterizer_light_volume_draw(byte *render_data)
 	if (data->definition_index != NONE)
 	{
 		light_volume_definition const *definition = (light_volume_definition const *)tag_get(LIGHT_VOLUME_DEFINITION_TAG, data->definition_index);
+#ifdef OPENH2_NATIVE
+		if (!rasterizer_light_volume_check_definition(definition))
+			return;
+#endif
 		if (definition->volumes.count > 0)
 		{
 			real_vector3d eye_vector;

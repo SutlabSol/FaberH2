@@ -447,6 +447,7 @@ struct s_dedicated_state
 	uint8_t master_pub[32] = {};
 	char master_key_id[17] = {};
 	bool master_ready = false;
+	bool native_tu15_started = false;
 	uint32_t sequence = 0;
 	uint32_t serial = 0;
 	DWORD last_publish_ms = 0;
@@ -493,7 +494,7 @@ static bool dedicated_publish(bool closing)
 
 	std::vector<uint8_t> listing = oh2_listing_make(
 		g_ded.host_seed,
-		k_openh2_network_version,
+		oh2_net_get_effective_master_version(),
 		flags,
 		g_ded.sequence,
 		(uint32_t)time(nullptr),
@@ -622,6 +623,7 @@ bool oh2_dedicated_start(void)
 	}
 	g_ded.udp_sock = s;
 	g_ded.active = true;
+	g_ded.native_tu15_started = false;
 	oh2_mp_server_reset();
 
 	port_log("dedicated: listening UDP on port %u (game_port=%u, operator_key_id=%s, host_key_id=%s, server_id=%s)",
@@ -653,6 +655,15 @@ void oh2_dedicated_tick(void)
 	char const *map_name = dedicated_effective_map(pcfg);
 	char const *variant = (pcfg && pcfg->variant_name[0]) ? pcfg->variant_name : "slayer";
 	char const *srv_name = (pcfg && pcfg->server_name[0]) ? pcfg->server_name : "FaberH2 Dedicated Server";
+#if !defined(OPENH2_UNIT_TEST)
+	if (!g_ded.native_tu15_started)
+	{
+		if (oh2_native_session_host_start(map_name, variant, srv_name))
+		{
+			g_ded.native_tu15_started = true;
+		}
+	}
+#endif
 
 	uint8_t buf[1500];
 	for (int iter = 0; iter < 32; iter++)
@@ -696,6 +707,13 @@ void oh2_dedicated_tick(void)
 		/* 2. Client Ping: "OH2-PING"(8) | nonce(8) */
 		else if (n >= 16 && memcmp(buf, "OH2-PING", 8) == 0)
 		{
+			uint8_t tu_sid[8] = {};
+			uint8_t tu_skey[16] = {};
+			uint16_t tu_port = (uint16_t)(g_ded.port + 1);
+			bool has_tu15 = false;
+#if !defined(OPENH2_UNIT_TEST)
+			has_tu15 = oh2_native_session_get_info(tu_sid, tu_skey, &tu_port);
+#endif
 			std::string json = "{";
 			json += "\"name\":" + json_escape(srv_name);
 			json += ",\"map\":" + json_escape(map_name);
@@ -704,7 +722,13 @@ void oh2_dedicated_tick(void)
 			json += ",\"max_players\":" + std::to_string(g_ded.max_players);
 			json += ",\"game_id\":" + std::to_string(k_openh2_game_id_openh2);
 			json += ",\"dedicated\":true";
-			json += ",\"game_port\":" + std::to_string(g_ded.port + 1);
+			json += ",\"game_port\":" + std::to_string(tu_port);
+			json += ",\"native_tu15\":" + std::string(has_tu15 ? "true" : "false");
+			if (has_tu15)
+			{
+				json += ",\"session_id\":" + json_escape(oh2_hex_encode(tu_sid, 8));
+				json += ",\"session_key\":" + json_escape(oh2_hex_encode(tu_skey, 16));
+			}
 			json += "}";
 			dedicated_send_signed_reply(g_ded.udp_sock, &from, from_len, "OH2-PONG", buf + 8, json);
 			g_ded.pings_answered++;
@@ -727,18 +751,31 @@ void oh2_dedicated_tick(void)
 			if (cur_players < 0) cur_players = 0;
 			g_ded.connected_clients = cur_players;
 			g_ded.joins_accepted++;
+			uint8_t tu_sid[8] = {};
+			uint8_t tu_skey[16] = {};
+			uint16_t tu_port = (uint16_t)(g_ded.port + 1);
+			bool has_tu15 = false;
+#if !defined(OPENH2_UNIT_TEST)
+			has_tu15 = oh2_native_session_get_info(tu_sid, tu_skey, &tu_port);
+#endif
 			std::string json = "{";
 			json += "\"ok\":true";
 			json += ",\"name\":" + json_escape(srv_name);
 			json += ",\"map\":" + json_escape(map_name);
 			json += ",\"variant\":" + json_escape(variant);
-			json += ",\"game_port\":" + std::to_string(g_ded.port + 1);
+			json += ",\"game_port\":" + std::to_string(tu_port);
+			json += ",\"native_tu15\":" + std::string(has_tu15 ? "true" : "false");
+			if (has_tu15)
+			{
+				json += ",\"session_id\":" + json_escape(oh2_hex_encode(tu_sid, 8));
+				json += ",\"session_key\":" + json_escape(oh2_hex_encode(tu_skey, 16));
+			}
 			json += ",\"players\":" + std::to_string(g_ded.connected_clients);
 			json += ",\"max_players\":" + std::to_string(g_ded.max_players);
 			json += "}";
 			dedicated_send_signed_reply(g_ded.udp_sock, &from, from_len, "OH2-JACK", buf + 8, json);
-			port_log("dedicated: accepted OH2-JOIN from %s:%u player='%s' (players=%d/%d)",
-				ip_str, (unsigned)ntohs(from.sin_port), pname.c_str(), g_ded.connected_clients, g_ded.max_players);
+			port_log("dedicated: accepted OH2-JOIN from %s:%u player='%s' (native_tu15=%d, port=%u, players=%d/%d)",
+				ip_str, (unsigned)ntohs(from.sin_port), pname.c_str(), (int)has_tu15, (unsigned)tu_port, g_ded.connected_clients, g_ded.max_players);
 		}
 		/* 4. Real-time UDP multiplayer state sync ("OH2S") */
 		else if (oh2_mp_is_sync_packet(buf, (size_t)n))
@@ -1083,14 +1120,162 @@ bool oh2_client_connect_udp(char const *address_port, char const *player_name, o
 		out->host_key_id = hkid;
 		out->players = jack_json.get("players") ? jack_json.get("players")->as_int(1) : 1;
 		out->max_players = jack_json.get("max_players") ? jack_json.get("max_players")->as_int(16) : 16;
+		out->native_tu15 = false;
+		if (jack_json.get("native_tu15") && jack_json.get("native_tu15")->as_bool())
+		{
+			std::string sid_hex = jack_json.get("session_id") ? jack_json.get("session_id")->as_str("") : "";
+			std::string skey_hex = jack_json.get("session_key") ? jack_json.get("session_key")->as_str("") : "";
+			if (oh2_hex_decode(sid_hex, out->session_id, 8) && oh2_hex_decode(skey_hex, out->session_key, 16))
+			{
+				out->native_tu15 = true;
+			}
+		}
 	}
-	port_log("client: verified OH2-JOIN-ACK from %s (host_key=%s, map='%s', variant='%s', game_port=%u, rtt=%dms)",
+	port_log("client: verified OH2-JOIN-ACK from %s (host_key=%s, map='%s', variant='%s', native_tu15=%d, game_port=%u, rtt=%dms)",
 		address_port, hkid,
 		out ? out->map.c_str() : "",
 		out ? out->variant.c_str() : "slayer",
+		(int)(out ? out->native_tu15 : false),
 		(unsigned)(out ? out->game_port : port + 1),
 		rtt_ms);
 	return true;
+}
+
+uint16_t oh2_net_get_effective_master_version(void)
+{
+	port_config const *pcfg = port_get_config();
+	if (pcfg && pcfg->master_network_version != 0)
+		return pcfg->master_network_version;
+	return k_openh2_network_version;
+}
+
+/* ---------- In-Game Listen Host (native TU1.5 squad + OH2-PING/JOIN UDP responder) */
+
+struct s_listen_host_state
+{
+	bool active = false;
+	SOCKET udp_sock = INVALID_SOCKET;
+	uint16_t listen_port = 11775;
+	uint8_t host_seed[32] = {};
+	uint8_t host_pub[32] = {};
+	std::string map_name;
+	std::string variant_name;
+	std::string server_name;
+};
+
+static s_listen_host_state g_listen_host;
+
+static void listen_send_signed(SOCKET s, sockaddr_in const *to, int tolen, char const *magic, uint8_t const nonce8[8], std::string const &json)
+{
+	std::vector<uint8_t> pkt;
+	pkt.reserve(8 + 8 + 2 + json.size() + 64 + 32);
+	pkt.insert(pkt.end(), magic, magic + 8);
+	pkt.insert(pkt.end(), nonce8, nonce8 + 8);
+	put_be16(pkt, (uint16_t)json.size());
+	pkt.insert(pkt.end(), json.begin(), json.end());
+	uint8_t sig[64];
+	oh2_ed25519_sign(g_listen_host.host_seed, pkt.data(), pkt.size(), sig);
+	pkt.insert(pkt.end(), sig, sig + 64);
+	pkt.insert(pkt.end(), g_listen_host.host_pub, g_listen_host.host_pub + 32);
+	sendto(s, (char const *)pkt.data(), (int)pkt.size(), 0, (sockaddr const *)to, tolen);
+}
+
+bool oh2_listen_host_start(char const *map_name, char const *variant_name, char const *server_name)
+{
+	if (g_listen_host.active) return true;
+	if (!ensure_wsa()) return false;
+	port_config const *pcfg = port_get_config();
+	g_listen_host = s_listen_host_state{};
+	g_listen_host.listen_port = (pcfg && pcfg->listen_port) ? pcfg->listen_port : 11775;
+	g_listen_host.map_name = (map_name && map_name[0]) ? map_name : ((pcfg && pcfg->current_map[0]) ? pcfg->current_map : "lockout");
+	g_listen_host.variant_name = (variant_name && variant_name[0]) ? variant_name : "slayer";
+	g_listen_host.server_name = (server_name && server_name[0]) ? server_name : ((pcfg && pcfg->player_name[0]) ? std::string(pcfg->player_name) + "'s Lobby" : "FaberH2 Lobby");
+
+	oh2_random_bytes(g_listen_host.host_seed, 32);
+	oh2_ed25519_public_key(g_listen_host.host_seed, g_listen_host.host_pub);
+
+	SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+	if (s == INVALID_SOCKET) return false;
+	u_long nb = 1;
+	ioctlsocket(s, FIONBIO, &nb);
+	sockaddr_in addr = {};
+	addr.sin_family = AF_INET;
+	addr.sin_addr.S_un.S_addr = htonl(INADDR_ANY);
+	addr.sin_port = htons(g_listen_host.listen_port);
+	if (bind(s, (sockaddr const *)&addr, sizeof(addr)) != 0)
+	{
+		closesocket(s);
+		return false;
+	}
+	g_listen_host.udp_sock = s;
+	g_listen_host.active = true;
+#if !defined(OPENH2_UNIT_TEST)
+	oh2_native_session_host_start(g_listen_host.map_name.c_str(), g_listen_host.variant_name.c_str(), g_listen_host.server_name.c_str());
+#endif
+	port_log("listen-host: active on UDP %u (map='%s', variant='%s', name='%s')",
+		(unsigned)g_listen_host.listen_port,
+		g_listen_host.map_name.c_str(),
+		g_listen_host.variant_name.c_str(),
+		g_listen_host.server_name.c_str());
+	return true;
+}
+
+void oh2_listen_host_stop(void)
+{
+	if (!g_listen_host.active) return;
+	if (g_listen_host.udp_sock != INVALID_SOCKET)
+	{
+		closesocket(g_listen_host.udp_sock);
+		g_listen_host.udp_sock = INVALID_SOCKET;
+	}
+	SecureZeroMemory(g_listen_host.host_seed, sizeof(g_listen_host.host_seed));
+	g_listen_host.active = false;
+	port_log("listen-host: stopped");
+}
+
+bool oh2_listen_host_is_active(void)
+{
+	return g_listen_host.active;
+}
+
+void oh2_listen_host_tick(void)
+{
+	if (!g_listen_host.active || g_listen_host.udp_sock == INVALID_SOCKET) return;
+	uint8_t buf[1500];
+	for (int iter = 0; iter < 16; iter++)
+	{
+		sockaddr_in from = {};
+		int from_len = sizeof(from);
+		int n = recvfrom(g_listen_host.udp_sock, (char *)buf, sizeof(buf), 0, (sockaddr *)&from, &from_len);
+		if (n <= 0) break;
+		if (n >= 16 && (memcmp(buf, "OH2-PING", 8) == 0 || memcmp(buf, "OH2-JOIN", 8) == 0))
+		{
+			bool is_join = (memcmp(buf, "OH2-JOIN", 8) == 0);
+			uint8_t tu_sid[8] = {};
+			uint8_t tu_skey[16] = {};
+			uint16_t tu_port = 1000;
+			bool has_tu15 = false;
+#if !defined(OPENH2_UNIT_TEST)
+			has_tu15 = oh2_native_session_get_info(tu_sid, tu_skey, &tu_port);
+#endif
+			std::string json = is_join ? "{\"ok\":true" : "{";
+			if (is_join) json += ",\"name\":" + json_escape(g_listen_host.server_name);
+			else json += "\"name\":" + json_escape(g_listen_host.server_name);
+			json += ",\"map\":" + json_escape(g_listen_host.map_name);
+			json += ",\"variant\":" + json_escape(g_listen_host.variant_name);
+			json += ",\"players\":1,\"max_players\":16,\"dedicated\":false";
+			json += ",\"game_id\":" + std::to_string(k_openh2_game_id_openh2);
+			json += ",\"game_port\":" + std::to_string(tu_port);
+			json += ",\"native_tu15\":" + std::string(has_tu15 ? "true" : "false");
+			if (has_tu15)
+			{
+				json += ",\"session_id\":" + json_escape(oh2_hex_encode(tu_sid, 8));
+				json += ",\"session_key\":" + json_escape(oh2_hex_encode(tu_skey, 16));
+			}
+			json += "}";
+			listen_send_signed(g_listen_host.udp_sock, &from, from_len, is_join ? "OH2-JACK" : "OH2-PONG", buf + 8, json);
+		}
+	}
 }
 
 /* ---------- In-Game Vulkan 3-Tab Overlay (F2): Dedicated / Ares Matchmaking / Stats & Signalling */
@@ -1222,6 +1407,7 @@ static void submit_textured_rect(float vw, float vh, float x, float y, float w, 
 	q.flags = 1u;
 	q.blend_mode = VK_BLEND_ALPHA;
 	q.point_sampled = false;
+	q.ignore_pillarbox = true;
 	vk_renderer_submit_2d_quad(&q);
 }
 
@@ -1405,6 +1591,7 @@ static void submit_rect(float vw, float vh, float x, float y, float w, float h, 
 	q.viewport_h = vh;
 	q.blend_mode = VK_BLEND_ALPHA;
 	q.point_sampled = true;
+	q.ignore_pillarbox = true;
 	vk_renderer_submit_2d_quad(&q);
 }
 
@@ -1497,6 +1684,7 @@ static void submit_text(float vw, float vh, float x, float y, float scale, char 
 			q.blend_mode = VK_BLEND_ALPHA;
 			q.point_sampled = !g_ui.font_is_ttf;
 			q.is_text = true;
+			q.ignore_pillarbox = true;
 			vk_renderer_submit_2d_quad(&q);
 		}
 		px += (g_ui.font_is_ttf ? g_ui.font_adv[idx] : 6.0f) * k;
@@ -1554,6 +1742,7 @@ void oh2_overlay_draw_text_gradient(float vw, float vh, float x, float y, float 
 			q.blend_mode = VK_BLEND_ALPHA;
 			q.point_sampled = !g_ui.font_is_ttf;
 			q.is_text = true;
+			q.ignore_pillarbox = true;
 			vk_renderer_submit_2d_quad(&q);
 		}
 		px += (g_ui.font_is_ttf ? g_ui.font_adv[idx] : 6.0f) * k;
@@ -1729,11 +1918,29 @@ static void launch_joined_match(oh2_join_result const &jr, char const *addr)
 {
 	port_config const *pcfg = port_get_config();
 	char const *pname = (pcfg && pcfg->player_name[0]) ? pcfg->player_name : "Spartan";
+	g_ui.visible = false;
+
+	if (jr.native_tu15 && addr && addr[0])
+	{
+		std::string host_ip;
+		uint16_t dummy_port = 0;
+		if (parse_host_port(addr, host_ip, dummy_port))
+		{
+#if !defined(OPENH2_UNIT_TEST)
+			oh2_udp_hole_punch_burst(host_ip.c_str(), jr.game_port, pcfg ? pcfg->listen_port : 0, 3);
+			if (oh2_native_session_join(host_ip.c_str(), jr.game_port, jr.session_id, jr.session_key, jr.server_name.c_str()))
+			{
+				port_log("client: initiated native TU1.5 session join to %s:%u", host_ip.c_str(), (unsigned)jr.game_port);
+				return;
+			}
+#endif
+		}
+	}
+
 	if (addr && addr[0])
 	{
 		oh2_mp_client_start(addr, pname);
 	}
-	g_ui.visible = false;
 	if (!jr.map.empty())
 	{
 		if (!is_safe_join_name(jr.map))
@@ -1805,6 +2012,26 @@ bool oh2_browser_on_key(int vk_code)
 	}
 	if (vk_code == 'S') { g_ui.view_mode = (g_ui.view_mode == 2) ? 0 : 2; if (g_ui.view_mode == 2) refresh_ui_ares_stats(); return true; }
 	if (vk_code == 'M') { g_ui.view_mode = (g_ui.view_mode == 1) ? 0 : 1; if (g_ui.view_mode == 1 && !g_ui.ares_loaded) refresh_ui_ares(); return true; }
+	if (vk_code == 'H')
+	{
+		if (oh2_listen_host_is_active())
+		{
+			port_config const *hp = port_get_config();
+			if (hp && hp->ares_url[0]) oh2_ares_host_shutdown();
+			oh2_listen_host_stop();
+		}
+		else
+		{
+			port_config const *hp = port_get_config();
+			char const *hmap = (hp && hp->current_map[0]) ? hp->current_map : "lockout";
+			char const *hvar = (hp && hp->variant_name[0]) ? hp->variant_name : "slayer";
+			if (oh2_listen_host_start(hmap, hvar, nullptr) && hp && hp->ares_url[0])
+			{
+				oh2_ares_host_start();
+			}
+		}
+		return true;
+	}
 	if (vk_code == 'F' && g_ui.view_mode == 0) { g_ui.hide_full = !g_ui.hide_full; g_ui.selected = 0; return true; }
 	if (vk_code == 'G' && g_ui.view_mode == 0) { g_ui.hide_empty = !g_ui.hide_empty; g_ui.selected = 0; return true; }
 	if (vk_code == '1') { g_ui.view_mode = 0; g_ui.browser_tab = 0; g_ui.selected = 0; return true; }
@@ -2195,6 +2422,7 @@ void oh2_browser_render_overlay(float viewport_w, float viewport_h)
 		{ 0.22f, 0.86f, 0.36f, "A/ENTER JOIN" },
 		{ 0.92f, 0.26f, 0.26f, "B/ESC BACK" },
 		{ 0.24f, 0.58f, 0.98f, "X/R REFRESH" },
+		{ 0.96f, 0.84f, 0.26f, oh2_listen_host_is_active() ? "H STOP HOST" : "H HOST LOBBY" },
 		{ 0.58f, 0.78f, 0.96f, "M MATCHMAKING" },
 		{ 0.96f, 0.52f, 0.26f, "F10 QUIT" }
 	};

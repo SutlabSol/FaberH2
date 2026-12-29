@@ -29,6 +29,14 @@ void simulation_event_generate(long event_type, long object_reference_count, lon
 		long reference_entity_indices[k_simulation_event_maximum_entity_references];
 
 		match_assert(THIS_FILE, 38, object_reference_count<=k_simulation_event_maximum_entity_references);
+#ifdef OPENH2_NATIVE
+		/* port: fail closed if object_reference_count exceeds reference_entity_indices stack array. */
+		if (object_reference_count < 0 || object_reference_count > k_simulation_event_maximum_entity_references ||
+			(object_reference_count > 0 && !object_reference_indices))
+		{
+			return;
+		}
+#endif
 		for (long reference_index = 0; reference_index < object_reference_count; reference_index++)
 		{
 			match_assert(THIS_FILE, 41, object_reference_indices);
@@ -97,6 +105,14 @@ void simulation_event_generate_exclusive(long event_type, long object_reference_
 		long reference_entity_indices[k_simulation_event_maximum_entity_references];
 
 		match_assert(THIS_FILE, 145, object_reference_count<=k_simulation_event_maximum_entity_references);
+#ifdef OPENH2_NATIVE
+		/* port: fail closed if object_reference_count exceeds reference_entity_indices stack array. */
+		if (object_reference_count < 0 || object_reference_count > k_simulation_event_maximum_entity_references ||
+			(object_reference_count > 0 && !object_reference_indices))
+		{
+			return;
+		}
+#endif
 		for (long reference_index = 0; reference_index < object_reference_count; reference_index++)
 		{
 			match_assert(THIS_FILE, 148, object_reference_indices);
