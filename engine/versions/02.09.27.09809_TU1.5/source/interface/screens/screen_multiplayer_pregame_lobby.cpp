@@ -854,7 +854,9 @@ void c_screen_multiplayer_pregame_lobby::update_map_bitmap()
 
 			if (bitmap_widget != NULL)
 			{
-				bitmap_data *bitmap = bitmap_group_try_and_get_bitmap(bitmap_tag_index, 0);
+				bitmap_data *bitmap = (bitmap_tag_index != NONE)
+					? bitmap_group_try_and_get_bitmap(bitmap_tag_index, 0)
+					: NULL;
 				bitmap_widget->set_bitmap(bitmap);
 			}
 		}

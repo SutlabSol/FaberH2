@@ -631,6 +631,11 @@ static s_multiplayer_ui_level_definition *mcc_synth_ui_level(e_map_id map_id)
 	s_synth.bitmap.group_tag = NONE;
 	s_synth.bitmap.index = NONE;
 	s_synth.sort_order = info->sort_order;
+	/* port: allow up to 8 teams on synthetic MCC maps instead of zero-clamping to 1 */
+	for (int i = 0; i < k_level_game_engine_count; i++)
+	{
+		s_synth.maximum_teams[i] = 8;
+	}
 	csstrnzcpy(s_synth.scenario_file, info->file_stem, sizeof(s_synth.scenario_file));
 	for (int lang = 0; lang < k_language_count; lang++)
 	{

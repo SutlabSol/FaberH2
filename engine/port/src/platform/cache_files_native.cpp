@@ -34,6 +34,7 @@ struct s_native_map_slot
 };
 
 static s_native_map_slot g_active_map;
+static bool g_active_map_is_mcc = false; /* port: track whether currently open map uses MCC virtual reader */
 static s_native_map_slot g_shared_maps[k_shared_resource_database_type_count];
 static CRITICAL_SECTION g_cache_io_cs;
 static bool g_cache_io_cs_init = false;
@@ -324,6 +325,7 @@ bool cache_file_open(char const *scenario_name, void *void_header)
 	{
 		if (mcc_content_open_map(scenario_name, void_header))
 		{
+			g_active_map_is_mcc = true;
 			_snprintf_s(g_load_display_name, sizeof(g_load_display_name), _TRUNCATE, "%s", scenario_name ? scenario_name : "");
 			g_load_bytes_read = 0;
 			g_load_est_bytes = 32ULL * 1024ULL * 1024ULL;
@@ -343,6 +345,7 @@ bool cache_file_open(char const *scenario_name, void *void_header)
 		cache_file_get_path(scenario_name, test_path, sizeof(test_path));
 		if (GetFileAttributesA(test_path) == INVALID_FILE_ATTRIBUTES && mcc_content_open_map(scenario_name, void_header))
 		{
+			g_active_map_is_mcc = true;
 			_snprintf_s(g_load_display_name, sizeof(g_load_display_name), _TRUNCATE, "%s", scenario_name ? scenario_name : "");
 			g_load_bytes_read = 0;
 			g_load_est_bytes = 32ULL * 1024ULL * 1024ULL;
@@ -361,6 +364,7 @@ bool cache_file_open(char const *scenario_name, void *void_header)
 			s_cache_file_header *hdr = (s_cache_file_header *)void_header;
 			if (open_slot(&g_active_map, cm.full_path, hdr))
 			{
+				g_active_map_is_mcc = false;
 				char const *dn = hdr ? hdr->name.get_string() : scenario_name;
 				port_set_current_map(dn);
 				_snprintf_s(g_load_display_name, sizeof(g_load_display_name), _TRUNCATE, "%s", dn ? dn : "");
@@ -382,6 +386,7 @@ bool cache_file_open(char const *scenario_name, void *void_header)
 			return false;
 		}
 	}
+	g_active_map_is_mcc = false;
 	char const *display_name = hdr ? hdr->name.get_string() : scenario_name;
 	port_set_current_map(display_name);
 	_snprintf_s(g_load_display_name, sizeof(g_load_display_name), _TRUNCATE, "%s", display_name ? display_name : "");
@@ -414,10 +419,11 @@ void cache_file_close(void)
 		}
 	}
 	if (g_cache_io_cs_init) EnterCriticalSection(&g_cache_io_cs);
-	if (mcc_content_is_active())
+	if (g_active_map_is_mcc || mcc_content_is_active())
 	{
 		mcc_content_close_map();
 	}
+	g_active_map_is_mcc = false;
 	if (g_active_map.open && g_active_map.host_handle != INVALID_HANDLE_VALUE)
 	{
 		CloseHandle(g_active_map.host_handle);
@@ -488,7 +494,7 @@ long cache_file_read_ex(long, long offset, long size, void *buffer, long volatil
 	bool const loading_active = vk_renderer_is_loading_active();
 	long const k_chunk = 1 * 1024 * 1024;
 	BYTE *dst = (BYTE *)buffer;
-	bool const use_mcc = mcc_content_is_active();
+	bool const use_mcc = g_active_map_is_mcc;
 
 	while (total_got < size)
 	{

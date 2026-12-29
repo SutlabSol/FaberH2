@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(FaberH2 VERSION 0.15.0 LANGUAGES C CXX)
+project(FaberH2 VERSION 0.15.1 LANGUAGES C CXX)
 
 if(NOT MSVC)
 	message(FATAL_ERROR "OpenH2 native port currently requires MSVC x86.")

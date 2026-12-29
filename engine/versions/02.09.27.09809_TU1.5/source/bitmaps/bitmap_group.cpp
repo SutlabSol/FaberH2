@@ -12,6 +12,11 @@
 
 bitmap_data *bitmap_group_try_and_get_bitmap(long bitmap_group_index, short bitmap_index)
 {
+	/* port: guard NONE tag index (e.g. synthetic MCC maps without a preview bitmap tag) */
+	if (bitmap_group_index == NONE)
+	{
+		return NULL;
+	}
 	bitmap_group const *bitmap_group = bitmap_group_get(bitmap_group_index);
 	bitmap_data *bitmap = NULL;
 

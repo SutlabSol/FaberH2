@@ -5962,11 +5962,11 @@ int main(void)
 	}
 	printf("  v0542_submit_indices_and_crash_safety: %s\n", ok72 ? "PASS" : "FAIL");
 
-	/* ok73: v0.55.0 MCC HUD 2x bitmap detector, 25+ MP catalog, string_id remap & version parity */
+	/* ok73: v0.55.x MCC HUD 2x bitmap detector, 25+ MP catalog, string_id remap & version parity */
 	bool ok73 = true;
 	{
-		CHECK(OPENH2_VERSION_MAJOR == 0 && OPENH2_VERSION_MINOR == 55 && OPENH2_VERSION_PATCH == 0);
-		CHECK(strcmp(OPENH2_VERSION_STRING, "0.55.0") == 0);
+		CHECK(OPENH2_VERSION_MAJOR == 0 && OPENH2_VERSION_MINOR == 55 && OPENH2_VERSION_PATCH == 1);
+		CHECK(strcmp(OPENH2_VERSION_STRING, "0.55.1") == 0);
 
 		ok73 = ok73 && mcc_content_is_new_hud_bitmap_tag("ui\\hud\\bitmaps\\new_hud\\meters\\shield_meter");
 		ok73 = ok73 && mcc_content_is_new_hud_bitmap_tag("UI/HUD/BITMAPS/NEW_HUD/backgrounds/motion_sensor");

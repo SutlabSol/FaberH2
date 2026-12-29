@@ -33,7 +33,7 @@
 #define APP_SLUG       "faberh2"
 #define APP_TITLE      "HALO 2"
 #define APP_SUBTITLE   "FaberH2 - Native Halo 2 PC Port (Vulkan)"
-#define APP_VERSION    "0.15.0"
+#define APP_VERSION    "0.15.1"
 #define APP_GAME_ID    2
 #define APP_XBOX_EXE   "default.xbe"
 #define APP_XBOX_SUB   "halo2_xbox"
