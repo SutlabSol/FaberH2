@@ -191,6 +191,8 @@ struct s_native_sound_chunk_slot
 	double frame_pos;
 	uint64_t pending_wma_hash;
 	uint32_t pending_wma_size;
+	double pending_wait_mixer_frames;
+	long pending_start_offset_bytes;
 
 	void clear_unlocked(void)
 	{
@@ -202,6 +204,8 @@ struct s_native_sound_chunk_slot
 		frame_pos = 0.0;
 		pending_wma_hash = 0;
 		pending_wma_size = 0;
+		pending_wait_mixer_frames = 0.0;
+		pending_start_offset_bytes = 0;
 	}
 };
 
@@ -1880,15 +1884,27 @@ static void mix_frames_locked(int16_t *out_stereo, uint32_t frame_count, bool wr
 			if (src.playing.chunk == NULL || src.paused || g_audio.global_paused) continue;
 			active_now++;
 
-			/* Pick up asynchronously decoded WMA audio once ready in the LRU cache */
+			/* Pick up asynchronously decoded WMA/Opus audio and seek forward by elapsed decode wait for cutscene sync */
 			if (src.playing.pending_wma_hash != 0 && src.playing.pcm.empty())
 			{
+				double wait_frames = src.playing.pending_wait_mixer_frames;
+				long saved_start_bytes = src.playing.pending_start_offset_bytes;
 				if (lookup_wma_cache_locked(src.playing.pending_wma_hash, src.playing.pending_wma_size, src.playing))
 				{
 					src.source_rate_hz = src.playing.sample_rate_hz;
+					uint32_t ch = src.playing.channels ? src.playing.channels : 1u;
+					uint32_t start_f = (saved_start_bytes > 0) ? ((uint32_t)saved_start_bytes / (2u * ch)) : 0u;
+					double sync_pos = 0.0;
+					if (!oh2_audio_compute_async_sync_frame_pos(wait_frames, k_mixer_sample_rate, src.playing.sample_rate_hz, start_f, src.playing.frame_count, &sync_pos))
+					{
+						promote_queued_locked(src);
+						continue;
+					}
+					src.playing.frame_pos = sync_pos;
 				}
 				else
 				{
+					src.playing.pending_wait_mixer_frames += (double)chunk_frames;
 					continue; /* keep slot alive waiting for worker thread */
 				}
 			}
@@ -2709,6 +2725,10 @@ void platform_sound_source_queue_sound(long source_index, s_sound_permutation_ch
 				if (start_frame >= slot.frame_count)
 					start_frame = slot.frame_count - 1u;
 				slot.frame_pos = (double)start_frame;
+			}
+			else if (slot.pending_wma_hash != 0)
+			{
+				slot.pending_start_offset_bytes = src.start_offset_bytes;
 			}
 			src.start_offset_bytes = 0;
 		}

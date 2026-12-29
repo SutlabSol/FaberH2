@@ -150,6 +150,25 @@ float oh2_vehicle_center_belly_clearance(
 	bool has_suspension,
 	bool flipped);
 
+float oh2_vehicle_effective_belly_clearance(
+	float center_belly_clear,
+	bool veh_flipped,
+	long veh_fp_count,
+	long veh_ag_count,
+	bool veh_occupied,
+	float veh_driver_power);
+
+float oh2_vehicle_contact_separation(
+	bool veh_occupied,
+	bool veh_has_suspension,
+	float veh_driver_power);
+
+float oh2_vehicle_ground_band(
+	bool veh_has_suspension,
+	long veh_fp_count,
+	bool veh_occupied,
+	float veh_driver_power);
+
 bool oh2_vehicle_has_active_control(
 	bool has_motion_unit,
 	bool has_weapon_unit,

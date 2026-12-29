@@ -59,6 +59,25 @@ bool oh2_frame_interp_is_cut(
 	return false;
 }
 
+bool oh2_frame_interp_is_cinematic_cut(
+	oh2_interp_vec3 const &prev_pos,
+	oh2_interp_vec3 const &curr_pos,
+	oh2_interp_vec3 const &prev_fwd,
+	oh2_interp_vec3 const &curr_fwd,
+	float prev_fov,
+	float curr_fov,
+	long prev_tick,
+	long curr_tick,
+	unsigned int prev_serial,
+	unsigned int curr_serial,
+	bool prev_is_cin,
+	bool curr_is_cin)
+{
+	if (prev_serial != curr_serial || prev_is_cin != curr_is_cin) return true;
+	if (!fi_finite(prev_fov) || !fi_finite(curr_fov) || fabsf(curr_fov - prev_fov) > 0.05f) return true;
+	return oh2_frame_interp_is_cut(prev_pos, curr_pos, prev_fwd, curr_fwd, prev_tick, curr_tick, 2.25f, 0.80f);
+}
+
 bool oh2_frame_interp_node_is_cut(
 	float const prev_pos[3],
 	float const curr_pos[3],

@@ -28,6 +28,9 @@
 #include "units/unit_definitions.h"
 #include "units/unit_scripting.h"
 #include "units/units.h"
+#ifdef OPENH2_NATIVE
+#include "port/port_runtime.h"
+#endif
 
 /* ---------- constants */
 
@@ -559,6 +562,10 @@ void scripted_camera_set_field_of_view(real fov, short hs_tick_count)
 void scripted_camera_cinematic_stop(void)
 {
 	csmemset(&g_camera_script_globals->fov, 0, sizeof(g_camera_script_globals->fov));
+#ifdef OPENH2_NATIVE
+	/* port: snap high-FPS interpolation on cinematic camera stop */
+	port_notify_cinematic_camera_cut();
+#endif
 }
 
 long scripted_camera_object_relative_to(void)
@@ -792,24 +799,40 @@ static void scripted_camera_initialize_for_control_point(void)
 {
 	g_camera_script_globals->mode = _camera_script_mode_point;
 	g_camera_script_globals->first_update = true;
+#ifdef OPENH2_NATIVE
+	/* port: snap high-FPS interpolation on scripted camera cut */
+	port_notify_cinematic_camera_cut();
+#endif
 }
 
 static void scripted_camera_initialize_for_constant_pan(void)
 {
 	g_camera_script_globals->mode = _camera_script_mode_point_pan;
 	g_camera_script_globals->first_update = true;
+#ifdef OPENH2_NATIVE
+	/* port: snap high-FPS interpolation on scripted camera pan init */
+	port_notify_cinematic_camera_cut();
+#endif
 }
 
 static void scripted_camera_initialize_for_animation(void)
 {
 	g_camera_script_globals->mode = _camera_script_mode_animation;
 	g_camera_script_globals->first_update = true;
+#ifdef OPENH2_NATIVE
+	/* port: snap high-FPS interpolation on animated cutscene shot start */
+	port_notify_cinematic_camera_cut();
+#endif
 }
 
 static void scripted_camera_initialize_for_first_person_camera(void)
 {
 	g_camera_script_globals->mode = _camera_script_mode_first_person;
 	g_camera_script_globals->first_update = true;
+#ifdef OPENH2_NATIVE
+	/* port: snap high-FPS interpolation on scripted FP camera switch */
+	port_notify_cinematic_camera_cut();
+#endif
 }
 
 static s_scripted_camera_control_point *scripted_camera_get_control_point(void)

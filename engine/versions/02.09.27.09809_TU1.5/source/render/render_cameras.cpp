@@ -439,10 +439,10 @@ void render_camera_build_view_parameters(render_camera const *camera, real_recta
 
 	tangent_vertical_field_of_view_over_two = tangent(camera->vertical_field_of_view * 0.5f);
 #ifdef OPENH2_NATIVE
-	/* port: apply user FOV override before building projection_bounds & projection_matrix so portal culling matches Vulkan rendering */
+	/* port: preserve choreographed cutscene FOV */
 	{
 		port_config const *pcfg = port_get_config();
-		if (!render.is_ui_view && pcfg && pcfg->fov_degrees >= 55.0f && pcfg->fov_degrees <= 120.0f)
+		if (!render.is_ui_view && !cinematic_in_progress() && pcfg && pcfg->fov_degrees >= 55.0f && pcfg->fov_degrees <= 120.0f)
 		{
 			real const k_deg_to_rad = 3.14159265358979323846f / 180.0f;
 			tangent_vertical_field_of_view_over_two *= tanf(pcfg->fov_degrees * 0.5f * k_deg_to_rad) / tanf(70.0f * 0.5f * k_deg_to_rad);

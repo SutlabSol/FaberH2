@@ -3458,7 +3458,7 @@ void havok_update()
 						g_phys_collision_hits++;
 						/* port: prevent wheeled vehicles (Warthog) from hovering ~0.5m above sand on spawn;
 						 * keep tighter contact margin for wheeled suspension while preserving hover clearance. */
-						float const c_sep = (veh_fp_count > 0 && !veh_occupied) ? 0.02f : 0.08f;
+						float const c_sep = oh2_vehicle_contact_separation(veh_occupied, veh_has_suspension, veh_driver_power);
 						new_pos.x = (ccol.point.x - c_off_x) + ccol.plane.n.i * c_sep;
 						new_pos.y = (ccol.point.y - c_off_y) + ccol.plane.n.j * c_sep;
 						new_pos.z = (ccol.point.z - c_off_z) + ccol.plane.n.k * c_sep;
@@ -3678,10 +3678,8 @@ void havok_update()
 								veh_has_suspension,
 								veh_flipped)
 							: (veh_flipped ? 0.15f : floor_clearance);
-						if (!veh_flipped && veh_fp_count == 0 && veh_ag_count > 0 && min_belly_clear < 0.16f)
-						{
-							min_belly_clear = 0.16f;
-						}
+						min_belly_clear = oh2_vehicle_effective_belly_clearance(
+							min_belly_clear, veh_flipped, veh_fp_count, veh_ag_count, veh_occupied, veh_driver_power);
 						float belly_z = gcol.point.z + min_belly_clear;
 						if (new_pos.z < belly_z)
 						{
@@ -3690,7 +3688,7 @@ void havok_update()
 							hit_ground = true;
 							push_contact_point(hc, &body, &gcol, 0.0f, 0.0f);
 						}
-						else if (vel.k <= 0.35f && new_pos.z <= gcol.point.z + min_belly_clear + (veh_has_suspension ? 0.45f : 0.15f))
+						else if (vel.k <= 0.35f && new_pos.z <= gcol.point.z + min_belly_clear + oh2_vehicle_ground_band(veh_has_suspension, veh_fp_count, veh_occupied, veh_driver_power))
 						{
 							hit_ground = true;
 						}

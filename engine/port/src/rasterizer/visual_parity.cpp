@@ -355,3 +355,77 @@ void oh2_embm_unpack_signed_rg8(
 	if (out_du) *out_du = vp_clamp(((float)r8 - 128.0f) / 127.0f, -1.0f, 1.0f);
 	if (out_dv) *out_dv = vp_clamp(((float)g8 - 128.0f) / 127.0f, -1.0f, 1.0f);
 }
+
+bool oh2_hud_should_suppress_for_user_alpha(
+	bool is_waypoint_shader,
+	bool is_rank_icon,
+	bool in_gameplay,
+	float user_alpha)
+{
+	if (is_waypoint_shader || is_rank_icon || !in_gameplay) return false;
+	return vp_is_finite(user_alpha) && user_alpha <= 0.001f;
+}
+
+static bool vp_contains_ci(char const *haystack, char const *needle)
+{
+	if (!haystack || !needle || !needle[0]) return false;
+	for (char const *h = haystack; *h; h++)
+	{
+		char const *p = h;
+		char const *q = needle;
+		while (*p && *q)
+		{
+			char a = (*p >= 'A' && *p <= 'Z') ? (char)(*p - 'A' + 'a') : *p;
+			char b = (*q >= 'A' && *q <= 'Z') ? (char)(*q - 'A' + 'a') : *q;
+			if (a != b) break;
+			p++;
+			q++;
+		}
+		if (!*q) return true;
+	}
+	return false;
+}
+
+bool oh2_is_opaque_unlit_illum_template(char const *stem_name)
+{
+	if (!stem_name || !stem_name[0]) return false;
+	if (vp_contains_ci(stem_name, "transparent")) return false;
+	return vp_contains_ci(stem_name, "\\opaque\\illum") ||
+		vp_contains_ci(stem_name, "/opaque/illum") ||
+		vp_contains_ci(stem_name, "illum_opaque") ||
+		vp_contains_ci(stem_name, "illum_bloom_opaque") ||
+		vp_contains_ci(stem_name, "illum_3_channel_opaque") ||
+		vp_contains_ci(stem_name, "illum_bloom_3_channel_opaque");
+}
+
+void oh2_select_plasma_one_channel_emissive(
+	unsigned long const *pixel_constants,
+	long count,
+	float out_rgb[3])
+{
+	if (!pixel_constants || !out_rgb || count <= 0) return;
+	if (count >= 5)
+	{
+		unsigned long pc4 = pixel_constants[4];
+		unsigned long r = (pc4 >> 16) & 0xFFu;
+		unsigned long g = (pc4 >> 8) & 0xFFu;
+		unsigned long b = pc4 & 0xFFu;
+		if ((r | g | b) > 5u)
+		{
+			out_rgb[0] = (float)r / 255.0f;
+			out_rgb[1] = (float)g / 255.0f;
+			out_rgb[2] = (float)b / 255.0f;
+		}
+	}
+	if (count >= 3)
+	{
+		unsigned long pc2_a = (pixel_constants[2] >> 24) & 0xFFu;
+		if (pc2_a > 0u)
+		{
+			float sc = (float)pc2_a / 255.0f;
+			out_rgb[0] *= sc;
+			out_rgb[1] *= sc;
+			out_rgb[2] *= sc;
+		}
+	}
+}

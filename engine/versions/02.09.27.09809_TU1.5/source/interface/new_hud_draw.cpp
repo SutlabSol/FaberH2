@@ -378,8 +378,26 @@ void new_hud_draw_text_widget(
 			long width = rectangle2d_width(&text_bounds);
 			long text_height = rectangle2d_height(&text_bounds);
 
+#ifdef OPENH2_NATIVE
+			/* port: honor cinematic/global HUD fade for text widgets (e.g., grenade counter digits) */
+			{
+				real hud_fade = get_global_hud_fade(user_index);
+				if (hud_fade <= 0.001f)
+				{
+					return;
+				}
+				real clamped_fade = PIN(hud_fade, 0.0f, 1.0f);
+				real_argb_color text_col = *global_real_argb_white;
+				real_argb_color shadow_col = *global_real_argb_black;
+				text_col.alpha *= clamped_fade;
+				shadow_col.alpha *= clamped_fade;
+				draw_string_set_color_allow_overbright(&text_col);
+				draw_string_set_shadow_color(&shadow_col);
+			}
+#else
 			draw_string_set_color_allow_overbright(global_real_argb_white);
 			draw_string_set_shadow_color(global_real_argb_black);
+#endif
 
 			switch (definition->justification)
 			{

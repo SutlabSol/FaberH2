@@ -58,6 +58,20 @@ bool oh2_frame_interp_is_cut(
 	float max_dist_sq,
 	float min_fwd_dot);
 
+bool oh2_frame_interp_is_cinematic_cut(
+	oh2_interp_vec3 const &prev_pos,
+	oh2_interp_vec3 const &curr_pos,
+	oh2_interp_vec3 const &prev_fwd,
+	oh2_interp_vec3 const &curr_fwd,
+	float prev_fov,
+	float curr_fov,
+	long prev_tick,
+	long curr_tick,
+	unsigned int prev_serial,
+	unsigned int curr_serial,
+	bool prev_is_cin,
+	bool curr_is_cin);
+
 /* Per-node position jump test for skeleton/object interpolation. */
 bool oh2_frame_interp_node_is_cut(
 	float const prev_pos[3],

@@ -67,6 +67,27 @@ static inline uint16_t mcc_content_sound_flags_to_xbox(uint16_t mcc_flags)
 {
 	return (uint16_t)((mcc_flags & 0x03FFu) | ((mcc_flags & 0xF000u) >> 2));
 }
+
+/* Pure helper: returns true iff [ugh_va, ugh_va + ugh_size) lies within [cache_base, cache_base + cache_size)
+ * and [timers_va, timers_va + timers_bytes) lies within [ugh_va, ugh_va + ugh_size) with no overflow. */
+static inline bool mcc_ugh_promotion_span_is_writable(
+	uint32_t ugh_va,
+	uint32_t ugh_size,
+	uint32_t timers_va,
+	uint32_t timers_bytes,
+	uint32_t cache_base,
+	uint32_t cache_size)
+{
+	if (ugh_size == 0u || timers_bytes == 0u || cache_size == 0u) return false;
+	uint64_t u_start = (uint64_t)ugh_va;
+	uint64_t u_end = u_start + (uint64_t)ugh_size;
+	uint64_t t_start = (uint64_t)timers_va;
+	uint64_t t_end = t_start + (uint64_t)timers_bytes;
+	uint64_t c_start = (uint64_t)cache_base;
+	uint64_t c_end = c_start + (uint64_t)cache_size;
+	if (u_end < u_start || t_end < t_start || c_end < c_start) return false;
+	return (u_start >= c_start && u_end <= c_end && t_start >= u_start && t_end <= u_end);
+}
 void mcc_content_shutdown(void);
 bool mcc_content_is_active(void);
 bool mcc_content_is_map_open(void);

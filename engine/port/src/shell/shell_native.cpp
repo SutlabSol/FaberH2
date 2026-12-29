@@ -85,6 +85,18 @@ void port_set_current_map(char const *map_name)
 	_snprintf_s(g_port_cfg.current_map, sizeof(g_port_cfg.current_map), _TRUNCATE, "%s", map_name ? map_name : "");
 }
 
+static volatile long g_cinematic_camera_cut_serial = 0;
+
+void port_notify_cinematic_camera_cut(void)
+{
+	InterlockedIncrement(&g_cinematic_camera_cut_serial);
+}
+
+uint32_t port_get_cinematic_camera_cut_serial(void)
+{
+	return (uint32_t)g_cinematic_camera_cut_serial;
+}
+
 void port_on_frame_presented(void)
 {
 	extern bool main_game_loaded_map(void);

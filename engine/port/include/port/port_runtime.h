@@ -132,6 +132,8 @@ double port_qpc_step_seconds(void);
 /* Batch 2 runtime frame interpolation hooks (implemented in rasterizer_native.cpp). */
 void port_interp_invalidate_object(long object_index);
 void port_interp_clear_all(void);
+void port_notify_cinematic_camera_cut(void);
+uint32_t port_get_cinematic_camera_cut_serial(void);
 bool port_interp_get_object_origin(long object_index, float out_origin[3]);
 bool port_interp_get_object_delta(long object_index, float out_delta[3]);
 bool port_interp_get_light_position(long light_index, float out_position[3]);

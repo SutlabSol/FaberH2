@@ -55,6 +55,9 @@
 #include "units/biped_definitions.h"
 #include "units/unit_definitions.h"
 #include "units/units.h"
+#ifdef OPENH2_NATIVE
+#include "port/port_runtime.h"
+#endif
 
 /* ---------- constants */
 
@@ -181,6 +184,10 @@ void cinematic_start(void)
 	game_pvs_enable_scripted_camera_pvs();
 	scripting_game_sound_enable_ambience_details(true);
 	hs_disable_cinematic_lightmap_shadow();
+#ifdef OPENH2_NATIVE
+	/* port: snap high-FPS interpolation on cinematic entry */
+	port_notify_cinematic_camera_cut();
+#endif
 }
 
 bool cinematic_can_be_skipped(void)
@@ -641,6 +648,10 @@ void cinematic_stop(void)
 	rasterizer_global_bloom_enter_cinematics(false);
 	scripted_camera_cinematic_stop();
 	hs_disable_cinematic_lightmap_shadow();
+#ifdef OPENH2_NATIVE
+	/* port: snap high-FPS interpolation on cinematic exit */
+	port_notify_cinematic_camera_cut();
+#endif
 }
 
 bool cinematic_in_progress(void)

@@ -266,7 +266,7 @@ void main()
 		}
 		else
 		{
-			vec3 bTex = ((pc.uFlags & 1u) != 0u) ? (((pc.uExtraFlags & 256u) != 0u) ? vec3(base.g) : base.rgb) : vec3(1.0);
+			vec3 bTex = ((pc.uFlags & 1u) != 0u) ? (((pc.uExtraFlags & 256u) != 0u) ? vec3(max(base.g, base.b)) : base.rgb) : vec3(1.0);
 			bVal = dot(bTex * pc.uEmissiveColor.rgb, vec3(0.299, 0.587, 0.114)) * pc.uTint.a;
 		}
 		outColor = vec4(0.0, 0.0, 0.0, clamp(bVal, 0.0, 1.0));
@@ -447,9 +447,21 @@ void main()
 		vec2 dudv;
 		if ((pc.uFlags & 64u) != 0u)
 		{
-			vec2 dA = (texture(uBumpTex, uvA).rg * 255.0 - 128.0) / 127.0;
-			vec2 dB = (texture(uBumpTex, uvB).rg * 255.0 - 128.0) / 127.0;
+			vec2 dA = isOcean
+				? (texture(uBumpTex, uvA, -1.0).rg * 255.0 - 128.0) / 127.0
+				: (texture(uBumpTex, uvA).rg * 255.0 - 128.0) / 127.0;
+			vec2 dB = isOcean
+				? (texture(uBumpTex, uvB, -1.0).rg * 255.0 - 128.0) / 127.0
+				: (texture(uBumpTex, uvB).rg * 255.0 - 128.0) / 127.0;
 			dudv = dA * 0.65 + dB * 0.45;
+			if (isOcean)
+			{
+				// Preserve fine wave crests at long draw distances where mips flatten normal deviation.
+				dudv += vec2(
+					sin(uvA.x * 19.0 + uvA.y * 11.0) * 0.08 + sin(uvB.x * 27.0 - uvB.y * 15.0) * 0.05,
+					cos(uvA.y * 21.0 - uvA.x * 9.0) * 0.08 + cos(uvB.y * 23.0 + uvB.x * 13.0) * 0.05
+				);
+			}
 		}
 		else
 		{
@@ -526,8 +538,13 @@ void main()
 		{
 			L = (length(ubo.uSunDir_Pad.xyz) > 0.001) ? normalize(ubo.uSunDir_Pad.xyz) : normalize(vec3(0.35, 0.45, 0.82));
 		}
-		float sunGlint = pow(max(dot(R, L), 0.0), sunSpecPow) * 0.85;
-		vec3 waterCol = mix(deepCol, reflCol, F) + sunSpotCol * sunGlint;
+		float ndr = max(dot(R, L), 0.0);
+		float sunGlint = pow(ndr, sunSpecPow) * 0.90;
+		if (isOcean)
+		{
+			sunGlint += pow(ndr, max(sunSpecPow * 0.55, 18.0)) * 0.35;
+		}
+		vec3 waterCol = mix(deepCol, reflCol, F);
 
 		vec3 relPos = vWorldPos - ubo.uCameraPos_FogStart.xyz;
 		float fwdLen = length(ubo.uCameraForward_PlanarMin.xyz);
@@ -539,6 +556,8 @@ void main()
 			horizonBlend = smoothstep(max(farZ * 0.35, 45.0), farZ, viewZ);
 			waterCol = mix(waterCol, horizCol, horizonBlend * 0.90);
 		}
+		// Add sun glints after horizon fade so distant ocean waves retain sparkle parity.
+		waterCol += sunSpotCol * sunGlint * (isOcean ? (1.0 - horizonBlend * 0.45) : 1.0);
 		if (ubo.uFogColor_FogDensity.w > 0.0)
 		{
 			float maxD = (ubo.uPlanarFogParams.w > 0.001) ? clamp(ubo.uPlanarFogParams.w, 0.0, 1.0) : 1.0;
@@ -837,14 +856,14 @@ void main()
 			float ndl0 = max(dot(Nb, L0), 0.0);
 			float wrap0 = clamp((dot(Nb, L0) + 0.40) / 1.40, 0.0, 1.0);
 			float ndl1 = max(dot(Nb, L1), 0.0);
-			vec3 ambHemi = max(ol.ambient.rgb * 1.28, vec3(0.11, 0.12, 0.14)) * (0.82 + 0.18 * Nb.z);
-			lm = ambHemi + ol.keyCol.rgb * 1.32 * mix(ndl0, wrap0, 0.50) + ol.rimCol.rgb * 1.10 * (0.20 + 0.80 * ndl1);
+			vec3 ambHemi = max(ol.ambient.rgb * 1.34, vec3(0.035, 0.035, 0.038)) * (0.82 + 0.18 * Nb.z);
+			lm = ambHemi + ol.keyCol.rgb * 1.38 * mix(ndl0, wrap0, 0.50) + ol.rimCol.rgb * 1.10 * (0.20 + 0.80 * ndl1);
 		}
 		else if (isLm2d)
 		{
 			lm = texture(uLightmapTex, vUv1).rgb * lmScale;
 			float lmLum = dot(lm, vec3(0.299, 0.587, 0.114));
-			lm += vec3(0.022, 0.024, 0.030) * clamp(1.0 - lmLum * 2.5, 0.0, 1.0);
+			lm += vec3(0.006, 0.006, 0.007) * clamp(1.0 - lmLum * 2.5, 0.0, 1.0);
 		}
 		else if (isVtxLit)
 		{
@@ -978,8 +997,8 @@ void main()
 				}
 				else if ((pc.uFlags & 131072u) != 0u)
 				{
-					vec3 ccEnvTint = mix(vec3(1.0), unpackRgb24(pc.uChangeColor0) * 1.30 + vec3(0.18), 0.58);
-					col += envCol * ccEnvTint * specMask * clamp(fWeight * 0.92, 0.24, 0.85) * clamp(lmLum + 0.55, 0.55, 1.30);
+					vec3 ccEnvTint = mix(vec3(1.0), unpackRgb24(pc.uChangeColor0) * 1.35 + vec3(0.16), 0.62);
+					col += envCol * ccEnvTint * specMask * clamp(fWeight * 0.95, 0.24, 0.86) * clamp(lmLum * 1.05 + 0.52, 0.52, 1.35);
 				}
 				else
 				{
@@ -1060,7 +1079,7 @@ void main()
 			vec4 texIll = texture(uIllumTex, vUv0 * pc.uBumpIllumScales.zw);
 			vec3 ill = ((pc.uExtraFlags & 512u) != 0u)
 				? evalIllum3Channel(texIll.rgb)
-				: ((((pc.uExtraFlags & 256u) != 0u) ? vec3(texIll.g) : texIll.rgb) * pc.uEmissiveColor.rgb);
+				: ((((pc.uExtraFlags & 256u) != 0u) ? vec3(max(texIll.g, texIll.b)) : texIll.rgb) * pc.uEmissiveColor.rgb);
 			col += ill;
 			bloomMask = max(bloomMask, clamp(dot(ill, vec3(0.299, 0.587, 0.114)) * 1.15, 0.0, 1.0));
 		}

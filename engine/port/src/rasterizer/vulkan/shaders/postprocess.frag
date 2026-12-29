@@ -87,13 +87,13 @@ void main()
 		col = mix(col, pc.uOverlayColor.rgb, clamp(pc.uOverlayColor.a, 0.0, 1.0));
 	}
 
-	// Highlight-preserving Xbox CRT shadow/midtone lift (preserves pure black fades & letterbox bars)
+	// Gentle CRT shadow toe matched to retail xemu blacks without lifting dark space/interiors or desaturating midtones
 	float lumPost = clamp(dot(col, vec3(0.299, 0.587, 0.114)), 0.0, 1.0);
-	if (lumPost > 0.003 && pc.uOverlayColor.a < 0.95)
+	if (lumPost > 0.015 && pc.uOverlayColor.a < 0.95)
 	{
 		float shadowW = pow(1.0 - lumPost, 2.0);
-		vec3 lifted = pow(max(col, vec3(0.0)), vec3(0.82));
-		col = mix(col, lifted, 0.52 * shadowW + 0.10);
+		vec3 lifted = pow(max(col, vec3(0.0)), vec3(0.92));
+		col = mix(col, lifted, 0.22 * shadowW);
 	}
 
 	outColor = vec4(clamp(col, 0.0, 1.0), 1.0);

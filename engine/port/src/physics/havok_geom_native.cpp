@@ -353,6 +353,52 @@ float oh2_vehicle_center_belly_clearance(
 	return (hull_min_z > com_guard) ? hull_min_z : com_guard;
 }
 
+float oh2_vehicle_effective_belly_clearance(
+	float center_belly_clear,
+	bool veh_flipped,
+	long veh_fp_count,
+	long veh_ag_count,
+	bool veh_occupied,
+	float veh_driver_power)
+{
+	/* Enforce hover floor only while occupied/powered; powered-off hover vehicles settle onto terrain like MCC/Xbox. */
+	if (!veh_flipped && veh_fp_count == 0 && veh_ag_count > 0 &&
+		(veh_occupied || veh_driver_power > 0.05f) && center_belly_clear < 0.16f)
+	{
+		return 0.16f;
+	}
+	return center_belly_clear;
+}
+
+float oh2_vehicle_contact_separation(
+	bool veh_occupied,
+	bool veh_has_suspension,
+	float veh_driver_power)
+{
+	if (!veh_occupied && veh_has_suspension && veh_driver_power <= 0.05f)
+	{
+		return 0.02f;
+	}
+	return 0.08f;
+}
+
+float oh2_vehicle_ground_band(
+	bool veh_has_suspension,
+	long veh_fp_count,
+	bool veh_occupied,
+	float veh_driver_power)
+{
+	if (!veh_has_suspension)
+	{
+		return 0.15f;
+	}
+	if (veh_fp_count > 0 || veh_occupied || veh_driver_power > 0.05f)
+	{
+		return 0.45f;
+	}
+	return 0.03f;
+}
+
 bool oh2_vehicle_has_active_control(
 	bool has_motion_unit,
 	bool has_weapon_unit,

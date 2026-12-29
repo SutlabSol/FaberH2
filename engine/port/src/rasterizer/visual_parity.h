@@ -122,4 +122,20 @@ void oh2_embm_unpack_signed_rg8(
 	float *out_du,
 	float *out_dv);
 
+/* Returns true when a gameplay HUD icon/meter should be suppressed because user_alpha faded to zero. */
+bool oh2_hud_should_suppress_for_user_alpha(
+	bool is_waypoint_shader,
+	bool is_rank_icon,
+	bool in_gameplay,
+	float user_alpha);
+
+/* Returns true for Halo 2 opaque unlit self-illumination shader templates (e.g. opaque\illum). */
+bool oh2_is_opaque_unlit_illum_template(char const *stem_name);
+
+/* Selects emissive RGB for tex_bump_plasma_one_channel_illum (PC[4] plasma color, scaled by PC[2].a). */
+void oh2_select_plasma_one_channel_emissive(
+	unsigned long const *pixel_constants,
+	long count,
+	float out_rgb[3]);
+
 #endif // __OPENH2_VISUAL_PARITY_H__

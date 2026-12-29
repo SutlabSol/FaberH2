@@ -6730,33 +6730,145 @@ int main(void)
 	}
 	printf("  v0630_xbox_loading_screen_parity: %s\n", ok91 ? "PASS" : "FAIL");
 
-	/* v0.63.1: Campaign cutscene shadow-preserving Xbox tone curve & 3-channel opaque illum */
+	/* v0.63.1 / v0.63.2: Campaign cutscene retail-xemu shadow toe (no washed-out space/interiors) */
 	bool ok92 = true;
 	{
 		auto xbox_lift = [](float v, float ov_a) {
 			float lum = v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v);
-			if (lum > 0.003f && ov_a < 0.95f)
+			if (lum > 0.015f && ov_a < 0.95f)
 			{
 				float sw = (1.0f - lum) * (1.0f - lum);
-				float lifted = powf(v > 0.0f ? v : 0.0f, 0.82f);
-				float t = 0.52f * sw + 0.10f;
+				float lifted = powf(v > 0.0f ? v : 0.0f, 0.92f);
+				float t = 0.22f * sw;
 				return v + (lifted - v) * t;
 			}
 			return v;
 		};
-		/* Pure black & opaque fade-to-black stay exact zero */
+		/* Pure black, near-black space, and opaque fade-to-black stay exact */
 		ok92 = ok92 && xbox_lift(0.0f, 0.0f) == 0.0f;
+		ok92 = ok92 && fabsf(xbox_lift(0.01f, 0.0f) - 0.01f) < 1e-6f;
 		ok92 = ok92 && fabsf(xbox_lift(0.05f, 1.0f) - 0.05f) < 1e-6f;
-		/* Dark interior pixel (0.05 + shadow toe 0.025) lifts meaningfully without washing highlights */
+		/* Dark interior gets gentle toe without washing midtones or highlights */
 		float dark_out = xbox_lift(0.075f, 0.0f);
 		float bright_out = xbox_lift(0.85f, 0.0f);
-		ok92 = ok92 && dark_out > 0.09f && dark_out < 0.16f;
-		ok92 = ok92 && fabsf(bright_out - 0.85f) < 0.03f;
+		ok92 = ok92 && dark_out > 0.075f && dark_out < 0.090f;
+		ok92 = ok92 && fabsf(bright_out - 0.85f) < 0.005f;
 		CHECK(ok92);
 	}
 	printf("  v0631_campaign_cutscene_lighting_and_illum: %s\n", ok92 ? "PASS" : "FAIL");
 
-	ok = ok && ok2 && ok3 && ok4 && ok5 && ok6 && ok7 && ok8 && ok9 && ok10 && ok11 && ok12 && ok13 && ok14 && ok15 && ok16 && ok17 && ok18 && ok19 && ok20 && ok21 && ok22 && ok23 && ok24 && ok25 && ok26 && ok27 && ok28 && ok29 && ok30 && ok31 && ok32 && ok33 && ok34 && ok35 && ok36 && ok37 && ok38 && ok39 && ok40 && ok41 && ok42 && ok43 && ok44 && ok45 && ok46 && ok47 && ok48 && ok49 && ok50 && ok51 && ok52 && ok53 && ok54 && ok55 && ok56 && ok57 && ok58 && ok59 && ok60 && ok61 && ok62 && ok63 && ok64 && ok65 && ok66 && ok67 && ok68 && ok69 && ok70 && ok71 && ok72 && ok73 && ok74 && ok75 && ok76 && ok77 && ok78 && ok79 && ok80 && ok81 && ok82 && ok83 && ok84 && ok85 && ok86 && ok87 && ok88 && ok89 && ok90 && ok91 && ok92;
+	/* v0.63.2: Campaign cutscene camera-cut sync & async WMA/Opus audio catch-up */
+	bool ok93 = true;
+	{
+		oh2_interp_vec3 p0 = { 0.0f, 0.0f, 0.0f };
+		oh2_interp_vec3 p_pan = { 0.1f, 0.0f, 0.0f };
+		oh2_interp_vec3 p_jump = { 2.5f, 0.0f, 0.0f };
+		oh2_interp_vec3 f0 = { 1.0f, 0.0f, 0.0f };
+		oh2_interp_vec3 f_pan = { 0.99f, 0.14f, 0.0f };
+		/* Smooth pan inside same shot/serial/FOV must NOT cut */
+		ok93 = ok93 && !oh2_frame_interp_is_cinematic_cut(p0, p_pan, f0, f_pan, 0.85f, 0.86f, 10, 11, 5u, 5u, true, true);
+		/* Engine shot-cut serial increment MUST cut even with zero delta */
+		ok93 = ok93 && oh2_frame_interp_is_cinematic_cut(p0, p0, f0, f0, 0.85f, 0.85f, 10, 10, 5u, 6u, true, true);
+		/* Cinematic mode enter/exit MUST cut */
+		ok93 = ok93 && oh2_frame_interp_is_cinematic_cut(p0, p0, f0, f0, 0.85f, 0.85f, 10, 10, 5u, 5u, true, false);
+		/* Sudden focal-length jump MUST cut */
+		ok93 = ok93 && oh2_frame_interp_is_cinematic_cut(p0, p_pan, f0, f_pan, 0.70f, 1.05f, 10, 11, 5u, 5u, true, true);
+		/* Baked single-frame teleport cut inside a .jmad track MUST cut */
+		ok93 = ok93 && oh2_frame_interp_is_cinematic_cut(p0, p_jump, f0, f0, 0.85f, 0.85f, 10, 11, 5u, 5u, true, true);
+
+		/* Async WMA/Opus cutscene sync catch-up math */
+		double pos = -1.0;
+		ok93 = ok93 && oh2_audio_compute_async_sync_frame_pos(0.0, 44100u, 44100u, 0u, 44100u, &pos) && fabsf((float)pos - 0.0f) < 1e-3f;
+		ok93 = ok93 && oh2_audio_compute_async_sync_frame_pos(6615.0, 44100u, 44100u, 0u, 44100u, &pos) && fabsf((float)pos - 6615.0f) < 1e-2f;
+		ok93 = ok93 && oh2_audio_compute_async_sync_frame_pos(6615.0, 44100u, 48000u, 1000u, 96000u, &pos) && fabsf((float)pos - 8200.0f) < 1.0f;
+		ok93 = ok93 && !oh2_audio_compute_async_sync_frame_pos(50000.0, 44100u, 44100u, 0u, 44100u, &pos);
+		CHECK(ok93);
+	}
+	printf("  v0632_campaign_cutscene_parity: %s\n", ok93 ? "PASS" : "FAIL");
+
+	/* v0.64.0: Gameplay HUD zero-alpha suppression helper */
+	bool ok94 = true;
+	{
+		float nan_v = nanf("");
+		ok94 = ok94 && oh2_hud_should_suppress_for_user_alpha(false, false, true, 0.0f);
+		ok94 = ok94 && oh2_hud_should_suppress_for_user_alpha(false, false, true, 0.0005f);
+		ok94 = ok94 && !oh2_hud_should_suppress_for_user_alpha(false, false, true, 0.5f);
+		ok94 = ok94 && !oh2_hud_should_suppress_for_user_alpha(false, false, true, 1.0f);
+		ok94 = ok94 && !oh2_hud_should_suppress_for_user_alpha(true, false, true, 0.0f);
+		ok94 = ok94 && !oh2_hud_should_suppress_for_user_alpha(false, true, true, 0.0f);
+		ok94 = ok94 && !oh2_hud_should_suppress_for_user_alpha(false, false, false, 0.0f);
+		ok94 = ok94 && !oh2_hud_should_suppress_for_user_alpha(false, false, true, nan_v);
+		CHECK(ok94);
+	}
+	printf("  v0640_campaign_hud_fade_and_parity: %s\n", ok94 ? "PASS" : "FAIL");
+
+	/* v0.64.1: Campaign micro-polish (opaque\illum & plasma_one_channel emissive selection) */
+	bool ok95 = true;
+	{
+		ok95 = ok95 && oh2_is_opaque_unlit_illum_template("shaders\\shader_templates\\opaque\\illum");
+		ok95 = ok95 && oh2_is_opaque_unlit_illum_template("shaders\\shader_templates\\opaque\\illum_clamped");
+		ok95 = ok95 && oh2_is_opaque_unlit_illum_template("shaders\\shader_templates\\opaque\\illum_bloom");
+		ok95 = ok95 && oh2_is_opaque_unlit_illum_template("shaders\\shader_templates\\opaque\\illum_bloom_opaque");
+		ok95 = ok95 && !oh2_is_opaque_unlit_illum_template("shaders\\shader_templates\\transparent\\one_add_illum");
+		ok95 = ok95 && !oh2_is_opaque_unlit_illum_template("shaders\\shader_templates\\transparent\\two_alpha_env_illum");
+		ok95 = ok95 && !oh2_is_opaque_unlit_illum_template("shaders\\shader_templates\\opaque\\tex_bump_illum");
+		ok95 = ok95 && !oh2_is_opaque_unlit_illum_template(NULL);
+
+		unsigned long door_red[6] = { 0x00708a96u, 0x004a4540u, 0x00000000u, 0x00ffffffu, 0x00ff0000u, 0x00ffffffu };
+		float em_red[3] = { 1.0f, 1.0f, 1.0f };
+		oh2_select_plasma_one_channel_emissive(door_red, 6, em_red);
+		ok95 = ok95 && fabsf(em_red[0] - 1.0f) < 1e-4f && em_red[1] < 1e-4f && em_red[2] < 1e-4f;
+
+		unsigned long door_grn[6] = { 0x00875757u, 0x005c3d3du, 0x00000000u, 0x00ffffffu, 0x0000ff00u, 0x00ffffffu };
+		float em_grn[3] = { 1.0f, 1.0f, 1.0f };
+		oh2_select_plasma_one_channel_emissive(door_grn, 6, em_grn);
+		ok95 = ok95 && em_grn[0] < 1e-4f && fabsf(em_grn[1] - 1.0f) < 1e-4f && em_grn[2] < 1e-4f;
+
+		unsigned long coil[3] = { 0x00000000u, 0x00000000u, 0x4d000000u };
+		float em_coil[3] = { 0.5f, 1.0f, 0.25f };
+		oh2_select_plasma_one_channel_emissive(coil, 3, em_coil);
+		float exp_s = (float)0x4d / 255.0f;
+		ok95 = ok95 && fabsf(em_coil[0] - 0.5f * exp_s) < 1e-4f && fabsf(em_coil[1] - 1.0f * exp_s) < 1e-4f;
+		CHECK(ok95);
+	}
+	printf("  v0641_campaign_micro_polish: %s\n", ok95 ? "PASS" : "FAIL");
+
+	/* v0.64.2: MCC ugh! promotion runtime_timers writable span & unoccupied Ghost hover rest parity */
+	bool ok96 = true;
+	{
+		/* 1. Writable span invariant */
+		uint32_t const cbase = 0x80061000u;
+		uint32_t const csize = 0x02000000u;
+		ok96 = ok96 && mcc_ugh_promotion_span_is_writable(cbase + 0x100000u, 0x2000u, cbase + 0x101800u, 12u, cbase, csize);
+		ok96 = ok96 && !mcc_ugh_promotion_span_is_writable(cbase + 0x100000u, 0x2000u, cbase + 0x050000u, 12u, cbase, csize);
+		ok96 = ok96 && !mcc_ugh_promotion_span_is_writable(cbase + 0x100000u, 0x2000u, cbase + 0x101FF8u, 16u, cbase, csize);
+		ok96 = ok96 && !mcc_ugh_promotion_span_is_writable(cbase + 0x100000u, 0u, cbase + 0x100000u, 12u, cbase, csize);
+		ok96 = ok96 && !mcc_ugh_promotion_span_is_writable(cbase + 0x100000u, 0x2000u, 0xFFFFFFF8u, 16u, cbase, csize);
+		ok96 = ok96 && !mcc_ugh_promotion_span_is_writable(cbase + csize - 0x1000u, 0x2000u, cbase + csize - 0x0800u, 12u, cbase, csize);
+
+		/* 2. Unoccupied vs occupied hover clearance & contact separation */
+		ok96 = ok96 && fabsf(oh2_vehicle_effective_belly_clearance(0.019f, false, 0, 4, false, 0.0f) - 0.019f) < 1e-5f;
+		ok96 = ok96 && fabsf(oh2_vehicle_effective_belly_clearance(0.019f, false, 0, 4, true, 0.0f) - 0.16f) < 1e-5f;
+		ok96 = ok96 && fabsf(oh2_vehicle_effective_belly_clearance(0.019f, false, 0, 4, false, 0.25f) - 0.16f) < 1e-5f;
+		ok96 = ok96 && fabsf(oh2_vehicle_effective_belly_clearance(0.25f, false, 0, 4, true, 1.0f) - 0.25f) < 1e-5f;
+		ok96 = ok96 && fabsf(oh2_vehicle_effective_belly_clearance(-0.179f, false, 4, 0, true, 1.0f) - (-0.179f)) < 1e-5f;
+		ok96 = ok96 && fabsf(oh2_vehicle_effective_belly_clearance(0.115f, true, 0, 4, true, 1.0f) - 0.115f) < 1e-5f;
+
+		ok96 = ok96 && fabsf(oh2_vehicle_contact_separation(false, true, 0.0f) - 0.02f) < 1e-5f;
+		ok96 = ok96 && fabsf(oh2_vehicle_contact_separation(true, true, 0.0f) - 0.08f) < 1e-5f;
+		ok96 = ok96 && fabsf(oh2_vehicle_contact_separation(false, true, 0.5f) - 0.08f) < 1e-5f;
+		ok96 = ok96 && fabsf(oh2_vehicle_contact_separation(false, false, 0.0f) - 0.08f) < 1e-5f;
+
+		ok96 = ok96 && fabsf(oh2_vehicle_ground_band(true, 0, false, 0.0f) - 0.03f) < 1e-5f;
+		ok96 = ok96 && fabsf(oh2_vehicle_ground_band(true, 0, true, 0.0f) - 0.45f) < 1e-5f;
+		ok96 = ok96 && fabsf(oh2_vehicle_ground_band(true, 0, false, 0.2f) - 0.45f) < 1e-5f;
+		ok96 = ok96 && fabsf(oh2_vehicle_ground_band(true, 4, false, 0.0f) - 0.45f) < 1e-5f;
+		ok96 = ok96 && fabsf(oh2_vehicle_ground_band(false, 0, false, 0.0f) - 0.15f) < 1e-5f;
+		CHECK(ok96);
+	}
+	printf("  v0642_mcc_sound_promo_and_ghost_rest: %s\n", ok96 ? "PASS" : "FAIL");
+
+	ok = ok && ok2 && ok3 && ok4 && ok5 && ok6 && ok7 && ok8 && ok9 && ok10 && ok11 && ok12 && ok13 && ok14 && ok15 && ok16 && ok17 && ok18 && ok19 && ok20 && ok21 && ok22 && ok23 && ok24 && ok25 && ok26 && ok27 && ok28 && ok29 && ok30 && ok31 && ok32 && ok33 && ok34 && ok35 && ok36 && ok37 && ok38 && ok39 && ok40 && ok41 && ok42 && ok43 && ok44 && ok45 && ok46 && ok47 && ok48 && ok49 && ok50 && ok51 && ok52 && ok53 && ok54 && ok55 && ok56 && ok57 && ok58 && ok59 && ok60 && ok61 && ok62 && ok63 && ok64 && ok65 && ok66 && ok67 && ok68 && ok69 && ok70 && ok71 && ok72 && ok73 && ok74 && ok75 && ok76 && ok77 && ok78 && ok79 && ok80 && ok81 && ok82 && ok83 && ok84 && ok85 && ok86 && ok87 && ok88 && ok89 && ok90 && ok91 && ok92 && ok93 && ok94 && ok95 && ok96;
 
 	printf("Result: %d/%d checks passed (%d failed)\n",
 		g_tests_run - g_tests_failed, g_tests_run, g_tests_failed);

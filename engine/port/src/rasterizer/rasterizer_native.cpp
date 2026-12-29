@@ -285,6 +285,12 @@ struct s_cam_interp_state
 	long curr_unit_index;
 	real_point3d prev_pivot;
 	real_point3d curr_pivot;
+	bool prev_is_cin;
+	bool curr_is_cin;
+	float prev_fov;
+	float curr_fov;
+	uint32_t prev_cin_cut_serial;
+	uint32_t curr_cin_cut_serial;
 };
 static s_cam_interp_state g_cam_interp[4] = {};
 static bool g_active_cam_interp_valid = false;
@@ -2159,6 +2165,8 @@ static bool build_view_proj_matrix(float out_vp[16], float out_cam_origin[3])
 	if (!render.is_ui_view && cfg_fps && cfg_fps->frame_interpolation && cfg_fps->fps_cap != 30 && game_in_progress())
 	{
 		bool const is_cin = cinematic_in_progress();
+		uint32_t const cur_cin_serial = port_get_cinematic_camera_cut_serial();
+		float const cur_fov = render.camera.vertical_field_of_view;
 		int vp_slot = oh2_frame_interp_viewport_slot(
 			(float)render.camera.viewport_bounds.x0,
 			(float)render.camera.viewport_bounds.y0,
@@ -2186,8 +2194,11 @@ static bool build_view_proj_matrix(float out_vp[16], float out_cam_origin[3])
 			ci.prev_third_person = ci.curr_third_person = tp;
 			ci.prev_unit_index = ci.curr_unit_index = punit;
 			ci.prev_pivot = ci.curr_pivot = piv;
+			ci.prev_is_cin = ci.curr_is_cin = is_cin;
+			ci.prev_fov = ci.curr_fov = cur_fov;
+			ci.prev_cin_cut_serial = ci.curr_cin_cut_serial = cur_cin_serial;
 		}
-		else if (ci.curr_tick != cur_tick)
+		else if (ci.curr_tick != cur_tick || ci.curr_cin_cut_serial != cur_cin_serial || ci.curr_is_cin != is_cin)
 		{
 			oh2_interp_vec3 p0 = { ci.curr_pos.x, ci.curr_pos.y, ci.curr_pos.z };
 			oh2_interp_vec3 p1 = { render.camera.position.x, render.camera.position.y, render.camera.position.z };
@@ -2200,10 +2211,10 @@ static bool build_view_proj_matrix(float out_vp[16], float out_cam_origin[3])
 			bool tp = false;
 			bool hpiv = (!is_cin) && resolve_gameplay_camera_pivot(vp_slot, &piv, &punit, &tp);
 			bool const tp_gameplay = (!is_cin && tp);
-			float const cut_pos_sq = is_cin ? 2.25f : (tp_gameplay ? k_oh2_interp_world_max_dist_sq : 16.0f);
-			float const cut_min_dot = is_cin ? 0.80f : (tp_gameplay ? -2.0f : -0.50f);
-			bool cut = oh2_frame_interp_is_cut(p0, p1, f0, f1, ci.curr_tick, cur_tick, cut_pos_sq, cut_min_dot);
-			if (is_cin && cut)
+			bool cut = (is_cin || ci.curr_is_cin)
+				? oh2_frame_interp_is_cinematic_cut(p0, p1, f0, f1, ci.curr_fov, cur_fov, ci.curr_tick, cur_tick, ci.curr_cin_cut_serial, cur_cin_serial, ci.curr_is_cin, is_cin)
+				: oh2_frame_interp_is_cut(p0, p1, f0, f1, ci.curr_tick, cur_tick, tp_gameplay ? k_oh2_interp_world_max_dist_sq : 16.0f, tp_gameplay ? -2.0f : -0.50f);
+			if ((is_cin || ci.curr_is_cin) && cut)
 			{
 				/* Flush object/skin/light caches on hard cinematic camera cuts to prevent single-frame smearing. */
 				g_skin_interp_cache.clear();
@@ -2235,7 +2246,14 @@ static bool build_view_proj_matrix(float out_vp[16], float out_cam_origin[3])
 			ci.curr_third_person = tp;
 			ci.curr_unit_index = punit;
 
-			ci.prev_tick = ci.curr_tick;
+			ci.prev_is_cin = cam_cut ? is_cin : ci.curr_is_cin;
+			ci.prev_fov = cam_cut ? cur_fov : ci.curr_fov;
+			ci.prev_cin_cut_serial = cam_cut ? cur_cin_serial : ci.curr_cin_cut_serial;
+			ci.curr_is_cin = is_cin;
+			ci.curr_fov = cur_fov;
+			ci.curr_cin_cut_serial = cur_cin_serial;
+
+			ci.prev_tick = cam_cut ? cur_tick : ci.curr_tick;
 			ci.curr_tick = cur_tick;
 		}
 		if (g_interp_alpha < 0.999f && ci.prev_tick != ci.curr_tick)
@@ -2941,6 +2959,7 @@ static s_cached_shader_mat const *resolve_shader_material(long shader_index, lon
 				bool holo_ab = false, holo_add = false, holo_one_one = false, holo_premult = false;
 				bool lm_all_depth_only = false;
 				bool illum_all_depth_only = false;
+				bool has_opaque_base = false;
 				bool has_texaccum = false, has_lm = false, has_illum = false, has_trans = false, has_env = false, has_overlay = false, has_hologram = false, has_bloom_layer = false;
 				if (stem)
 				{
@@ -2963,7 +2982,7 @@ static s_cached_shader_mat const *resolve_shader_material(long shader_index, lon
 					{
 						entry.has_z_prepass = true;
 					}
-					bool has_opaque_base = (has_texaccum || (has_lm && !lm_all_depth_only));
+					has_opaque_base = (has_texaccum || (has_lm && !lm_all_depth_only));
 					entry.has_env_map = has_env;
 					entry.is_transparent_only = (has_trans && !has_opaque_base);
 					entry.is_overlay = (has_overlay && !has_opaque_base && !has_trans);
@@ -3002,9 +3021,16 @@ static s_cached_shader_mat const *resolve_shader_material(long shader_index, lon
 					entry.is_two_sided = true;
 					entry.is_alpha_blend = true;
 				}
-				if (stem_name && (str_contains_ci(stem_name, "illum_opaque") || str_contains_ci(stem_name, "illum_bloom_opaque") || str_contains_ci(stem_name, "illum_3_channel_opaque") || str_contains_ci(stem_name, "illum_bloom_3_channel_opaque")))
+				if (oh2_is_opaque_unlit_illum_template(stem_name))
 				{
 					entry.is_opaque_unlit_illum = true;
+					if (!has_opaque_base && !has_trans && !has_overlay)
+					{
+						entry.is_transparent_only = false;
+						entry.is_additive = false;
+						entry.is_add_one_one = false;
+						entry.is_alpha_blend = false;
+					}
 				}
 				if (stem_is_change_color)
 				{
@@ -3766,15 +3792,13 @@ static s_cached_shader_mat const *resolve_shader_material(long shader_index, lon
 					}
 					else if (stem_is_plasma_one_ch && pp->pixel_constants.count >= 3 && pp->pixel_constants.address)
 					{
-						/* PC[2].a carries Xbox illumination intensity scale (e.g. 0x4D = 0.302 on fusion_coil_core & fusion_bolt). */
-						unsigned long pc2 = *pp->get_pixel_constant(2);
-						unsigned long pc2_a = (pc2 >> 24) & 0xFFu;
-						if (pc2_a > 0)
+						/* PC[4] holds the plasma_one_channel emissive color (e.g. door red/green); PC[2].a scales intensity. */
+						oh2_select_plasma_one_channel_emissive(pp->get_pixel_constant(0), pp->pixel_constants.count, entry.emissive_color);
+						if (entry.has_bloom_pass)
 						{
-							float sc = (float)pc2_a / 255.0f;
-							entry.emissive_color[0] *= sc;
-							entry.emissive_color[1] *= sc;
-							entry.emissive_color[2] *= sc;
+							entry.bloom_emissive_rgb[0] = entry.emissive_color[0];
+							entry.bloom_emissive_rgb[1] = entry.emissive_color[1];
+							entry.bloom_emissive_rgb[2] = entry.emissive_color[2];
 						}
 					}
 					if (sh->lightmap_specular_brightness > 0.0f && is_finite_float(sh->lightmap_specular_brightness))
@@ -3983,7 +4007,7 @@ static s_cached_shader_mat const *resolve_shader_material(long shader_index, lon
 								entry.water_2d_refl_vk = resolve_bitmap_group_vk_texture(g, s, true, false);
 							}
 							else if (bi == 2 && bd->type == _bitmap_type_2d &&
-								(!bnm || (!str_contains_ci(bnm, "default_2d") && !str_contains_ci(bnm, "gradients"))))
+								(!bnm || (!str_contains_ci(bnm, "default_2d") && !str_contains_ci(bnm, "gradients") && !str_contains_ci(bnm, "specmask"))))
 							{
 								entry.water_2d_plane_vk = resolve_bitmap_group_vk_texture(g, s, true, false);
 							}
@@ -6064,6 +6088,35 @@ static void submit_geometry_section_parts(
 		if (mat && mat->illum_green_mask)
 		{
 			dp.extra_flags |= VK_WEXTRA_ILLUM_GREEN_MASK;
+			/* port: evaluate runtime color overlay on plasma_one_channel_illum (e.g. 01b doors_large red locked vs green open). */
+			if (mat->has_overlays && shader_index != NONE && !mat->is_illum_3_channel)
+			{
+				s_shader_definition const *osh = (s_shader_definition const *)safe_tag_get(SHADER_DEFINITION_TAG, shader_index);
+				s_shader_postprocess_definition_new const *opp = (osh && osh->postprocess_definition.count > 0 && osh->postprocess_definition.address)
+					? TAG_BLOCK_GET_ELEMENT(&osh->postprocess_definition, 0, s_shader_postprocess_definition_new) : NULL;
+				if (opp && opp->overlays.count > 0 && opp->overlays.address)
+				{
+					s_shader_postprocess_overlay_new const *ov0 = opp->get_overlay(0);
+					if (ov0 && ov0->function.get_color_graph_type() != 0)
+					{
+						float in_val = 0.0f;
+						if (extern_info && extern_info->context_interface && ov0->input_name != 0)
+						{
+							float ev = extern_info->context_interface(extern_info->context, ov0->input_name);
+							if (is_finite_float(ev)) in_val = std::min<float>(1.0f, std::max<float>(0.0f, ev));
+						}
+						real_rgb_color oc = {};
+						ov0->function.evaluate_color(in_val, &oc);
+						if (is_finite_float(oc.red) && is_finite_float(oc.green) && is_finite_float(oc.blue) &&
+							(oc.red + oc.green + oc.blue) > 0.02f)
+						{
+							dp.emissive_color[0] = std::min<float>(1.0f, std::max<float>(0.0f, oc.red));
+							dp.emissive_color[1] = std::min<float>(1.0f, std::max<float>(0.0f, oc.green));
+							dp.emissive_color[2] = std::min<float>(1.0f, std::max<float>(0.0f, oc.blue));
+						}
+					}
+				}
+			}
 		}
 		if (mat && mat->is_illum_3_channel && !mat->has_change_color && !mat->is_overlay)
 		{
@@ -6634,7 +6687,8 @@ static void submit_3d_scene(void)
 			float dy = lp.y - render.camera.position.y;
 			float dz = lp.z - render.camera.position.z;
 			float dist = sqrtf(dx * dx + dy * dy + dz * dz);
-			if (dist > radius + 65.0f) continue;
+			float max_dl_dist = radius + (cinematic_in_progress() ? 160.0f : 90.0f);
+			if (dist > max_dl_dist) continue;
 
 			float gain = eff > 2.4f ? 2.4f : eff;
 			float cr_l = std::min<float>(2.4f, std::max<float>(0.0f, dr * gain));
@@ -7280,10 +7334,17 @@ static void submit_3d_scene(void)
 				float water_z = water->height - water->dynamic_height_bias * fabsf(cam_z - water->height);
 				float far_z = std::min<float>(std::max<float>(water->far_z, 32.0f), 1024.0f);
 				bool has_bounds = (water->center_and_extents.k > 1.0f && water->center_and_extents.l > 1.0f);
-				float min_x = has_bounds ? std::max<float>(water->center_and_extents.i - water->center_and_extents.k, cam_x - far_z) : (cam_x - far_z);
-				float max_x = has_bounds ? std::min<float>(water->center_and_extents.i + water->center_and_extents.k, cam_x + far_z) : (cam_x + far_z);
-				float min_y = has_bounds ? std::max<float>(water->center_and_extents.j - water->center_and_extents.l, cam_y - far_z) : (cam_y - far_z);
-				float max_y = has_bounds ? std::min<float>(water->center_and_extents.j + water->center_and_extents.l, cam_y + far_z) : (cam_y + far_z);
+				float min_x = cam_x - far_z;
+				float max_x = cam_x + far_z;
+				float min_y = cam_y - far_z;
+				float max_y = cam_y + far_z;
+				if (has_bounds)
+				{
+					min_x = std::min<float>(min_x, water->center_and_extents.i - water->center_and_extents.k);
+					max_x = std::max<float>(max_x, water->center_and_extents.i + water->center_and_extents.k);
+					min_y = std::min<float>(min_y, water->center_and_extents.j - water->center_and_extents.l);
+					max_y = std::max<float>(max_y, water->center_and_extents.j + water->center_and_extents.l);
+				}
 				if (max_x > min_x + 0.5f && max_y > min_y + 0.5f)
 				{
 					int const kN = 24;
@@ -7347,8 +7408,8 @@ static void submit_3d_scene(void)
 					wdp.tex_diffuse = (wmat->water_2d_refl_vk >= VK_TEX_USER_FIRST) ? wmat->water_2d_refl_vk : wmat->water_2d_plane_vk;
 					wdp.base_uv_scale[0] = 0.01f;
 					wdp.base_uv_scale[1] = 0.01f;
-					wdp.base_uv_scale[2] = sun_dir[0];
-					wdp.base_uv_scale[3] = sun_dir[1];
+					wdp.base_uv_scale[2] = -sun_dir[0];
+					wdp.base_uv_scale[3] = -sun_dir[1];
 					wdp.detail_scales[0] = embm_m[0];
 					wdp.detail_scales[1] = embm_m[1];
 					wdp.detail_scales[2] = water->reflection_bump_scale;
@@ -11683,6 +11744,10 @@ static void begin_hud_or_se_capture(long shader_index, bool reset_bitmap_ref)
 		{
 			/* new_hud_waypoints.cpp already multiplies new_hud_global_shader_data.alpha by user_alpha. */
 			float ua = new_hud_global_shader_data.user_alpha[render.user_index];
+			if (oh2_hud_should_suppress_for_user_alpha(is_waypoint_shader, is_rank_icon, game_in_progress() && !game_is_ui_shell(), ua))
+			{
+				return;
+			}
 			if (is_finite_float(ua) && ua > 0.001f && ua < 1.0f) a *= ua;
 		}
 

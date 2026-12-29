@@ -73,4 +73,15 @@ float oh2_mcpx_cents_to_pitch_units(uint32_t sample_rate_hz, float cents);
 bool oh2_mcpx_pitch_needs_update(bool force, float old_pitch_units, float new_pitch_units);
 float oh2_clamp_pitch_cents_xbox(float cents);
 
+/* Computes catch-up source frame position after an async WMA/Opus decode stall.
+ * Returns false if elapsed wait + start_frame already passed frame_count.
+ */
+bool oh2_audio_compute_async_sync_frame_pos(
+	double wait_mixer_frames,
+	uint32_t mixer_hz,
+	uint32_t src_hz,
+	uint32_t start_frame,
+	uint32_t frame_count,
+	double *out_frame_pos);
+
 #endif // __OPENH2_SPATIAL_AUDIO_H__

@@ -3149,6 +3149,7 @@ bool mcc_content_open_map(char const *scenario_name, void *out_v8_header)
 		}
 
 		uint32_t rebased_tag_va = k_xbox_physical_tag_base + ti.unified_off;
+		uint32_t rebased_tag_size = ti.size;
 
 		if (ti.group_tag == BITMAP_GROUP_TAG && ti.size >= k_mcc_bitmap_group_size)
 		{
@@ -3621,7 +3622,7 @@ bool mcc_content_open_map(char const *scenario_name, void *out_v8_header)
 						}
 					}
 
-					/* 10. promotions (blk[13], 28B) — rebase inner rules/runtime_timers tag_blocks */
+					/* 10. promotions (blk[13], 28B) — rebase rules and copy runtime_timers into writable ugh! arena span */
 					uint32_t promo_aoff = concat_raw_blk(0x48u, 28u, sh_promo_cnt, sh_promo_off, loc_promo_cnt, loc_promo_off);
 					if (promo_aoff != 0)
 					{
@@ -3629,28 +3630,53 @@ bool mcc_content_open_map(char const *scenario_name, void *out_v8_header)
 						for (uint32_t p = 0; p < tot_promos; p++)
 						{
 							uint8_t *pe = unified.data() + promo_aoff + p * 28u;
-							for (uint32_t sub_rel = 0u; sub_rel <= 8u; sub_rel += 8u)
+							uint32_t rules_cnt = 0, rules_ptr = 0;
+							memcpy(&rules_cnt, pe + 0u, 4);
+							memcpy(&rules_ptr, pe + 4u, 4);
+							uint32_t orig_timers_cnt = 0;
+							memcpy(&orig_timers_cnt, pe + 8u, 4);
+
+							uint32_t zero = 0u;
+							int32_t neg1 = -1;
+							if (rules_cnt > 0u && rules_cnt <= 64u &&
+								is_valid_mcc_tag_ptr(rules_ptr, shared_data_end, map_vstart, map_vend, min_valid_low, NULL, 0, false))
 							{
-								uint32_t scnt = 0, sptr = 0;
-								memcpy(&scnt, pe + sub_rel, 4);
-								memcpy(&sptr, pe + sub_rel + 4u, 4);
-								if (scnt > 0 && is_valid_mcc_tag_ptr(sptr, shared_data_end, map_vstart, map_vend, min_valid_low, NULL, 0, false))
+								uint32_t rules_va = rebase_mcc_ptr(rules_ptr, shared_end_aligned, map_vbase);
+								memcpy(pe + 4u, &rules_va, 4);
+
+								uint32_t tcnt = std::min<uint32_t>(std::max<uint32_t>(rules_cnt, orig_timers_cnt), 64u);
+								uint32_t timers_off = arena_alloc(tcnt * 4u);
+								if (timers_off != 0u)
 								{
-									uint32_t sva = rebase_mcc_ptr(sptr, shared_end_aligned, map_vbase);
-									memcpy(pe + sub_rel + 4u, &sva, 4);
+									memset(unified.data() + timers_off, 0, tcnt * 4u);
+									uint32_t timers_va = k_xbox_physical_tag_base + timers_off;
+									memcpy(pe + 8u, &tcnt, 4);
+									memcpy(pe + 12u, &timers_va, 4);
 								}
 								else
 								{
-									uint32_t zero = 0;
-									memcpy(pe + sub_rel, &zero, 4);
-									memcpy(pe + sub_rel + 4u, &zero, 4);
+									memcpy(pe + 0u, &zero, 4);
+									memcpy(pe + 4u, &zero, 4);
+									memcpy(pe + 8u, &zero, 4);
+									memcpy(pe + 12u, &zero, 4);
 								}
 							}
+							else
+							{
+								memcpy(pe + 0u, &zero, 4);
+								memcpy(pe + 4u, &zero, 4);
+								memcpy(pe + 8u, &zero, 4);
+								memcpy(pe + 12u, &zero, 4);
+							}
+							memcpy(pe + 16u, &neg1, 4); /* runtime_active_promotion_index */
+							memcpy(pe + 20u, &zero, 4); /* runtime_last_promotion_time */
+							memcpy(pe + 24u, &zero, 4); /* runtime_suppression_timeout */
 						}
 					}
 					/* 11. extra_infos left zeroed (0x50) */
 				}
 				rebased_tag_va = k_xbox_physical_tag_base + ugh_off;
+				rebased_tag_size = (arena_cursor > ugh_off) ? (arena_cursor - ugh_off) : 0x58u;
 				converted_ughs++;
 			}
 		}
@@ -4107,6 +4133,7 @@ bool mcc_content_open_map(char const *scenario_name, void *out_v8_header)
 		}
 
 		uinst[i].address = rebased_tag_va;
+		uinst[i].size = rebased_tag_size;
 	}
 
 	/* Authoritative snd! -> ugh! chunk codec & .dat routing pass (eliminates broken %36 heuristic). */

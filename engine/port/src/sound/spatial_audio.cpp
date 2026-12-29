@@ -228,3 +228,28 @@ float oh2_clamp_pitch_cents_xbox(float cents)
 	/* Matches calculate_doppler_shift_cents() ratio [0.125 .. 4.0] => [-3600 .. +2400] cents */
 	return sa_clamp(cents, -3600.0f, 2400.0f);
 }
+
+bool oh2_audio_compute_async_sync_frame_pos(
+	double wait_mixer_frames,
+	uint32_t mixer_hz,
+	uint32_t src_hz,
+	uint32_t start_frame,
+	uint32_t frame_count,
+	double *out_frame_pos)
+{
+	if (!out_frame_pos) return false;
+	if (frame_count == 0u || mixer_hz == 0u || src_hz == 0u)
+	{
+		*out_frame_pos = 0.0;
+		return false;
+	}
+	double wait_f = (wait_mixer_frames > 0.0 && wait_mixer_frames < 1e12) ? wait_mixer_frames : 0.0;
+	double pos = (double)start_frame + (wait_f * (double)src_hz) / (double)mixer_hz;
+	if (pos >= (double)frame_count)
+	{
+		*out_frame_pos = (double)frame_count;
+		return false;
+	}
+	*out_frame_pos = pos;
+	return true;
+}
