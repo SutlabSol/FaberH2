@@ -33,6 +33,9 @@
 #include "saved_games/game_state_xbox.h"
 #include "saved_games/saved_game_files.h"
 #include "scenario/scenario.h"
+#ifdef OPENH2_NATIVE
+#include "port/port_runtime.h"
+#endif
 #include "shell/shell.h"
 #include "tag_files/files.h"
 
@@ -544,6 +547,13 @@ bool game_state_is_blocking_due_to_shitty_hard_drive(void)
 
 bool game_state_can_save_to_persistent_storage(void)
 {
+#ifdef OPENH2_NATIVE
+	/* port: allow Co-op host checkpoint saves outside --xbox-authentic */
+	if (game_is_campaign() && game_is_cooperative() && !(port_get_config() && port_get_config()->xbox_authentic) && game_is_authoritative())
+	{
+		return true;
+	}
+#endif
 	return game_is_campaign() && !game_is_cooperative();
 }
 

@@ -62,7 +62,12 @@
 
 enum
 {
+#ifdef OPENH2_NATIVE
+	/* port: allow up to 8-player online Campaign Co-op in FaberH2 (locked to 2 under --xbox-authentic) */
+	k_maximum_cooperative_players = 8
+#else
 	k_maximum_cooperative_players = 2
+#endif
 };
 
 enum e_game_loaded_status
@@ -867,7 +872,12 @@ void main_game_launch_set_difficulty(long difficulty)
 
 void main_game_launch_set_coop_player_count(long coop_player_count)
 {
+#ifdef OPENH2_NATIVE
+	long max_coop = (port_get_config() && port_get_config()->xbox_authentic) ? 2 : k_maximum_cooperative_players;
+	if (coop_player_count >= 1 && coop_player_count <= max_coop)
+#else
 	if (coop_player_count >= 1 && coop_player_count <= k_maximum_cooperative_players)
+#endif
 	{
 		main_game_globals.launch_game_options.game_mode = _game_mode_campaign;
 		main_game_globals.launch_game_options.campaign_is_cooperative = coop_player_count > 1;
@@ -878,6 +888,16 @@ void main_game_launch_set_coop_player_count(long coop_player_count)
 		error(_error_silent, "main_game_launch_set_coop_player_count: invalid player count %d (must be from 1-%d)", coop_player_count, k_maximum_cooperative_players);
 	}
 }
+
+#ifdef OPENH2_NATIVE
+void main_game_launch_set_online_coop(void)
+{
+	/* port: 1 local viewport on this PC; campaign_is_cooperative stays true for 2-8p networked Co-op. */
+	main_game_globals.launch_game_options.game_mode = _game_mode_campaign;
+	main_game_globals.launch_game_options.campaign_is_cooperative = true;
+	main_game_globals.launch_player_count = 1;
+}
+#endif
 
 void main_game_launch_set_multiplayer_splitscreen_count(long splitscreen_count)
 {
@@ -976,7 +996,13 @@ void main_game_launch(char const *map_name)
 
 		if (main_game_globals.launch_game_options.campaign_is_cooperative)
 		{
+#ifdef OPENH2_NATIVE
+			/* port: launch_player_count is strictly local split-screen users on this machine (<=4). */
+			long max_local_coop = (port_get_config() && port_get_config()->xbox_authentic) ? 2 : MAXIMUM_NUMBER_OF_LOCAL_PLAYERS;
+			main_game_globals.launch_player_count = PIN(main_game_globals.launch_player_count, 1, max_local_coop);
+#else
 			main_game_globals.launch_player_count = PIN(main_game_globals.launch_player_count, 1, k_maximum_cooperative_players);
+#endif
 		}
 		else
 		{

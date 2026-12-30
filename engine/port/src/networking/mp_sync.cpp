@@ -934,7 +934,9 @@ void oh2_mp_server_tick(uintptr_t udp_sock)
 
 void oh2_mp_server_get_stats(oh2_mp_sync_stats *out)
 {
-	if (out) *out = g_srv.stats;
+	if (!out) return;
+	*out = g_srv.stats;
+	out->active_peers = (uint32_t)oh2_mp_server_peer_count();
 }
 
 void oh2_mp_server_shutdown(void)

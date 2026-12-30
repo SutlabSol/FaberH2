@@ -180,12 +180,15 @@ void port_on_frame_presented(void)
 			extern void main_game_launch_set_multiplayer_splitscreen_count(long splitscreen_count);
 			extern void main_game_launch_set_multiplayer_variant(char const *variant_name);
 			extern void main_game_launch_set_difficulty(long difficulty);
+			extern void main_game_launch_set_coop_player_count(long coop_player_count);
 			s_launched_initial_map = true;
 			char const *m = g_port_cfg.initial_map;
+			bool is_coop = false;
 			bool is_campaign = false;
 			if (g_port_cfg.game_mode[0])
 			{
-				is_campaign = (_stricmp(g_port_cfg.game_mode, "campaign") == 0);
+				is_coop = (_stricmp(g_port_cfg.game_mode, "coop") == 0 || _stricmp(g_port_cfg.game_mode, "co-op") == 0);
+				is_campaign = is_coop || (_stricmp(g_port_cfg.game_mode, "campaign") == 0);
 			}
 			else
 			{
@@ -201,11 +204,24 @@ void port_on_frame_presented(void)
 				long diff = g_port_cfg.difficulty;
 				if (diff < 0 || diff > 3) diff = 1; /* Normal */
 				main_game_launch_set_difficulty(diff);
+				if (is_coop)
+				{
+					if (!g_port_cfg.xbox_authentic && (g_port_cfg.dedicated || g_port_cfg.connect_address[0] || g_port_cfg.max_players > 2))
+					{
+						extern void main_game_launch_set_online_coop(void);
+						main_game_launch_set_online_coop();
+					}
+					else
+					{
+						main_game_launch_set_coop_player_count(2);
+					}
+				}
 			}
-			port_log("Launching requested map '%s' (mode=%s, diff=%ld, variant='%s')...",
-				m, is_campaign ? "campaign" : "multiplayer",
+			port_log("Launching requested map '%s' (mode=%s, diff=%ld, variant='%s', max_players=%d)...",
+				m, is_coop ? "coop" : (is_campaign ? "campaign" : "multiplayer"),
 				g_port_cfg.difficulty,
-				g_port_cfg.variant_name[0] ? g_port_cfg.variant_name : "slayer");
+				g_port_cfg.variant_name[0] ? g_port_cfg.variant_name : "slayer",
+				g_port_cfg.max_players);
 			main_game_launch(m);
 		}
 	}
@@ -894,7 +910,9 @@ static void print_usage(void)
 	printf("Launch / display options:\n");
 	printf("  --map <name>                Initial map to launch (e.g. mainmenu, lockout, ascension)\n");
 	printf("  --variant <name>            Multiplayer variant name (default: slayer)\n");
-	printf("  --mode <campaign|mp>        Override game mode (auto-detected by map name)\n");
+	printf("  --mode <campaign|coop|mp>   Override game mode (auto-detected by map name)\n");
+	printf("  --max-players <n>           Max lobby players (2..16 MP, 2..8 Co-op)\n");
+	printf("  --coop-iron                 Enable Iron death-revert rules in Campaign Co-op\n");
 	printf("  --difficulty <0..3>         Campaign difficulty (0=Easy, 1=Normal, 2=Heroic, 3=Legendary)\n");
 	printf("  --headless                  Run without Vulkan window or WinMM audio output\n");
 	printf("  --max-frames <n>            Exit cleanly after presenting n frames\n");
@@ -1069,6 +1087,9 @@ int port_main(int argc, char **argv)
 	g_port_cfg.centered_crosshair = false;
 	g_port_cfg.mouse_sensitivity = 1.0f;
 	g_port_cfg.raw_mouse_aim = true;
+	g_port_cfg.listen_port = 0;
+	g_port_cfg.max_players = 16;
+	g_port_cfg.coop_iron = false;
 	g_port_cfg.network_compat_mode = OH2_NET_COMPAT_RETAIL;
 	g_port_cfg.utility_drive_cache = true;
 	g_port_cfg.tu15_mp_balance = true;
@@ -1370,6 +1391,17 @@ int port_main(int argc, char **argv)
 		{
 			g_port_cfg.listen_port = (uint16_t)atoi(argv[++i]);
 		}
+		else if (strcmp(argv[i], "--max-players") == 0 && i + 1 < argc)
+		{
+			int mp = atoi(argv[++i]);
+			if (mp < 2) mp = 2;
+			else if (mp > 16) mp = 16;
+			g_port_cfg.max_players = mp;
+		}
+		else if (strcmp(argv[i], "--coop-iron") == 0)
+		{
+			g_port_cfg.coop_iron = true;
+		}
 		else if (strcmp(argv[i], "--variant") == 0 && i + 1 < argc)
 		{
 			_snprintf_s(g_port_cfg.variant_name, sizeof(g_port_cfg.variant_name), _TRUNCATE, "%s", argv[++i]);
@@ -1471,6 +1503,8 @@ int port_main(int argc, char **argv)
 		g_port_cfg.fov_degrees = 0.0f;
 		g_port_cfg.centered_crosshair = false;
 		g_port_cfg.classic_superbounce = true;
+		g_port_cfg.max_players = 16;
+		g_port_cfg.coop_iron = false;
 		if (!cli_tu15_explicit)
 		{
 			g_port_cfg.tu15_mp_balance = true;

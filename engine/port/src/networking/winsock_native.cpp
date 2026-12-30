@@ -69,8 +69,9 @@ struct s_xnet_key_entry
 	OH2_XNKEY xnkey;
 };
 
-static s_xnet_addr_entry g_addr_table[64] = {};
-static s_xnet_key_entry g_key_table[16] = {};
+enum { k_xnet_addr_cap = 256, k_xnet_key_cap = 64 };
+static s_xnet_addr_entry g_addr_table[k_xnet_addr_cap] = {};
+static s_xnet_key_entry g_key_table[k_xnet_key_cap] = {};
 static bool g_qos_listening = false;
 static BYTE g_qos_data[1024] = {};
 static unsigned int g_qos_data_len = 0;
@@ -182,7 +183,7 @@ int __stdcall XNetRegisterKey(OH2_XNKID const *pxnkid, OH2_XNKEY const *pxnkey)
 	ensure_xnet_lock();
 	EnterCriticalSection(&g_xnet_lock);
 	int free_idx = -1;
-	for (int i = 0; i < 16; i++)
+	for (int i = 0; i < k_xnet_key_cap; i++)
 	{
 		if (g_key_table[i].used && memcmp(&g_key_table[i].xnkid, pxnkid, sizeof(OH2_XNKID)) == 0)
 		{
@@ -209,7 +210,7 @@ int __stdcall XNetUnregisterKey(OH2_XNKID const *pxnkid)
 	if (!pxnkid) return 0;
 	ensure_xnet_lock();
 	EnterCriticalSection(&g_xnet_lock);
-	for (int i = 0; i < 16; i++)
+	for (int i = 0; i < k_xnet_key_cap; i++)
 	{
 		if (g_key_table[i].used && memcmp(&g_key_table[i].xnkid, pxnkid, sizeof(OH2_XNKID)) == 0)
 		{
@@ -237,7 +238,7 @@ int __stdcall XNetXnAddrToInAddr(OH2_XNADDR const *pxna, OH2_XNKID const *pxnkid
 	ensure_xnet_lock();
 	EnterCriticalSection(&g_xnet_lock);
 	int free_idx = -1;
-	for (int i = 0; i < 64; i++)
+	for (int i = 0; i < k_xnet_addr_cap; i++)
 	{
 		if (g_addr_table[i].used && g_addr_table[i].ina.S_un.S_addr == target.S_un.S_addr)
 		{
@@ -265,7 +266,7 @@ int __stdcall XNetInAddrToXnAddr(IN_ADDR const ina, OH2_XNADDR *pxna, OH2_XNKID 
 {
 	ensure_xnet_lock();
 	EnterCriticalSection(&g_xnet_lock);
-	for (int i = 0; i < 64; i++)
+	for (int i = 0; i < k_xnet_addr_cap; i++)
 	{
 		if (g_addr_table[i].used && g_addr_table[i].ina.S_un.S_addr == ina.S_un.S_addr)
 		{
@@ -293,7 +294,7 @@ int __stdcall XNetUnregisterInAddr(IN_ADDR const ina)
 {
 	ensure_xnet_lock();
 	EnterCriticalSection(&g_xnet_lock);
-	for (int i = 0; i < 64; i++)
+	for (int i = 0; i < k_xnet_addr_cap; i++)
 	{
 		if (g_addr_table[i].used && g_addr_table[i].ina.S_un.S_addr == ina.S_un.S_addr)
 		{

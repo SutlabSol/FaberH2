@@ -19,6 +19,9 @@
 #include "networking/transport/transport_security.h"
 #include "saved_games/game_variant.h"
 #include "simulation/simulation.h"
+#ifdef OPENH2_NATIVE
+#include "port/port_runtime.h"
+#endif
 
 /* ---------- constants */
 
@@ -271,6 +274,22 @@ bool c_life_cycle_state_handler_in_game::load_map(
 
 	if (inputs_valid && campaign_difficulty != NONE)
 	{
+#ifdef OPENH2_NATIVE
+		/* port: allow up to 8 players / 8 machines in online Campaign Co-op outside --xbox-authentic */
+		bool xbox_auth = (port_get_config() && port_get_config()->xbox_authentic);
+		long max_coop_players = xbox_auth ? 2 : 8;
+		long max_coop_machines = xbox_auth ? 1 : 8;
+		if (player_count > max_coop_players)
+		{
+			NETWORK_EVENT(_network_event_level_error, ("simulation:global: can not load map, campaign game with too many players [%d]", player_count));
+			inputs_valid = false;
+		}
+		if (machine_count > max_coop_machines)
+		{
+			NETWORK_EVENT(_network_event_level_error, ("simulation:global: can not load map, campaign game with too many machines [%d]", machine_count));
+			inputs_valid = false;
+		}
+#else
 		if (player_count > 2)
 		{
 			NETWORK_EVENT(_network_event_level_error, ("simulation:global: can not load map, campaign game with too many players [%d]", player_count));
@@ -281,6 +300,7 @@ bool c_life_cycle_state_handler_in_game::load_map(
 			NETWORK_EVENT(_network_event_level_error, ("simulation:global: can not load map, campaign game with too many machines [%d]", machine_count));
 			inputs_valid = false;
 		}
+#endif
 	}
 
 	if (inputs_valid)
@@ -327,7 +347,12 @@ bool c_life_cycle_state_handler_in_game::load_map(
 			options.game_mode = _game_mode_campaign;
 			options.campaign_difficulty = campaign_difficulty;
 			options.campaign_is_cooperative = player_count > 1;
+#ifdef OPENH2_NATIVE
+			/* port: allow Co-op host to keep checkpoint saves for full-party wipe reverts outside --xbox-authentic */
+			options.campaign_allow_persistent_storage = (!(port_get_config() && port_get_config()->xbox_authentic) && host);
+#else
 			options.campaign_allow_persistent_storage = false;
+#endif
 		}
 		else
 		{

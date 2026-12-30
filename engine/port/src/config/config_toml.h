@@ -42,6 +42,8 @@ struct oh2_user_settings
 	char player_name[64];
 	char network_compat_mode[16]; /* "retail" (type 4 default) or "profile" (type 3 fallback) */
 	uint16_t listen_port;
+	int max_players;          /* clamped [2, 16] MP / [2, 8] Co-op */
+	bool coop_iron;           /* false = safe-teammate respawn (default); true = revert on any death */
 	bool live_population_share; /* true = anonymous ~2 deg ping; false = view-only */
 
 	/* [content] */

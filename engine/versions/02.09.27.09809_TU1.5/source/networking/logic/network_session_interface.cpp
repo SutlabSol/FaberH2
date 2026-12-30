@@ -33,6 +33,9 @@ NETWORK_SESSION_INTERFACE.CPP
 #include "networking/network_game_definitions.h"
 #include "networking/network_globals.h"
 #include "networking/network_time.h"
+#ifdef OPENH2_NATIVE
+#include "port/port_runtime.h"
+#endif
 #include "networking/network_utilities.h"
 #include "networking/online/online.h"
 #include "networking/online/online_account_xbox.h"
@@ -224,7 +227,15 @@ bool network_squad_session_is_joinable()
 		is_joinable = is_joinable && life_cycle_state != _life_cycle_state_start_match;
 		is_joinable = is_joinable && life_cycle_state != _life_cycle_state_in_match;
 		is_joinable = is_joinable && life_cycle_state != _life_cycle_state_post_match;
+#ifdef OPENH2_NATIVE
+		/* port: allow remote clients to join online Campaign Co-op outside --xbox-authentic */
+		if (port_get_config() && port_get_config()->xbox_authentic)
+		{
+			is_joinable = is_joinable && session->get_campaign_difficulty() == NONE;
+		}
+#else
 		is_joinable = is_joinable && session->get_campaign_difficulty() == NONE;
+#endif
 	}
 
 	return is_joinable;

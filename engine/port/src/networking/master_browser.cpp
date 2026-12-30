@@ -449,6 +449,10 @@ struct s_dedicated_state
 	char master_key_id[17] = {};
 	bool master_ready = false;
 	bool native_tu15_started = false;
+	DWORD tu15_last_try_ms = 0;
+	int tu15_try_count = 0;
+	bool is_coop = false;
+	int difficulty = 1;
 	uint32_t sequence = 0;
 	uint32_t serial = 0;
 	DWORD last_publish_ms = 0;
@@ -630,6 +634,16 @@ bool oh2_dedicated_start(void)
 	g_ded.udp_sock = s;
 	g_ded.active = true;
 	g_ded.native_tu15_started = false;
+	g_ded.tu15_last_try_ms = 0;
+	g_ded.tu15_try_count = 0;
+	g_ded.is_coop = (pcfg && (_stricmp(pcfg->game_mode, "coop") == 0 || _stricmp(pcfg->game_mode, "co-op") == 0));
+	g_ded.difficulty = (pcfg && pcfg->difficulty >= 0 && pcfg->difficulty <= 3) ? (int)pcfg->difficulty : 1;
+	{
+		int cap = g_ded.is_coop ? ((pcfg && pcfg->xbox_authentic) ? 2 : 8) : 16;
+		int want = (pcfg && pcfg->max_players >= 2) ? pcfg->max_players : cap;
+		if (want > cap) want = cap;
+		g_ded.max_players = want;
+	}
 	oh2_mp_server_reset();
 	oh2_mp_server_set_require_join_token(true);
 
@@ -663,11 +677,20 @@ void oh2_dedicated_tick(void)
 	char const *variant = (pcfg && pcfg->variant_name[0]) ? pcfg->variant_name : "slayer";
 	char const *srv_name = (pcfg && pcfg->server_name[0]) ? pcfg->server_name : "FaberH2 Dedicated Server";
 #if !defined(OPENH2_UNIT_TEST)
-	if (!g_ded.native_tu15_started)
+	if (!g_ded.native_tu15_started && g_ded.tu15_try_count < 5)
 	{
-		if (oh2_native_session_host_start(map_name, variant, srv_name))
+		DWORD now_t = GetTickCount();
+		if (g_ded.tu15_last_try_ms == 0 || (DWORD)(now_t - g_ded.tu15_last_try_ms) >= 2000u)
 		{
-			g_ded.native_tu15_started = true;
+			g_ded.tu15_last_try_ms = now_t ? now_t : 1u;
+			g_ded.tu15_try_count++;
+			if (oh2_native_session_host_start_ex(map_name, variant, srv_name, g_ded.is_coop, g_ded.difficulty, g_ded.max_players))
+			{
+				if (oh2_native_session_get_info(nullptr, nullptr, nullptr))
+				{
+					g_ded.native_tu15_started = true;
+				}
+			}
 		}
 	}
 #endif
@@ -731,6 +754,8 @@ void oh2_dedicated_tick(void)
 			json += "\"name\":" + json_escape(srv_name);
 			json += ",\"map\":" + json_escape(map_name);
 			json += ",\"variant\":" + json_escape(variant);
+			json += ",\"mode\":" + std::string(g_ded.is_coop ? "\"coop\"" : "\"mp\"");
+			json += ",\"difficulty\":" + std::to_string(g_ded.difficulty);
 			json += ",\"players\":" + std::to_string(g_ded.connected_clients);
 			json += ",\"max_players\":" + std::to_string(g_ded.max_players);
 			json += ",\"game_id\":" + std::to_string(k_openh2_game_id_openh2);
@@ -748,6 +773,14 @@ void oh2_dedicated_tick(void)
 			{
 				continue;
 			}
+			int cur_players = oh2_mp_server_peer_count();
+			if (cur_players < 0) cur_players = 0;
+			if (cur_players >= g_ded.max_players)
+			{
+				std::string full_json = "{\"ok\":false,\"error\":\"server_full\",\"players\":" + std::to_string(cur_players) + ",\"max_players\":" + std::to_string(g_ded.max_players) + "}";
+				dedicated_send_signed_reply(g_ded.udp_sock, &from, from_len, "OH2-JACK", buf + 8, full_json);
+				continue;
+			}
 			uint64_t sync_token = oh2_mp_server_issue_join_token(from.sin_addr.S_un.S_addr);
 			if (sync_token == 0)
 			{
@@ -757,8 +790,6 @@ void oh2_dedicated_tick(void)
 			for (int k = 0; k < 8; k++) stok_be[k] = (uint8_t)((sync_token >> (56 - k * 8)) & 0xFFu);
 			std::string pname = (n > 16) ? sanitize_ascii((char const *)(buf + 16), (size_t)std::min(n - 16, 32)) : "Spartan";
 			if (pname.size() > (size_t)(n - 16)) pname.resize((size_t)(n - 16));
-			int cur_players = oh2_mp_server_peer_count();
-			if (cur_players < 0) cur_players = 0;
 			g_ded.connected_clients = cur_players;
 			g_ded.joins_accepted++;
 			uint8_t tu_sid[8] = {};
@@ -773,6 +804,8 @@ void oh2_dedicated_tick(void)
 			json += ",\"name\":" + json_escape(srv_name);
 			json += ",\"map\":" + json_escape(map_name);
 			json += ",\"variant\":" + json_escape(variant);
+			json += ",\"mode\":" + std::string(g_ded.is_coop ? "\"coop\"" : "\"mp\"");
+			json += ",\"difficulty\":" + std::to_string(g_ded.difficulty);
 			json += ",\"game_port\":" + std::to_string(tu_port);
 			json += ",\"sync_token\":" + json_escape(oh2_hex_encode(stok_be, 8));
 			json += ",\"native_tu15\":" + std::string(has_tu15 ? "true" : "false");
@@ -1146,6 +1179,9 @@ bool oh2_client_connect_udp(char const *address_port, char const *player_name, o
 		out->host_key_id = hkid;
 		out->players = jack_json.get("players") ? jack_json.get("players")->as_int(1) : 1;
 		out->max_players = jack_json.get("max_players") ? jack_json.get("max_players")->as_int(16) : 16;
+		out->is_coop = jack_json.get("mode") && jack_json.get("mode")->as_str("") == "coop";
+		out->difficulty = jack_json.get("difficulty") ? jack_json.get("difficulty")->as_int(1) : 1;
+		if (out->difficulty < 0 || out->difficulty > 3) out->difficulty = 1;
 		out->sync_token = 0;
 		if (jack_json.get("sync_token"))
 		{
@@ -2479,9 +2515,20 @@ static void launch_joined_match(oh2_join_result const &jr, char const *addr)
 		extern void main_game_launch(char const *map_name);
 		extern void main_game_launch_set_multiplayer_splitscreen_count(long splitscreen_count);
 		extern void main_game_launch_set_multiplayer_variant(char const *variant_name);
-		main_game_launch_set_multiplayer_splitscreen_count(1);
-		std::string safe_var = is_safe_join_name(jr.variant) ? jr.variant : std::string("slayer");
-		main_game_launch_set_multiplayer_variant(safe_var.c_str());
+		extern void main_game_launch_set_difficulty(long difficulty);
+		extern void main_game_launch_set_coop_player_count(long coop_player_count);
+		if (jr.is_coop)
+		{
+			extern void main_game_launch_set_online_coop(void);
+			main_game_launch_set_difficulty(jr.difficulty);
+			main_game_launch_set_online_coop();
+		}
+		else
+		{
+			main_game_launch_set_multiplayer_splitscreen_count(1);
+			std::string safe_var = is_safe_join_name(jr.variant) ? jr.variant : std::string("slayer");
+			main_game_launch_set_multiplayer_variant(safe_var.c_str());
+		}
 		main_game_launch(jr.map.c_str());
 	}
 }

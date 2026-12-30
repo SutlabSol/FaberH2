@@ -37,6 +37,8 @@ struct port_config
 	/* Milestone 6: dedicated server, master browser & direct UDP connect */
 	bool dedicated;
 	uint16_t listen_port;
+	int max_players;          /* 2..16 MP (2..8 Co-op); locked 16/2 under --xbox-authentic */
+	bool coop_iron;           /* true = opt-in revert on any death in Co-op; false = safe-teammate respawn */
 	char variant_name[64];
 	char server_name[64];
 	char instance_name[64];
@@ -153,6 +155,7 @@ bool oh2_bench_vehicles_get_input(short *lx, short *ly, short *rx, short *ry, bo
 
 /* MCC 1.3248.0.0 camera FOV & centered crosshair hooks (implemented in shell_native.cpp) */
 #ifdef __cplusplus
+#include <math.h>
 bool port_camera_get_field_of_view(long user_index, float *out_fov_radians);
 bool port_camera_use_centered_crosshair(long user_index);
 
@@ -167,6 +170,22 @@ static inline float oh2_fp_weapon_fov_offset_distance(float fov_radians)
 	if (fov_radians <= x0) return y0;
 	if (fov_radians >= x1) return y1;
 	return y0 + ((fov_radians - x0) / (x1 - x0)) * (y1 - y0);
+}
+
+/* Deterministic radial ring fallback for 4-8p Co-op & dense MP spawns (slot 0 = center, 1..N on ring). */
+static inline void oh2_coop_radial_spawn_offset(int slot_index, int ring_slots, float radius_wu, float out_xyz[3])
+{
+	if (!out_xyz) return;
+	out_xyz[0] = 0.0f; out_xyz[1] = 0.0f; out_xyz[2] = 0.0f;
+	if (slot_index <= 0 || radius_wu <= 0.0f) return;
+	int denom = (ring_slots > 1) ? (ring_slots - 1) : 7;
+	int ring_pos = (slot_index - 1) % denom;
+	int ring_tier = (slot_index - 1) / denom;
+	float r = radius_wu * (1.0f + 0.55f * (float)ring_tier);
+	float ang = (6.28318530717958647692f * (float)ring_pos) / (float)denom;
+	out_xyz[0] = cosf(ang) * r;
+	out_xyz[1] = sinf(ang) * r;
+	out_xyz[2] = 0.15f;
 }
 #endif
 

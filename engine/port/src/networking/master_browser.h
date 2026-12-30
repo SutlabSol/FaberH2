@@ -89,6 +89,8 @@ struct oh2_join_result
 	std::string host_key_id;
 	int players;
 	int max_players;
+	bool is_coop;
+	int difficulty;
 	bool native_tu15;
 	uint8_t session_id[8];
 	uint8_t session_key[16];
@@ -218,8 +220,10 @@ void oh2_dedicated_shutdown(void);
 
 /* Native Halo 2 TU1.5 session host/join bridge & listen-host */
 bool oh2_native_session_host_start(char const *map_name, char const *variant_name, char const *server_name);
+bool oh2_native_session_host_start_ex(char const *map_name, char const *variant_name, char const *server_name, bool is_coop, long difficulty, int max_players);
 bool oh2_native_session_get_info(uint8_t out_sid[8], uint8_t out_skey[16], uint16_t *out_game_port);
 bool oh2_native_session_join(char const *host_ipv4, uint16_t game_port, uint8_t const sid[8], uint8_t const skey[16], char const *server_name);
+bool oh2_native_session_has_remote_players(void);
 bool oh2_listen_host_start(char const *map_name, char const *variant_name, char const *server_name);
 void oh2_listen_host_stop(void);
 bool oh2_listen_host_is_active(void);

@@ -43,6 +43,9 @@
 #include "items/weapon_definitions.h"
 #include "items/weapons.h"
 #include "main/console.h"
+#ifdef OPENH2_NATIVE
+#include "port/port_runtime.h"
+#endif
 #include "main/main.h"
 #include "main/main_game.h"
 #include "math/color_math.h"
@@ -1790,6 +1793,9 @@ static void players_coop_update_respawn(void)
 			if (safe_unit_index != NONE)
 			{
 				bool failed_to_spawn = false;
+#ifdef OPENH2_NATIVE
+				int coop_respawn_slot = 0;
+#endif
 
 				player_iterator.begin(player_data);
 				while (player_iterator.next())
@@ -1801,8 +1807,20 @@ static void players_coop_update_respawn(void)
 						&& player->unit_index == NONE)
 					{
 						bool player_spawned = player_spawn(player_iterator.get_index());
-
-						player_spawned = player_spawned && player_teleport(player_iterator.get_index(), safe_unit_index, &safe_position);
+						real_point3d teleport_pos = safe_position;
+#ifdef OPENH2_NATIVE
+						/* port: spread simultaneous 4-8p Co-op respawns around safe teammate using radial ring */
+						if (!(port_get_config() && port_get_config()->xbox_authentic) && coop_respawn_slot > 0)
+						{
+							float roff[3];
+							oh2_coop_radial_spawn_offset(coop_respawn_slot, 8, 0.75f, roff);
+							teleport_pos.x += roff[0];
+							teleport_pos.y += roff[1];
+							teleport_pos.z += roff[2];
+						}
+						coop_respawn_slot++;
+#endif
+						player_spawned = player_spawned && player_teleport(player_iterator.get_index(), safe_unit_index, &teleport_pos);
 						if (!player_spawned)
 						{
 							failed_to_spawn = true;
@@ -2920,6 +2938,18 @@ bool player_spawn(long player_index)
 
 		find_player_character_unit_and_variant_info(player_index, &unit_definition_index, &unit_variant_name);
 		best_starting_location_index = (short)find_best_starting_location_index(player_index, unit_definition_index, true, false);
+#ifdef OPENH2_NATIVE
+		bool used_coop_radial_fallback = false;
+		if (best_starting_location_index == NONE &&
+			game_is_campaign() &&
+			!(port_get_config() && port_get_config()->xbox_authentic) &&
+			global_scenario_get()->players.count > 0)
+		{
+			long abs_idx = DATUM_INDEX_TO_ABSOLUTE_INDEX(player_index);
+			best_starting_location_index = (short)(abs_idx % global_scenario_get()->players.count);
+			used_coop_radial_fallback = true;
+		}
+#endif
 
 		if (best_starting_location_index != NONE && unit_definition_index != NONE)
 		{
@@ -2936,6 +2966,16 @@ bool player_spawn(long player_index)
 				object_placement_data_new(&placement_data, unit_definition_index, NONE, NULL);
 				placement_data.variant_name = unit_variant_name;
 				scenario_player_get_position_and_facing(starting_location, &placement_data.position, &local_facing);
+#ifdef OPENH2_NATIVE
+				if (used_coop_radial_fallback)
+				{
+					float roff[3];
+					oh2_coop_radial_spawn_offset((int)DATUM_INDEX_TO_ABSOLUTE_INDEX(player_index), 8, 0.85f, roff);
+					placement_data.position.x += roff[0];
+					placement_data.position.y += roff[1];
+					placement_data.position.z += roff[2];
+				}
+#endif
 				vector3d_from_angle(&placement_data.forward, local_facing);
 				placement_data.up = *global_up3d;
 				placement_data.creator_player_index = player_index;

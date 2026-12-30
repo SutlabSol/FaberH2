@@ -4,6 +4,8 @@
  */
 
 #include "cseries/cseries.h"
+#include "game/game.h"
+#include "game/players.h"
 #include "main/level_definitions.h"
 #include "main/levels.h"
 #include "memory/data.h"
@@ -54,9 +56,17 @@ static bool ensure_local_player_id(s_player_identifier *out_pid)
 	return (idx != NONE) || true;
 }
 
-bool oh2_native_session_host_start(char const *map_name, char const *variant_name, char const *server_name)
+bool oh2_native_session_host_start_ex(
+	char const *map_name,
+	char const *variant_name,
+	char const *server_name,
+	bool is_coop,
+	long difficulty,
+	int max_players)
 {
 	(void)variant_name;
+	port_config const *pcfg = port_get_config();
+	bool xbox_auth = (pcfg && pcfg->xbox_authentic);
 	c_network_observer *obs = NULL;
 	if (!network_life_cycle_get_observer(&obs) || !obs)
 	{
@@ -83,21 +93,52 @@ bool oh2_native_session_host_start(char const *map_name, char const *variant_nam
 	}
 	network_squad_session_set_privacy_mode(_network_game_privacy_open);
 
+	int max_cap = is_coop ? (xbox_auth ? 2 : 8) : 16;
+	int eff_max = max_players;
+	if (eff_max < 2) eff_max = 2;
+	if (eff_max > max_cap) eff_max = max_cap;
+	network_squad_session_set_maximum_player_count(eff_max);
+
 	if (map_name && map_name[0] && global_scenario_try_and_get() != NULL)
 	{
-		s_data_array *mp_maps = levels_get_multiplayer_map_handles();
-		if (mp_maps)
+		if (is_coop && !xbox_auth)
 		{
-			c_data_iterator<s_level_handle_datum> it;
-			it.begin(mp_maps);
-			while (it.next())
+			s_data_array *sp_maps = levels_get_campaign_map_handles(_campaign_id_default);
+			if (sp_maps)
 			{
-				s_level_handle_datum *d = it.get_datum();
-				s_multiplayer_ui_level_definition const *lvl = levels_get_multiplayer_ui_level(d->map_id);
-				if (lvl && map_stem_matches(lvl->scenario_file, map_name))
+				c_data_iterator<s_level_handle_datum> it;
+				it.begin(sp_maps);
+				while (it.next())
 				{
-					network_squad_session_set_map(_campaign_id_none, d->map_id, lvl->scenario_file);
-					break;
+					s_level_handle_datum *d = it.get_datum();
+					s_campaign_runtime_level_definition const *lvl = levels_get_runtime_campaign_map(_campaign_id_default, d->map_id);
+					if (lvl && map_stem_matches(lvl->scenario_file, map_name))
+					{
+						short diff_s = (short)((difficulty >= 0 && difficulty <= 3) ? difficulty : 1);
+						network_squad_session_set_coop_game_options(_campaign_id_default, d->map_id, lvl->scenario_file);
+						network_squad_session_set_campaign_difficulty(diff_s);
+						port_log("tu15-bridge: configured online Co-op map='%s' diff=%d max_players=%d", map_name, (int)diff_s, eff_max);
+						break;
+					}
+				}
+			}
+		}
+		else
+		{
+			s_data_array *mp_maps = levels_get_multiplayer_map_handles();
+			if (mp_maps)
+			{
+				c_data_iterator<s_level_handle_datum> it;
+				it.begin(mp_maps);
+				while (it.next())
+				{
+					s_level_handle_datum *d = it.get_datum();
+					s_multiplayer_ui_level_definition const *lvl = levels_get_multiplayer_ui_level(d->map_id);
+					if (lvl && map_stem_matches(lvl->scenario_file, map_name))
+					{
+						network_squad_session_set_map(_campaign_id_none, d->map_id, lvl->scenario_file);
+						break;
+					}
 				}
 			}
 		}
@@ -107,12 +148,50 @@ bool oh2_native_session_host_start(char const *map_name, char const *variant_nam
 	s_transport_secure_key skey = {};
 	if (network_life_cycle_get_secure_identifier(&sid, &skey))
 	{
-		port_log("tu15-bridge: native TU1.5 system-link host active (game_port=%u)",
-			(unsigned)oh2_xnet_get_bound_game_port());
+		port_log("tu15-bridge: native TU1.5 system-link host active (mode=%s, max_players=%d, game_port=%u)",
+			is_coop ? "coop" : "mp", eff_max, (unsigned)oh2_xnet_get_bound_game_port());
 		return true;
 	}
-	port_log("tu15-bridge: created squad session (awaiting secure key)");
+	port_log("tu15-bridge: created squad session (mode=%s, max_players=%d, awaiting secure key)",
+		is_coop ? "coop" : "mp", eff_max);
 	return true;
+}
+
+bool oh2_native_session_host_start(char const *map_name, char const *variant_name, char const *server_name)
+{
+	port_config const *pcfg = port_get_config();
+	int mp = (pcfg && pcfg->max_players >= 2) ? pcfg->max_players : 16;
+	return oh2_native_session_host_start_ex(map_name, variant_name, server_name, false, 1, mp);
+}
+
+bool oh2_native_session_has_remote_players(void)
+{
+	if (!game_in_progress() || !player_data)
+		return false;
+	if (!game_is_networked())
+		return false;
+	s_machine_identifier first_mid = {};
+	bool have_first = false;
+	int active_count = 0;
+	c_data_iterator<player_datum> it;
+	it.begin(player_data);
+	while (it.next())
+	{
+		player_datum const *pd = it.get_datum();
+		if (!pd || !TEST_BIT(pd->flags, _player_active_in_game_bit) || TEST_BIT(pd->flags, _player_left_game_bit))
+			continue;
+		active_count++;
+		if (!have_first)
+		{
+			first_mid = pd->machine_identifier;
+			have_first = true;
+		}
+		else if (csmemcmp(&first_mid, &pd->machine_identifier, sizeof(first_mid)) != 0)
+		{
+			return true;
+		}
+	}
+	return active_count >= 2;
 }
 
 bool oh2_native_session_get_info(uint8_t out_sid[8], uint8_t out_skey[16], uint16_t *out_game_port)

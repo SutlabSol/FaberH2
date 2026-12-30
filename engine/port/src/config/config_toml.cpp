@@ -111,6 +111,8 @@ void clamp_settings(oh2_user_settings *s)
 	if (!s->player_name[0]) copy_str(s->player_name, sizeof(s->player_name), "Spartan");
 	if (strcmp(s->network_compat_mode, "profile") != 0)
 		copy_str(s->network_compat_mode, sizeof(s->network_compat_mode), "retail");
+	if (s->max_players < 2) s->max_players = 2;
+	else if (s->max_players > 16) s->max_players = 16;
 	for (int i = 0; i < k_oh2_controller_slot_count; i++)
 	{
 		oh2_controller_bindings_clamp(&s->controller_bindings[i]);
@@ -140,6 +142,8 @@ void oh2_config_defaults(oh2_user_settings *out)
 	copy_str(out->player_name, sizeof(out->player_name), "Spartan");
 	copy_str(out->network_compat_mode, sizeof(out->network_compat_mode), "retail");
 	out->listen_port = 0;
+	out->max_players = 16;
+	out->coop_iron = false;
 	out->master_network_version = 0;
 	out->live_population_share = true;
 	out->utility_drive_cache = true;
@@ -228,6 +232,14 @@ bool oh2_config_parse_string(char const *toml_text, oh2_user_settings *io_settin
 			{
 				int prt = atoi(val.c_str());
 				if (prt >= 0 && prt <= 65535) io_settings->listen_port = (uint16_t)prt;
+			}
+			else if (key == "max_players")
+			{
+				io_settings->max_players = atoi(val.c_str());
+			}
+			else if (key == "coop_iron")
+			{
+				parse_bool(val, &io_settings->coop_iron);
 			}
 			else if (key == "master_network_version")
 			{
@@ -319,6 +331,8 @@ std::string oh2_config_serialize(oh2_user_settings const &in)
 		"player_name = \"%s\"\n"
 		"network_compat_mode = \"%s\"\n"
 		"listen_port = %u\n"
+		"max_players = %d\n"
+		"coop_iron = %s\n"
 		"master_network_version = %u\n"
 		"live_population_share = %s\n\n"
 		"[content]\n"
@@ -353,6 +367,8 @@ std::string oh2_config_serialize(oh2_user_settings const &in)
 		escape_toml(s.player_name).c_str(),
 		escape_toml(s.network_compat_mode).c_str(),
 		(unsigned)s.listen_port,
+		s.max_players,
+		s.coop_iron ? "true" : "false",
 		(unsigned)s.master_network_version,
 		s.live_population_share ? "true" : "false",
 		escape_toml(s.mcc_dir).c_str(),
@@ -459,6 +475,8 @@ void oh2_config_apply_to_port_config(oh2_user_settings const &s, port_config *cf
 	if (!cfg->player_name[0] && s.player_name[0]) copy_str(cfg->player_name, sizeof(cfg->player_name), s.player_name);
 	cfg->network_compat_mode = (strcmp(s.network_compat_mode, "profile") == 0) ? 1 : 0;
 	if (cfg->listen_port == 0 && s.listen_port != 0) cfg->listen_port = s.listen_port;
+	cfg->max_players = (s.max_players >= 2 && s.max_players <= 16) ? s.max_players : 16;
+	cfg->coop_iron = s.coop_iron;
 	if (cfg->master_network_version == 0 && s.master_network_version != 0) cfg->master_network_version = s.master_network_version;
 	cfg->live_population_share = s.live_population_share;
 	if (!cfg->mcc_dir[0] && s.mcc_dir[0]) copy_str(cfg->mcc_dir, sizeof(cfg->mcc_dir), s.mcc_dir);
@@ -502,6 +520,8 @@ void oh2_config_capture_from_port_config(port_config const *cfg, oh2_user_settin
 	copy_str(out->player_name, sizeof(out->player_name), cfg->player_name);
 	copy_str(out->network_compat_mode, sizeof(out->network_compat_mode), cfg->network_compat_mode == 1 ? "profile" : "retail");
 	out->listen_port = cfg->listen_port;
+	out->max_players = (cfg->max_players >= 2 && cfg->max_players <= 16) ? cfg->max_players : 16;
+	out->coop_iron = cfg->coop_iron;
 	out->master_network_version = cfg->master_network_version;
 	out->live_population_share = cfg->live_population_share;
 	copy_str(out->mcc_dir, sizeof(out->mcc_dir), cfg->mcc_dir);

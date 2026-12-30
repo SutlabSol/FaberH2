@@ -7118,7 +7118,79 @@ int main(void)
 	}
 	printf("  v0650_mcc_camera_fov_crosshair: %s\n", ok98 ? "PASS" : "FAIL");
 
-	ok = ok && ok2 && ok3 && ok4 && ok5 && ok6 && ok7 && ok8 && ok9 && ok10 && ok11 && ok12 && ok13 && ok14 && ok15 && ok16 && ok17 && ok18 && ok19 && ok20 && ok21 && ok22 && ok23 && ok24 && ok25 && ok26 && ok27 && ok28 && ok29 && ok30 && ok31 && ok32 && ok33 && ok34 && ok35 && ok36 && ok37 && ok38 && ok39 && ok40 && ok41 && ok42 && ok43 && ok44 && ok45 && ok46 && ok47 && ok48 && ok49 && ok50 && ok51 && ok52 && ok53 && ok54 && ok55 && ok56 && ok57 && ok58 && ok59 && ok60 && ok61 && ok62 && ok63 && ok64 && ok65 && ok66 && ok67 && ok68 && ok69 && ok70 && ok71 && ok72 && ok73 && ok74 && ok75 && ok76 && ok77 && ok78 && ok79 && ok80 && ok81 && ok82 && ok83 && ok84 && ok85 && ok86 && ok87 && ok88 && ok89 && ok90 && ok91 && ok92 && ok93 && ok94 && ok95 && ok96 && ok97 && ok98;
+	/* v0.66.0: Phase 1 real biped 16p MP + Phase 2 4-8p online Campaign Co-op */
+	bool ok99 = true;
+	{
+		/* 1. Radial ring spawn offsets for 4-8p Co-op (slot 0 = center, 1..7 on ring, >= 0.65 WU apart) */
+		float pts[9][3] = {};
+		for (int i = 0; i < 9; i++) oh2_coop_radial_spawn_offset(i, 8, 0.85f, pts[i]);
+		ok99 = ok99 && fabsf(pts[0][0]) < 1e-6f && fabsf(pts[0][1]) < 1e-6f && fabsf(pts[0][2]) < 1e-6f;
+		for (int i = 1; i <= 7; i++)
+		{
+			float r = sqrtf(pts[i][0] * pts[i][0] + pts[i][1] * pts[i][1]);
+			ok99 = ok99 && fabsf(r - 0.85f) < 1e-4f && pts[i][2] > 0.1f;
+			for (int j = i + 1; j <= 7; j++)
+			{
+				float dx = pts[i][0] - pts[j][0], dy = pts[i][1] - pts[j][1];
+				ok99 = ok99 && sqrtf(dx * dx + dy * dy) > 0.65f;
+			}
+		}
+		float r_tier2 = sqrtf(pts[8][0] * pts[8][0] + pts[8][1] * pts[8][1]);
+		ok99 = ok99 && r_tier2 > 1.2f; /* tier 2 expands outward cleanly */
+
+		/* 2. config_toml round-trip & clamping for max_players / coop_iron + stock_xbox reset */
+		oh2_user_settings s99, p99;
+		oh2_config_defaults(&s99);
+		ok99 = ok99 && s99.max_players == 16 && !s99.coop_iron;
+		s99.max_players = 8;
+		s99.coop_iron = true;
+		std::string toml99 = oh2_config_serialize(s99);
+		ok99 = ok99 && toml99.find("max_players = 8") != std::string::npos;
+		ok99 = ok99 && toml99.find("coop_iron = true") != std::string::npos;
+		oh2_config_defaults(&p99);
+		ok99 = ok99 && oh2_config_parse_string(toml99.c_str(), &p99);
+		ok99 = ok99 && p99.max_players == 8 && p99.coop_iron;
+		oh2_user_settings clamp99;
+		oh2_config_defaults(&clamp99);
+		ok99 = ok99 && oh2_config_parse_string("[network]\nmax_players = 99\n", &clamp99) && clamp99.max_players == 16;
+		ok99 = ok99 && oh2_config_parse_string("[network]\nmax_players = 1\n", &clamp99) && clamp99.max_players == 2;
+		ok99 = ok99 && oh2_launcher_apply_preset("stock_xbox", &p99) && p99.max_players == 16 && !p99.coop_iron;
+
+#if defined(_WIN32)
+		/* 3. 4-peer simultaneous authenticated join + snapshot fan-out */
+		oh2_mp_server_reset();
+		oh2_mp_server_set_require_join_token(true);
+		for (int pi = 0; pi < 4; pi++)
+		{
+			sockaddr_in addr = {};
+			addr.sin_family = AF_INET;
+			addr.sin_addr.S_un.S_addr = htonl(0x0A000101u + (uint32_t)pi);
+			addr.sin_port = htons((uint16_t)(52000 + pi));
+			uint64_t tok = oh2_mp_server_issue_join_token(addr.sin_addr.S_un.S_addr);
+			ok99 = ok99 && tok != 0ULL;
+			oh2_mp_join_auth ja = { 0x40000001u + (uint32_t)pi, tok };
+			std::vector<uint8_t> jp;
+			ok99 = ok99 && oh2_mp_encode_join_auth(1u, &ja, &jp);
+			oh2_mp_server_handle_packet((uintptr_t)INVALID_SOCKET, &addr, sizeof(addr), jp.data(), (int)jp.size());
+			oh2_mp_player_state pst = {};
+			pst.peer_id = ja.peer_id;
+			pst.health = 100.0f; pst.shield = 100.0f;
+			pst.action_bits = k_mp_action_alive;
+			pst.pos[0] = (float)pi * 2.0f;
+			snprintf(pst.name, sizeof(pst.name), "Coop%d", pi);
+			std::vector<uint8_t> pp;
+			ok99 = ok99 && oh2_mp_encode_player_input(2u, &pst, &pp);
+			oh2_mp_server_handle_packet((uintptr_t)INVALID_SOCKET, &addr, sizeof(addr), pp.data(), (int)pp.size());
+		}
+		oh2_mp_sync_stats st99 = {};
+		oh2_mp_server_get_stats(&st99);
+		ok99 = ok99 && st99.active_peers == 4 && st99.packets_rejected == 0;
+#endif
+		CHECK(ok99);
+	}
+	printf("  v0660_mp_and_coop_8p: %s\n", ok99 ? "PASS" : "FAIL");
+
+	ok = ok && ok2 && ok3 && ok4 && ok5 && ok6 && ok7 && ok8 && ok9 && ok10 && ok11 && ok12 && ok13 && ok14 && ok15 && ok16 && ok17 && ok18 && ok19 && ok20 && ok21 && ok22 && ok23 && ok24 && ok25 && ok26 && ok27 && ok28 && ok29 && ok30 && ok31 && ok32 && ok33 && ok34 && ok35 && ok36 && ok37 && ok38 && ok39 && ok40 && ok41 && ok42 && ok43 && ok44 && ok45 && ok46 && ok47 && ok48 && ok49 && ok50 && ok51 && ok52 && ok53 && ok54 && ok55 && ok56 && ok57 && ok58 && ok59 && ok60 && ok61 && ok62 && ok63 && ok64 && ok65 && ok66 && ok67 && ok68 && ok69 && ok70 && ok71 && ok72 && ok73 && ok74 && ok75 && ok76 && ok77 && ok78 && ok79 && ok80 && ok81 && ok82 && ok83 && ok84 && ok85 && ok86 && ok87 && ok88 && ok89 && ok90 && ok91 && ok92 && ok93 && ok94 && ok95 && ok96 && ok97 && ok98 && ok99;
 
 	printf("Result: %d/%d checks passed (%d failed)\n",
 		g_tests_run - g_tests_failed, g_tests_run, g_tests_failed);

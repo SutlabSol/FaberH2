@@ -34,12 +34,14 @@
 #include "memory/data.h"
 #include "math/function_definitions.h"
 #include "math/real_math.h"
+#include "models/model_definitions.h"
 #include "models/model_skinning.h"
 #include "models/models.h"
 #include "models/render_model_definitions.h"
 #include "networking/network_utilities.h"
 #include "objects/light_definitions.h"
 #include "objects/lights.h"
+#include "objects/object_definitions.h"
 #include "objects/objects.h"
 #include "objects/widgets/liquid.h"
 #include "objects/widgets/widgets.h"
@@ -7231,13 +7233,38 @@ static void submit_3d_scene(void)
 		}
 	}
 
-	/* 4) Interpolated remote multiplayer Spartans (M8 UDP sync) */
-	if (oh2_mp_client_is_active())
+	/* 4) Interpolated remote multiplayer Spartans (OH2S UDP sync; suppressed when native TU1.5 remote players are active) */
+	struct s_remote_nameplate { float sx, sy, r, g, b; char name[32]; };
+	static std::vector<s_remote_nameplate> s_remote_nameplates;
+	s_remote_nameplates.clear();
+	if (oh2_mp_client_is_active() && !oh2_native_session_has_remote_players())
 	{
 		std::vector<oh2_mp_player_state> remotes;
 		oh2_mp_client_get_remote_players(&remotes);
 		if (!remotes.empty())
 		{
+			/* Resolve local player's biped render_model_definition for authentic Halo 2 Spartan geometry. */
+			render_model_definition const *biped_rm = NULL;
+			if (player_data != NULL)
+			{
+				c_data_iterator<player_datum> pit;
+				pit.begin(player_data);
+				while (pit.next())
+				{
+					player_datum const *pd = pit.get_datum();
+					if (!pd || pd->unit_index == NONE) continue;
+					object_datum const *obj = object_try_and_get(pd->unit_index);
+					if (!obj || obj->definition_index == NONE) continue;
+					object_definition const *odev = object_definition_get(obj->definition_index);
+					if (!odev || odev->object.model.index == NONE) continue;
+					s_model_definition const *mdef = (s_model_definition const *)safe_tag_get(MODEL_DEFINITION_TAG, odev->object.model.index);
+					if (!mdef || mdef->render_model.index == NONE) continue;
+					biped_rm = (render_model_definition const *)safe_tag_get(RENDER_MODEL_DEFINITION_TAG, mdef->render_model.index);
+					if (biped_rm && biped_rm->sections.count > 0) break;
+					biped_rm = NULL;
+				}
+			}
+
 			auto append_box = [&](std::vector<vk_world_vertex> &vs, std::vector<uint32_t> &is,
 				float cx, float cy, float cz, float hx, float hy, float hz, float cyaw, float syaw, float cr, float cg, float cb)
 			{
@@ -7281,21 +7308,104 @@ static void submit_3d_scene(void)
 				float cg = (rs.team == 0) ? 0.25f : 0.48f;
 				float cb = (rs.team == 0) ? 0.22f : 0.90f;
 				float cy = cosf(rs.yaw), sy = sinf(rs.yaw);
-				g_world_vert_scratch.clear();
-				g_world_idx_scratch.clear();
-				append_box(g_world_vert_scratch, g_world_idx_scratch, rs.pos[0], rs.pos[1], rs.pos[2] + 0.36f, 0.14f, 0.14f, 0.26f, cy, sy, cr, cg, cb);
-				append_box(g_world_vert_scratch, g_world_idx_scratch, rs.pos[0], rs.pos[1], rs.pos[2] + 0.62f, 0.11f, 0.11f, 0.11f, cy, sy, cr * 0.9f, cg * 0.9f, cb * 0.9f);
-				append_box(g_world_vert_scratch, g_world_idx_scratch, rs.pos[0] + cy * 0.10f, rs.pos[1] + sy * 0.10f, rs.pos[2] + 0.62f, 0.04f, 0.08f, 0.04f, cy, sy, 0.95f, 0.72f, 0.15f);
-				append_box(g_world_vert_scratch, g_world_idx_scratch, rs.pos[0], rs.pos[1], rs.pos[2] + 0.08f, 0.11f, 0.12f, 0.14f, cy, sy, cr * 0.75f, cg * 0.75f, cb * 0.75f);
-				vk_world_draw_params dp = base;
-				dp.pipeline_mode = VK_WORLD_OPAQUE;
-				dp.flags = VK_WFLAG_USE_VERTEX_LIGHT;
-				dp.base_uv_scale[0] = dp.base_uv_scale[1] = 1.0f;
-				dp.detail_scales[0] = dp.detail_scales[1] = dp.detail_scales[2] = dp.detail_scales[3] = 1.0f;
-				dp.bump_illum_scales[0] = dp.bump_illum_scales[1] = dp.bump_illum_scales[2] = dp.bump_illum_scales[3] = 1.0f;
-				dp.emissive_color[3] = 1.25f;
-				vk_renderer_submit_3d_mesh(&dp, g_world_vert_scratch.data(), (uint32_t)g_world_vert_scratch.size(),
-					g_world_idx_scratch.data(), (uint32_t)g_world_idx_scratch.size());
+				float dx = rs.pos[0] - base.camera_pos[0];
+				float dy = rs.pos[1] - base.camera_pos[1];
+				float dz = rs.pos[2] - base.camera_pos[2];
+				float dist_sq = dx * dx + dy * dy + dz * dz;
+
+				bool drew_real_biped = false;
+				if (biped_rm != NULL && biped_rm->regions.count > 0)
+				{
+					real_matrix4x3 rxform = {};
+					rxform.scale = 1.0f;
+					rxform.matrix3x3.forward.i = cy; rxform.matrix3x3.forward.j = sy; rxform.matrix3x3.forward.k = 0.0f;
+					rxform.matrix3x3.left.i = -sy;   rxform.matrix3x3.left.j = cy;    rxform.matrix3x3.left.k = 0.0f;
+					rxform.matrix3x3.up.i = 0.0f;    rxform.matrix3x3.up.j = 0.0f;    rxform.matrix3x3.up.k = 1.0f;
+					rxform.position.x = rs.pos[0];
+					rxform.position.y = rs.pos[1];
+					rxform.position.z = rs.pos[2];
+					geometry_compression_info const *bcomp = (biped_rm->compression_info.count > 0)
+						? TAG_BLOCK_GET_ELEMENT(&biped_rm->compression_info, 0, geometry_compression_info) : NULL;
+					int lod = (dist_sq > 400.0f) ? 2 : 0; /* LOD2 beyond 20 WU */
+					vk_world_draw_params rdp = base;
+					rdp.tint[0] = cr; rdp.tint[1] = cg; rdp.tint[2] = cb; rdp.tint[3] = 1.0f;
+					for (long rgi = 0; rgi < biped_rm->regions.count; rgi++)
+					{
+						render_model_region const *reg = TAG_BLOCK_GET_ELEMENT(&biped_rm->regions, rgi, render_model_region);
+						if (!reg || reg->permutations.count <= 0) continue;
+						render_model_permutation const *perm = TAG_BLOCK_GET_ELEMENT(&reg->permutations, 0, render_model_permutation);
+						if (!perm) continue;
+						short sidx = perm->section_indices[lod];
+						if (sidx < 0 || sidx >= biped_rm->sections.count) sidx = perm->section_indices[0];
+						if (sidx < 0 || sidx >= biped_rm->sections.count) continue;
+						render_model_section *rsec = TAG_BLOCK_GET_ELEMENT(&biped_rm->sections, sidx, render_model_section);
+						if (!rsec || !geometry_cache_block_load(&rsec->block_info) || rsec->section_data.count <= 0) continue;
+						render_model_section_data const *sdata = TAG_BLOCK_GET_ELEMENT(&rsec->section_data, 0, render_model_section_data);
+						if (!sdata) continue;
+						bool hvl = false, hid = false;
+						if (unpack_geometry_section_vertices(&sdata->section, &rsec->section_info, bcomp, &rxform, NULL, NONE, 0, NULL, 0, NULL, 0, NULL, NULL, hvl, hid, g_world_vert_scratch))
+						{
+							submit_geometry_section_parts(&sdata->section, &biped_rm->materials, rdp, false, true, 0, hvl, hid, 255);
+							drew_real_biped = true;
+						}
+					}
+				}
+
+				if (!drew_real_biped)
+				{
+					g_world_vert_scratch.clear();
+					g_world_idx_scratch.clear();
+					append_box(g_world_vert_scratch, g_world_idx_scratch, rs.pos[0], rs.pos[1], rs.pos[2] + 0.36f, 0.14f, 0.14f, 0.26f, cy, sy, cr, cg, cb);
+					append_box(g_world_vert_scratch, g_world_idx_scratch, rs.pos[0], rs.pos[1], rs.pos[2] + 0.62f, 0.11f, 0.11f, 0.11f, cy, sy, cr * 0.9f, cg * 0.9f, cb * 0.9f);
+					append_box(g_world_vert_scratch, g_world_idx_scratch, rs.pos[0] + cy * 0.10f, rs.pos[1] + sy * 0.10f, rs.pos[2] + 0.62f, 0.04f, 0.08f, 0.04f, cy, sy, 0.95f, 0.72f, 0.15f);
+					append_box(g_world_vert_scratch, g_world_idx_scratch, rs.pos[0], rs.pos[1], rs.pos[2] + 0.08f, 0.11f, 0.12f, 0.14f, cy, sy, cr * 0.75f, cg * 0.75f, cb * 0.75f);
+					vk_world_draw_params dp = base;
+					dp.pipeline_mode = VK_WORLD_OPAQUE;
+					dp.flags = VK_WFLAG_USE_VERTEX_LIGHT;
+					dp.base_uv_scale[0] = dp.base_uv_scale[1] = 1.0f;
+					dp.detail_scales[0] = dp.detail_scales[1] = dp.detail_scales[2] = dp.detail_scales[3] = 1.0f;
+					dp.bump_illum_scales[0] = dp.bump_illum_scales[1] = dp.bump_illum_scales[2] = dp.bump_illum_scales[3] = 1.0f;
+					dp.emissive_color[3] = 1.25f;
+					vk_renderer_submit_3d_mesh(&dp, g_world_vert_scratch.data(), (uint32_t)g_world_vert_scratch.size(),
+						g_world_idx_scratch.data(), (uint32_t)g_world_idx_scratch.size());
+				}
+
+				/* Queue distance-culled 2D gamertag nameplate (<= 45 WU) */
+				if (dist_sq <= 2025.0f && rs.name[0])
+				{
+					float wx = rs.pos[0], wy = rs.pos[1], wz = rs.pos[2] + 0.88f;
+					float const *m = base.view_proj;
+					float cx = m[0] * wx + m[4] * wy + m[8] * wz + m[12];
+					float cy2 = m[1] * wx + m[5] * wy + m[9] * wz + m[13];
+					float cw = m[3] * wx + m[7] * wy + m[11] * wz + m[15];
+					if (cw > 0.1f)
+					{
+						float nx = cx / cw, ny = cy2 / cw;
+						if (nx >= -1.0f && nx <= 1.0f && ny >= -1.0f && ny <= 1.0f)
+						{
+							uint32_t ww = 1280, wh = 720;
+							vk_renderer_get_window_size(&ww, &wh);
+							s_remote_nameplate np = {};
+							np.sx = (nx * 0.5f + 0.5f) * (float)ww;
+							np.sy = (0.5f - ny * 0.5f) * (float)wh;
+							np.r = cr; np.g = cg; np.b = cb;
+							_snprintf_s(np.name, sizeof(np.name), _TRUNCATE, "%s", rs.name);
+							s_remote_nameplates.push_back(np);
+						}
+					}
+				}
+			}
+			if (!s_remote_nameplates.empty() && vk_renderer_is_initialized())
+			{
+				uint32_t ww = 1280, wh = 720;
+				vk_renderer_get_window_size(&ww, &wh);
+				for (size_t ni = 0; ni < s_remote_nameplates.size() && ni < 24; ni++)
+				{
+					s_remote_nameplate const &np = s_remote_nameplates[ni];
+					float tw = (float)strlen(np.name) * 6.5f;
+					oh2_overlay_draw_text((float)ww, (float)wh, np.sx - tw * 0.5f + 1.0f, np.sy + 1.0f, 1.25f, np.name, 0.0f, 0.0f, 0.0f, 0.85f);
+					oh2_overlay_draw_text((float)ww, (float)wh, np.sx - tw * 0.5f, np.sy, 1.25f, np.name, np.r, np.g, np.b, 0.98f);
+				}
 			}
 		}
 	}

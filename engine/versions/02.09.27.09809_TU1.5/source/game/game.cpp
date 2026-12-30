@@ -770,7 +770,13 @@ bool game_options_verify(game_options const *options)
 				valid = valid && options->campaign_difficulty >= 0 && options->campaign_difficulty < k_campaign_difficulty_levels_count;
 				if (options->campaign_is_cooperative)
 				{
+#ifdef OPENH2_NATIVE
+					/* port: allow 1 local player + remote peers up to 8 total in online Campaign Co-op outside --xbox-authentic */
+					bool authentic = (port_get_config() && port_get_config()->xbox_authentic);
+					valid = valid && (authentic ? (player_count > 1 && player_count <= 2) : (player_count >= 1 && player_count <= 8));
+#else
 					valid = valid && player_count > 1 && player_count <= 2;
+#endif
 				}
 				else
 				{
@@ -982,7 +988,11 @@ void game_options_setup_default_players(long player_count, game_options *options
 	qsort(desired_controllers, NUMBEROF(desired_controllers), sizeof(desired_controllers[0]), sort_controllers_ascending);
 	csmemset(options->players, 0, sizeof(options->players));
 
+#ifdef OPENH2_NATIVE
+	for (player_index = 0; player_index < max_player_count; player_index++)
+#else
 	for (player_index = 0; player_index < player_count; player_index++)
+#endif
 	{
 		e_controller_index controller_index = desired_controllers[player_index];
 		game_player_options *player_options = &options->players[player_index];
@@ -1236,6 +1246,14 @@ long game_tick_rate_get(void)
 
 bool game_coop_allow_respawn(void)
 {
+#ifdef OPENH2_NATIVE
+	/* port: FaberH2 Co-op defaults to safe-teammate respawn on all difficulties unless --coop-iron or Iron skull is set; --xbox-authentic keeps stock 2004 rules. */
+	port_config const *pcfg = port_get_config();
+	if (!pcfg || !pcfg->xbox_authentic)
+	{
+		return !ice_cream_flavor_available(_ice_cream_flavor_iron) && !(pcfg && pcfg->coop_iron);
+	}
+#endif
 	return !ice_cream_flavor_available(_ice_cream_flavor_iron) && game_difficulty_level_get() != _campaign_difficulty_level_impossible;
 }
 
