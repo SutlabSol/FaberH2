@@ -11,11 +11,13 @@
  */
 enum
 {
-	k_mp_sync_proto_version = 1,
-	k_mp_sync_max_players   = 16,
-	k_mp_sync_name_len      = 16,
-	k_mp_sync_peer_timeout_ms = 10000,
-	k_mp_sync_snapshot_hz   = 30,
+	k_mp_sync_proto_version      = 1,
+	k_mp_sync_max_players        = 16,
+	k_mp_sync_max_peers_per_ip   = 4,
+	k_mp_sync_join_token_ttl_ms  = 15000,
+	k_mp_sync_name_len           = 16,
+	k_mp_sync_peer_timeout_ms    = 10000,
+	k_mp_sync_snapshot_hz        = 30,
 
 	k_mp_pkt_player_input   = 0x10,
 	k_mp_pkt_world_snapshot = 0x11,
@@ -24,11 +26,14 @@ enum
 	k_mp_pkt_disconnect     = 0x14,
 	k_mp_pkt_keepalive      = 0x15,
 	k_mp_pkt_text_chat      = 0x16, /* port: halo07 native in-game text chat */
+	k_mp_pkt_join_auth      = 0x17, /* port: v0.64.3 authenticated OH2S join token */
 
-	k_mp_text_chat_max_len  = 128,
-	k_mp_chat_channel_all   = 0,
-	k_mp_chat_channel_team  = 1,
-	k_mp_chat_channel_sys   = 2
+	k_mp_text_chat_max_len      = 128,
+	k_mp_chat_window_ms         = 3000,
+	k_mp_chat_max_in_window     = 4,
+	k_mp_chat_channel_all       = 0,
+	k_mp_chat_channel_team      = 1,
+	k_mp_chat_channel_sys       = 2
 };
 
 enum
@@ -107,6 +112,13 @@ struct oh2_mp_text_chat_event
 };
 static_assert(sizeof(oh2_mp_text_chat_event) == 161, "oh2_mp_text_chat_event must be 161 bytes");
 
+struct oh2_mp_join_auth
+{
+	uint32_t peer_id;
+	uint64_t join_token;
+};
+static_assert(sizeof(oh2_mp_join_auth) == 12, "oh2_mp_join_auth must be 12 bytes");
+
 #pragma pack(pop)
 
 struct oh2_mp_sync_stats
@@ -135,11 +147,30 @@ bool oh2_mp_decode_kill_event(uint8_t const *buf, size_t len, uint32_t *out_seq,
 bool oh2_mp_encode_text_chat(uint32_t seq, oh2_mp_text_chat_event const *ev, std::vector<uint8_t> *out);
 bool oh2_mp_decode_text_chat(uint8_t const *buf, size_t len, uint32_t *out_seq, oh2_mp_text_chat_event *out_ev);
 
+bool oh2_mp_encode_join_auth(uint32_t seq, oh2_mp_join_auth const *auth, std::vector<uint8_t> *out);
+bool oh2_mp_decode_join_auth(uint8_t const *buf, size_t len, uint32_t *out_seq, oh2_mp_join_auth *out_auth);
+
+bool oh2_mp_validate_hit_event(
+	oh2_mp_player_state const *attacker,
+	oh2_mp_player_state const *victim,
+	oh2_mp_hit_event const *ev,
+	uint32_t ms_since_last_hit,
+	float *out_clamped_damage);
+
+bool oh2_mp_validate_movement_delta(
+	oh2_mp_player_state const *prev_st,
+	oh2_mp_player_state const *next_st,
+	uint32_t dt_ms,
+	uint32_t ms_since_last_teleport,
+	bool *out_was_teleport);
+
 bool oh2_mp_encode_simple(uint8_t type, uint32_t seq, uint32_t peer_id, std::vector<uint8_t> *out);
 bool oh2_mp_is_sync_packet(uint8_t const *buf, size_t len);
 
 /* ---------- Dedicated server integration (reuses master_browser UDP socket) */
 void oh2_mp_server_reset(void);
+void oh2_mp_server_set_require_join_token(bool require);
+uint64_t oh2_mp_server_issue_join_token(uint32_t ipv4_net, uint32_t ttl_ms = k_mp_sync_join_token_ttl_ms);
 void oh2_mp_server_handle_packet(uintptr_t udp_sock, void const *from_sockaddr, int from_len, uint8_t const *buf, int len);
 void oh2_mp_server_tick(uintptr_t udp_sock);
 int  oh2_mp_server_peer_count(void);
@@ -147,7 +178,7 @@ void oh2_mp_server_get_stats(oh2_mp_sync_stats *out);
 void oh2_mp_server_shutdown(void);
 
 /* ---------- Client session lifecycle */
-bool oh2_mp_client_start(char const *address_port, char const *player_name);
+bool oh2_mp_client_start(char const *address_port, char const *player_name, uint64_t join_token = 0);
 void oh2_mp_client_tick(void);
 void oh2_mp_client_shutdown(void);
 bool oh2_mp_client_is_active(void);

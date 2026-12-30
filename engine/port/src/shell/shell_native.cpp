@@ -828,14 +828,17 @@ static int run_list_servers(char const *master_url, char const *master_key)
 	return 0;
 }
 
-static bool run_connect_udp(port_config *cfg)
+static bool run_connect_udp(port_config *cfg, uint64_t *out_sync_token)
 {
+	if (out_sync_token) *out_sync_token = 0;
 	oh2_join_result jr;
-	if (!oh2_client_connect_udp(cfg->connect_address, "Spartan", &jr))
+	char const *pname = (cfg->player_name[0]) ? cfg->player_name : "Spartan";
+	if (!oh2_client_connect_udp(cfg->connect_address, pname, &jr))
 	{
 		port_log("client: connect failed (%s)", jr.error.c_str());
 		return false;
 	}
+	if (out_sync_token) *out_sync_token = jr.sync_token;
 	if (!cfg->initial_map[0] && !jr.map.empty() && is_safe_map_or_variant_name(jr.map))
 	{
 		_snprintf_s(cfg->initial_map, sizeof(cfg->initial_map), _TRUNCATE, "%s", jr.map.c_str());
@@ -1602,12 +1605,13 @@ int port_main(int argc, char **argv)
 
 	if (g_port_cfg.connect_address[0])
 	{
-		if (!run_connect_udp(&g_port_cfg))
+		uint64_t sync_token = 0;
+		if (!run_connect_udp(&g_port_cfg, &sync_token))
 		{
 			oh2_ares_client_shutdown();
 			return 1;
 		}
-		oh2_mp_client_start(g_port_cfg.connect_address, g_port_cfg.player_name[0] ? g_port_cfg.player_name : "Spartan");
+		oh2_mp_client_start(g_port_cfg.connect_address, g_port_cfg.player_name[0] ? g_port_cfg.player_name : "Spartan", sync_token);
 	}
 
 	if (g_port_cfg.show_browser)

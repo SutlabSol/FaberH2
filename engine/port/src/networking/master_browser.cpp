@@ -458,6 +458,9 @@ struct s_dedicated_state
 	int probes_answered = 0;
 	int pings_answered = 0;
 	int joins_accepted = 0;
+	oh2_udp_rate_limiter rl_probe = {};
+	oh2_udp_rate_limiter rl_ping = {};
+	oh2_udp_rate_limiter rl_join = {};
 };
 
 static s_dedicated_state g_ded;
@@ -628,6 +631,7 @@ bool oh2_dedicated_start(void)
 	g_ded.active = true;
 	g_ded.native_tu15_started = false;
 	oh2_mp_server_reset();
+	oh2_mp_server_set_require_join_token(true);
 
 	port_log("dedicated: listening UDP on port %u (game_port=%u, operator_key_id=%s, host_key_id=%s, server_id=%s)",
 		(unsigned)g_ded.port, (unsigned)(g_ded.port + 1), g_ded.op_key_id, g_ded.host_key_id, g_ded.server_id);
@@ -682,6 +686,10 @@ void oh2_dedicated_tick(void)
 		/* 1. OpenCE Master UDP Probe: "OPCE-PROBE"(10) | 0x01 | master_key_id(8) | nonce(16) = 35B */
 		if (n == 35 && memcmp(buf, "OPCE-PROBE", 10) == 0 && buf[10] == 1)
 		{
+			if (!oh2_udp_rate_allow(&g_ded.rl_probe, from.sin_addr.S_un.S_addr, (uint32_t)GetTickCount(), 4u, 20u, 1000u))
+			{
+				continue;
+			}
 			uint8_t const *mkid = buf + 11;
 			uint8_t mkid_expected[8] = {};
 			if (!g_ded.master_ready || !oh2_hex_decode(g_ded.master_key_id, mkid_expected, 8) ||
@@ -707,15 +715,17 @@ void oh2_dedicated_tick(void)
 			g_ded.probes_answered++;
 			port_log("dedicated: answered OPCE-PROBE from %s:%u (total=%d)", ip_str, (unsigned)ntohs(from.sin_port), g_ded.probes_answered);
 		}
-		/* 2. Client Ping: "OH2-PING"(8) | nonce(8) */
+		/* 2. Client Ping: "OH2-PING"(8) | nonce(8) — never expose TU1.5 session_id/session_key here */
 		else if (n >= 16 && memcmp(buf, "OH2-PING", 8) == 0)
 		{
-			uint8_t tu_sid[8] = {};
-			uint8_t tu_skey[16] = {};
+			if (!oh2_udp_rate_allow(&g_ded.rl_ping, from.sin_addr.S_un.S_addr, (uint32_t)GetTickCount(), 4u, 40u, 1000u))
+			{
+				continue;
+			}
 			uint16_t tu_port = (uint16_t)(g_ded.port + 1);
 			bool has_tu15 = false;
 #if !defined(OPENH2_UNIT_TEST)
-			has_tu15 = oh2_native_session_get_info(tu_sid, tu_skey, &tu_port);
+			has_tu15 = oh2_native_session_get_info(nullptr, nullptr, &tu_port);
 #endif
 			std::string json = "{";
 			json += "\"name\":" + json_escape(srv_name);
@@ -727,11 +737,6 @@ void oh2_dedicated_tick(void)
 			json += ",\"dedicated\":true";
 			json += ",\"game_port\":" + std::to_string(tu_port);
 			json += ",\"native_tu15\":" + std::string(has_tu15 ? "true" : "false");
-			if (has_tu15)
-			{
-				json += ",\"session_id\":" + json_escape(oh2_hex_encode(tu_sid, 8));
-				json += ",\"session_key\":" + json_escape(oh2_hex_encode(tu_skey, 16));
-			}
 			json += "}";
 			dedicated_send_signed_reply(g_ded.udp_sock, &from, from_len, "OH2-PONG", buf + 8, json);
 			g_ded.pings_answered++;
@@ -739,15 +744,17 @@ void oh2_dedicated_tick(void)
 		/* 3. Client Join: "OH2-JOIN"(8) | nonce(8) | player_name... */
 		else if (n >= 16 && memcmp(buf, "OH2-JOIN", 8) == 0)
 		{
-			static DWORD s_last_join_ms = 0;
-			static uint32_t s_last_join_ip = 0;
-			DWORD now_ms = GetTickCount();
-			if (from.sin_addr.S_un.S_addr == s_last_join_ip && (now_ms - s_last_join_ms) < 250u)
+			if (!oh2_udp_rate_allow(&g_ded.rl_join, from.sin_addr.S_un.S_addr, (uint32_t)GetTickCount(), 2u, 20u, 1000u))
 			{
 				continue;
 			}
-			s_last_join_ip = from.sin_addr.S_un.S_addr;
-			s_last_join_ms = now_ms;
+			uint64_t sync_token = oh2_mp_server_issue_join_token(from.sin_addr.S_un.S_addr);
+			if (sync_token == 0)
+			{
+				continue;
+			}
+			uint8_t stok_be[8];
+			for (int k = 0; k < 8; k++) stok_be[k] = (uint8_t)((sync_token >> (56 - k * 8)) & 0xFFu);
 			std::string pname = (n > 16) ? sanitize_ascii((char const *)(buf + 16), (size_t)std::min(n - 16, 32)) : "Spartan";
 			if (pname.size() > (size_t)(n - 16)) pname.resize((size_t)(n - 16));
 			int cur_players = oh2_mp_server_peer_count();
@@ -767,6 +774,7 @@ void oh2_dedicated_tick(void)
 			json += ",\"map\":" + json_escape(map_name);
 			json += ",\"variant\":" + json_escape(variant);
 			json += ",\"game_port\":" + std::to_string(tu_port);
+			json += ",\"sync_token\":" + json_escape(oh2_hex_encode(stok_be, 8));
 			json += ",\"native_tu15\":" + std::string(has_tu15 ? "true" : "false");
 			if (has_tu15)
 			{
@@ -1116,15 +1124,39 @@ bool oh2_client_connect_udp(char const *address_port, char const *player_name, o
 
 	if (out)
 	{
+		std::string map_str = jack_json.get("map") ? jack_json.get("map")->as_str("") : "";
+		if (!map_str.empty() && !oh2_net_is_safe_map_name(map_str.c_str()))
+		{
+			out->ok = false;
+			out->error = "unsafe map name in OH2-JOIN-ACK";
+			return false;
+		}
+		std::string var_str = jack_json.get("variant") ? jack_json.get("variant")->as_str("slayer") : "slayer";
+		if (!oh2_net_is_safe_variant_name(var_str.c_str()))
+		{
+			var_str = "slayer";
+		}
+
 		out->ok = true;
 		out->rtt_ms = rtt_ms;
 		out->game_port = (uint16_t)(jack_json.get("game_port") ? jack_json.get("game_port")->as_int(port + 1) : port + 1);
-		out->map = jack_json.get("map") ? jack_json.get("map")->as_str("") : "";
-		out->variant = jack_json.get("variant") ? jack_json.get("variant")->as_str("slayer") : "slayer";
+		out->map = map_str;
+		out->variant = var_str;
 		out->server_name = jack_json.get("name") ? jack_json.get("name")->as_str("") : "";
 		out->host_key_id = hkid;
 		out->players = jack_json.get("players") ? jack_json.get("players")->as_int(1) : 1;
 		out->max_players = jack_json.get("max_players") ? jack_json.get("max_players")->as_int(16) : 16;
+		out->sync_token = 0;
+		if (jack_json.get("sync_token"))
+		{
+			uint8_t stok_be[8] = {};
+			if (oh2_hex_decode(jack_json.get("sync_token")->as_str(""), stok_be, 8))
+			{
+				uint64_t tok = 0;
+				for (int k = 0; k < 8; k++) tok = (tok << 8) | (uint64_t)stok_be[k];
+				out->sync_token = tok;
+			}
+		}
 		out->native_tu15 = false;
 		if (jack_json.get("native_tu15") && jack_json.get("native_tu15")->as_bool())
 		{
@@ -1166,6 +1198,8 @@ struct s_listen_host_state
 	std::string map_name;
 	std::string variant_name;
 	std::string server_name;
+	oh2_udp_rate_limiter rl_ping = {};
+	oh2_udp_rate_limiter rl_join = {};
 };
 
 static s_listen_host_state g_listen_host;
@@ -1256,12 +1290,21 @@ void oh2_listen_host_tick(void)
 		if (n >= 16 && (memcmp(buf, "OH2-PING", 8) == 0 || memcmp(buf, "OH2-JOIN", 8) == 0))
 		{
 			bool is_join = (memcmp(buf, "OH2-JOIN", 8) == 0);
+			uint32_t now_ms = (uint32_t)GetTickCount();
+			if (is_join)
+			{
+				if (!oh2_udp_rate_allow(&g_listen_host.rl_join, from.sin_addr.S_un.S_addr, now_ms, 2u, 20u, 1000u)) continue;
+			}
+			else
+			{
+				if (!oh2_udp_rate_allow(&g_listen_host.rl_ping, from.sin_addr.S_un.S_addr, now_ms, 4u, 40u, 1000u)) continue;
+			}
 			uint8_t tu_sid[8] = {};
 			uint8_t tu_skey[16] = {};
 			uint16_t tu_port = 1000;
 			bool has_tu15 = false;
 #if !defined(OPENH2_UNIT_TEST)
-			has_tu15 = oh2_native_session_get_info(tu_sid, tu_skey, &tu_port);
+			has_tu15 = oh2_native_session_get_info(is_join ? tu_sid : nullptr, is_join ? tu_skey : nullptr, &tu_port);
 #endif
 			std::string json = is_join ? "{\"ok\":true" : "{";
 			if (is_join) json += ",\"name\":" + json_escape(g_listen_host.server_name);
@@ -1274,7 +1317,7 @@ void oh2_listen_host_tick(void)
 			json += (mcc_content_is_active() && oh2_map_source_get() == k_oh2_map_source_mcc) ? "\"mcc\"" : "\"xbox\"";
 			json += ",\"game_port\":" + std::to_string(tu_port);
 			json += ",\"native_tu15\":" + std::string(has_tu15 ? "true" : "false");
-			if (has_tu15)
+			if (is_join && has_tu15)
 			{
 				json += ",\"session_id\":" + json_escape(oh2_hex_encode(tu_sid, 8));
 				json += ",\"session_key\":" + json_escape(oh2_hex_encode(tu_skey, 16));
@@ -2424,7 +2467,7 @@ static void launch_joined_match(oh2_join_result const &jr, char const *addr)
 
 	if (addr && addr[0])
 	{
-		oh2_mp_client_start(addr, pname);
+		oh2_mp_client_start(addr, pname, jr.sync_token);
 	}
 	if (!jr.map.empty())
 	{

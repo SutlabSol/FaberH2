@@ -92,8 +92,106 @@ struct oh2_join_result
 	bool native_tu15;
 	uint8_t session_id[8];
 	uint8_t session_key[16];
+	uint64_t sync_token;
 	std::string error;
 };
+
+/* Pure network-boundary name allowlists & bounded UDP rate limiter (zero heap allocation). */
+static inline bool oh2_net_is_safe_map_name(char const *s)
+{
+	if (!s || !s[0]) return false;
+	size_t n = 0;
+	for (; s[n]; n++)
+	{
+		if (n >= 32) return false;
+		unsigned char c = (unsigned char)s[n];
+		if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+			  (c >= '0' && c <= '9') || c == '_' || c == '-'))
+			return false;
+	}
+	return n > 0;
+}
+
+static inline bool oh2_net_is_safe_variant_name(char const *s)
+{
+	if (!s || !s[0] || s[0] == '.' || s[0] == ' ') return false;
+	size_t n = 0;
+	for (; s[n]; n++)
+	{
+		if (n >= 32) return false;
+		unsigned char c = (unsigned char)s[n];
+		if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+			  (c >= '0' && c <= '9') || c == '_' || c == '-' || c == ' '))
+			return false;
+	}
+	return n > 0;
+}
+
+struct oh2_udp_rate_slot
+{
+	uint32_t ip;
+	uint32_t window_start_ms;
+	uint32_t count;
+};
+
+struct oh2_udp_rate_limiter
+{
+	uint32_t global_window_start_ms;
+	uint32_t global_count;
+	oh2_udp_rate_slot slots[32];
+};
+
+static inline bool oh2_udp_rate_allow(
+	oh2_udp_rate_limiter *rl,
+	uint32_t ip,
+	uint32_t now_ms,
+	uint32_t per_ip_limit,
+	uint32_t global_limit,
+	uint32_t window_ms)
+{
+	if (!rl || window_ms == 0u || per_ip_limit == 0u || global_limit == 0u) return false;
+	if (rl->global_count == 0u || (uint32_t)(now_ms - rl->global_window_start_ms) >= window_ms)
+	{
+		rl->global_window_start_ms = now_ms;
+		rl->global_count = 0u;
+	}
+	if (rl->global_count >= global_limit) return false;
+
+	int match = -1;
+	int oldest = 0;
+	for (int i = 0; i < 32; i++)
+	{
+		if (rl->slots[i].count > 0u && rl->slots[i].ip == ip)
+		{
+			match = i;
+			break;
+		}
+		if (rl->slots[i].count == 0u ||
+			(uint32_t)(now_ms - rl->slots[i].window_start_ms) > (uint32_t)(now_ms - rl->slots[oldest].window_start_ms))
+		{
+			oldest = i;
+		}
+	}
+	if (match >= 0)
+	{
+		oh2_udp_rate_slot &sl = rl->slots[match];
+		if ((uint32_t)(now_ms - sl.window_start_ms) >= window_ms)
+		{
+			sl.window_start_ms = now_ms;
+			sl.count = 0u;
+		}
+		if (sl.count >= per_ip_limit) return false;
+		sl.count++;
+	}
+	else
+	{
+		rl->slots[oldest].ip = ip;
+		rl->slots[oldest].window_start_ms = now_ms;
+		rl->slots[oldest].count = 1u;
+	}
+	rl->global_count++;
+	return true;
+}
 
 /* Binary "HL" listing codec matching OpenCommunityEdition/opence-master-server */
 std::vector<uint8_t> oh2_listing_make(

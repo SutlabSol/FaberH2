@@ -6868,7 +6868,176 @@ int main(void)
 	}
 	printf("  v0642_mcc_sound_promo_and_ghost_rest: %s\n", ok96 ? "PASS" : "FAIL");
 
-	ok = ok && ok2 && ok3 && ok4 && ok5 && ok6 && ok7 && ok8 && ok9 && ok10 && ok11 && ok12 && ok13 && ok14 && ok15 && ok16 && ok17 && ok18 && ok19 && ok20 && ok21 && ok22 && ok23 && ok24 && ok25 && ok26 && ok27 && ok28 && ok29 && ok30 && ok31 && ok32 && ok33 && ok34 && ok35 && ok36 && ok37 && ok38 && ok39 && ok40 && ok41 && ok42 && ok43 && ok44 && ok45 && ok46 && ok47 && ok48 && ok49 && ok50 && ok51 && ok52 && ok53 && ok54 && ok55 && ok56 && ok57 && ok58 && ok59 && ok60 && ok61 && ok62 && ok63 && ok64 && ok65 && ok66 && ok67 && ok68 && ok69 && ok70 && ok71 && ok72 && ok73 && ok74 && ok75 && ok76 && ok77 && ok78 && ok79 && ok80 && ok81 && ok82 && ok83 && ok84 && ok85 && ok86 && ok87 && ok88 && ok89 && ok90 && ok91 && ok92 && ok93 && ok94 && ok95 && ok96;
+	/* v0.64.3: MP security hardening (#1 join tokens & IP cap, #2 hit validation, #3 UDP rate limiter,
+	 * #4 chat anti-flood & sys-channel block, #5 bounds & teleport limit, #7 map/variant allowlist) */
+	bool ok97 = true;
+	{
+		/* #1: join_auth codec round-trip & malformed rejection */
+		oh2_mp_join_auth ja_in = { 0x12345678u, 0xCAFEBABEDEADBEEFULL };
+		oh2_mp_join_auth ja_out = {};
+		std::vector<uint8_t> jp;
+		uint32_t jseq = 0;
+		ok97 = ok97 && oh2_mp_encode_join_auth(7u, &ja_in, &jp);
+		ok97 = ok97 && oh2_mp_decode_join_auth(jp.data(), jp.size(), &jseq, &ja_out);
+		ok97 = ok97 && jseq == 7u && ja_out.peer_id == ja_in.peer_id && ja_out.join_token == ja_in.join_token;
+		ok97 = ok97 && !oh2_mp_decode_join_auth(jp.data(), jp.size() - 1, &jseq, &ja_out);
+		oh2_mp_join_auth ja_bad = { 0x12345678u, 0ULL };
+		ok97 = ok97 && !oh2_mp_encode_join_auth(8u, &ja_bad, &jp);
+
+#if defined(_WIN32)
+		oh2_mp_server_reset();
+		oh2_mp_server_set_require_join_token(true);
+		sockaddr_in ip_a = {}, ip_b = {};
+		ip_a.sin_family = AF_INET; ip_a.sin_addr.S_un.S_addr = htonl(0x0A000001u); ip_a.sin_port = htons(50001);
+		ip_b.sin_family = AF_INET; ip_b.sin_addr.S_un.S_addr = htonl(0x0A000002u); ip_b.sin_port = htons(50002);
+
+		/* Unauthenticated player_input must be rejected when require_join_token == true */
+		oh2_mp_player_state pst = {};
+		pst.peer_id = 0xAA000001u;
+		pst.health = 100.0f; pst.shield = 100.0f;
+		pst.action_bits = k_mp_action_alive;
+		std::vector<uint8_t> pkt;
+		ok97 = ok97 && oh2_mp_encode_player_input(1u, &pst, &pkt);
+		oh2_mp_server_handle_packet((uintptr_t)INVALID_SOCKET, &ip_a, sizeof(ip_a), pkt.data(), (int)pkt.size());
+		ok97 = ok97 && oh2_mp_server_peer_count() == 0;
+
+		/* Issue token bound to ip_a; wrong IP (ip_b) must fail */
+		uint64_t tok1 = oh2_mp_server_issue_join_token(ip_a.sin_addr.S_un.S_addr);
+		ok97 = ok97 && tok1 != 0ULL;
+		oh2_mp_join_auth ja_auth = { 0xAA000001u, tok1 };
+		ok97 = ok97 && oh2_mp_encode_join_auth(1u, &ja_auth, &pkt);
+		oh2_mp_server_handle_packet((uintptr_t)INVALID_SOCKET, &ip_b, sizeof(ip_b), pkt.data(), (int)pkt.size());
+		ok97 = ok97 && oh2_mp_server_peer_count() == 0;
+
+		/* Valid IP + token admits peer */
+		oh2_mp_server_handle_packet((uintptr_t)INVALID_SOCKET, &ip_a, sizeof(ip_a), pkt.data(), (int)pkt.size());
+		ok97 = ok97 && oh2_mp_server_peer_count() == 1;
+
+		/* Reusing consumed token for a second peer_id must fail */
+		oh2_mp_join_auth ja_reuse = { 0xAA000002u, tok1 };
+		ok97 = ok97 && oh2_mp_encode_join_auth(1u, &ja_reuse, &pkt);
+		oh2_mp_server_handle_packet((uintptr_t)INVALID_SOCKET, &ip_a, sizeof(ip_a), pkt.data(), (int)pkt.size());
+		ok97 = ok97 && oh2_mp_server_peer_count() == 1;
+
+		/* Per-IP cap (k_mp_sync_max_peers_per_ip == 4): admit 3 more, 5th must be rejected */
+		for (uint32_t k = 2; k <= 5; k++)
+		{
+			sockaddr_in ip_ak = ip_a;
+			ip_ak.sin_port = htons((u_short)(50000 + k));
+			uint64_t tokk = oh2_mp_server_issue_join_token(ip_a.sin_addr.S_un.S_addr);
+			oh2_mp_join_auth jak = { 0xAA000000u + k, tokk };
+			ok97 = ok97 && oh2_mp_encode_join_auth(1u, &jak, &pkt);
+			oh2_mp_server_handle_packet((uintptr_t)INVALID_SOCKET, &ip_ak, sizeof(ip_ak), pkt.data(), (int)pkt.size());
+		}
+		ok97 = ok97 && oh2_mp_server_peer_count() == k_mp_sync_max_peers_per_ip;
+
+		/* #4: Chat hardening — reject system channel, empty/whitespace, and flood (>4 in 3s) */
+		oh2_mp_sync_stats cs0 = {};
+		oh2_mp_server_get_stats(&cs0);
+		oh2_mp_text_chat_event ce_sys = {};
+		ce_sys.channel = k_mp_chat_channel_sys;
+		ce_sys.text_len = 3;
+		memcpy(ce_sys.text, "sys", 4);
+		ok97 = ok97 && oh2_mp_encode_text_chat(1u, &ce_sys, &pkt);
+		oh2_mp_server_handle_packet((uintptr_t)INVALID_SOCKET, &ip_a, sizeof(ip_a), pkt.data(), (int)pkt.size());
+
+		oh2_mp_text_chat_event ce_ws = {};
+		ce_ws.channel = k_mp_chat_channel_all;
+		ce_ws.text_len = 3;
+		memcpy(ce_ws.text, "   ", 4);
+		ok97 = ok97 && oh2_mp_encode_text_chat(2u, &ce_ws, &pkt);
+		oh2_mp_server_handle_packet((uintptr_t)INVALID_SOCKET, &ip_a, sizeof(ip_a), pkt.data(), (int)pkt.size());
+		oh2_mp_sync_stats cs1 = {};
+		oh2_mp_server_get_stats(&cs1);
+		ok97 = ok97 && cs1.packets_rejected == cs0.packets_rejected + 2u;
+
+		for (uint32_t m = 0; m < 6; m++)
+		{
+			oh2_mp_text_chat_event cem = {};
+			cem.channel = k_mp_chat_channel_all;
+			cem.routed_players_mask = 0x1u;
+			cem.text_len = 2;
+			memcpy(cem.text, "hi", 3);
+			ok97 = ok97 && oh2_mp_encode_text_chat(10u + m, &cem, &pkt);
+			oh2_mp_server_handle_packet((uintptr_t)INVALID_SOCKET, &ip_a, sizeof(ip_a), pkt.data(), (int)pkt.size());
+		}
+		oh2_mp_sync_stats cs2 = {};
+		oh2_mp_server_get_stats(&cs2);
+		ok97 = ok97 && cs2.packets_rejected == cs1.packets_rejected + 2u; /* 5th and 6th dropped */
+
+		oh2_mp_server_reset();
+#endif
+
+		/* #2: hit_event validation */
+		oh2_mp_player_state att = {};
+		att.peer_id = 1u; att.health = 100.0f; att.action_bits = k_mp_action_alive | k_mp_action_fire;
+		oh2_mp_player_state vic = {};
+		vic.peer_id = 2u; vic.health = 100.0f; vic.action_bits = k_mp_action_alive;
+		vic.pos[0] = 10.0f;
+		oh2_mp_hit_event hv = { 1u, 2u, 250.0f, 1u, 0u };
+		float clamped = 0.0f;
+		ok97 = ok97 && oh2_mp_validate_hit_event(&att, &vic, &hv, 150u, &clamped) && fabsf(clamped - 200.0f) < 1e-4f;
+		ok97 = ok97 && !oh2_mp_validate_hit_event(&att, &vic, &hv, 50u, &clamped);  /* rapid fire spam */
+		ok97 = ok97 && !oh2_mp_validate_hit_event(&att, &att, &hv, 500u, &clamped); /* self-hit */
+		att.action_bits = k_mp_action_alive; /* not firing or meleeing */
+		ok97 = ok97 && !oh2_mp_validate_hit_event(&att, &vic, &hv, 500u, &clamped);
+		att.action_bits = k_mp_action_fire; /* dead attacker */
+		ok97 = ok97 && !oh2_mp_validate_hit_event(&att, &vic, &hv, 500u, &clamped);
+		att.action_bits = k_mp_action_alive | k_mp_action_melee; /* melee out of range (10 wu > 4.5) */
+		ok97 = ok97 && !oh2_mp_validate_hit_event(&att, &vic, &hv, 500u, &clamped);
+		vic.pos[0] = 3.0f; /* melee in range */
+		ok97 = ok97 && oh2_mp_validate_hit_event(&att, &vic, &hv, 350u, &clamped);
+		ok97 = ok97 && !oh2_mp_validate_hit_event(&att, &vic, &hv, 200u, &clamped); /* melee cooldown */
+		att.action_bits = k_mp_action_alive | k_mp_action_fire;
+		vic.pos[0] = 250.0f; /* fire out of range */
+		ok97 = ok97 && !oh2_mp_validate_hit_event(&att, &vic, &hv, 500u, &clamped);
+
+		/* #3: UDP rate limiter (per-IP + rotating-IP global cap + window reset) */
+		oh2_udp_rate_limiter rl = {};
+		ok97 = ok97 && oh2_udp_rate_allow(&rl, 0x01020304u, 1000u, 2u, 4u, 1000u);
+		ok97 = ok97 && oh2_udp_rate_allow(&rl, 0x01020304u, 1100u, 2u, 4u, 1000u);
+		ok97 = ok97 && !oh2_udp_rate_allow(&rl, 0x01020304u, 1200u, 2u, 4u, 1000u); /* per-IP blocked */
+		ok97 = ok97 && oh2_udp_rate_allow(&rl, 0x05060708u, 1250u, 2u, 4u, 1000u);
+		ok97 = ok97 && oh2_udp_rate_allow(&rl, 0x090A0B0Cu, 1300u, 2u, 4u, 1000u);
+		ok97 = ok97 && !oh2_udp_rate_allow(&rl, 0x0D0E0F10u, 1350u, 2u, 4u, 1000u); /* global blocked even from new IP */
+		ok97 = ok97 && oh2_udp_rate_allow(&rl, 0x01020304u, 2100u, 2u, 4u, 1000u); /* window reset */
+
+		/* #5: Tighter bounds & teleport rate limit */
+		oh2_mp_player_state b_bad = {};
+		b_bad.pos[0] = 15000.0f;
+		std::vector<uint8_t> bp;
+		uint32_t bseq = 0;
+		oh2_mp_player_state b_out = {};
+		ok97 = ok97 && oh2_mp_encode_player_input(1u, &b_bad, &bp);
+		ok97 = ok97 && !oh2_mp_decode_player_input(bp.data(), bp.size(), &bseq, &b_out);
+		b_bad.pos[0] = 0.0f; b_bad.vel[0] = 200.0f;
+		ok97 = ok97 && oh2_mp_encode_player_input(2u, &b_bad, &bp);
+		ok97 = ok97 && !oh2_mp_decode_player_input(bp.data(), bp.size(), &bseq, &b_out);
+
+		oh2_mp_player_state mv0 = {}, mv1 = {};
+		mv1.pos[0] = 5.0f;
+		bool was_tp = false;
+		ok97 = ok97 && oh2_mp_validate_movement_delta(&mv0, &mv1, 33u, 500u, &was_tp) && !was_tp;
+		mv1.pos[0] = 80.0f;
+		ok97 = ok97 && oh2_mp_validate_movement_delta(&mv0, &mv1, 33u, 1200u, &was_tp) && was_tp;  /* 1st teleport OK */
+		ok97 = ok97 && !oh2_mp_validate_movement_delta(&mv0, &mv1, 33u, 200u, &was_tp);            /* rapid 2nd rejected */
+
+		/* #7: Map & variant allowlists */
+		ok97 = ok97 && oh2_net_is_safe_map_name("lockout");
+		ok97 = ok97 && oh2_net_is_safe_map_name("01b_spacestation");
+		ok97 = ok97 && !oh2_net_is_safe_map_name("../lockout");
+		ok97 = ok97 && !oh2_net_is_safe_map_name("a\\b");
+		ok97 = ok97 && !oh2_net_is_safe_map_name("a b");
+		ok97 = ok97 && !oh2_net_is_safe_map_name("");
+		ok97 = ok97 && !oh2_net_is_safe_map_name("123456789012345678901234567890123");
+		ok97 = ok97 && oh2_net_is_safe_variant_name("team slayer");
+		ok97 = ok97 && !oh2_net_is_safe_variant_name(".hidden");
+		ok97 = ok97 && !oh2_net_is_safe_variant_name("slayer/../../x");
+		CHECK(ok97);
+	}
+	printf("  v0643_mp_security_hardening: %s\n", ok97 ? "PASS" : "FAIL");
+
+	ok = ok && ok2 && ok3 && ok4 && ok5 && ok6 && ok7 && ok8 && ok9 && ok10 && ok11 && ok12 && ok13 && ok14 && ok15 && ok16 && ok17 && ok18 && ok19 && ok20 && ok21 && ok22 && ok23 && ok24 && ok25 && ok26 && ok27 && ok28 && ok29 && ok30 && ok31 && ok32 && ok33 && ok34 && ok35 && ok36 && ok37 && ok38 && ok39 && ok40 && ok41 && ok42 && ok43 && ok44 && ok45 && ok46 && ok47 && ok48 && ok49 && ok50 && ok51 && ok52 && ok53 && ok54 && ok55 && ok56 && ok57 && ok58 && ok59 && ok60 && ok61 && ok62 && ok63 && ok64 && ok65 && ok66 && ok67 && ok68 && ok69 && ok70 && ok71 && ok72 && ok73 && ok74 && ok75 && ok76 && ok77 && ok78 && ok79 && ok80 && ok81 && ok82 && ok83 && ok84 && ok85 && ok86 && ok87 && ok88 && ok89 && ok90 && ok91 && ok92 && ok93 && ok94 && ok95 && ok96 && ok97;
 
 	printf("Result: %d/%d checks passed (%d failed)\n",
 		g_tests_run - g_tests_failed, g_tests_run, g_tests_failed);
