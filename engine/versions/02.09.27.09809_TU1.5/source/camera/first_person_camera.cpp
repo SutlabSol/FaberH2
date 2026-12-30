@@ -19,6 +19,10 @@
 #include "units/unit_definitions.h"
 #include "units/units.h"
 #include "units/vehicle_definitions.h"
+#ifdef OPENH2_NATIVE
+/* port: MCC 1.3248.0.0 FOV override and centered crosshair hooks */
+#include "port/port_runtime.h"
+#endif
 
 /* ---------- constants */
 
@@ -154,11 +158,30 @@ void first_person_camera_update(void *camera_data, s_camera_control const *contr
 	{
 		real_point2d offsets = TAG_BLOCK_GET_ELEMENT(&scenario_get_game_globals()->player_control, 0, s_game_globals_player_control)->crosshair_location;
 
+#ifdef OPENH2_NATIVE
+		/* port: MCC 1.3248.0.0 centered crosshair zeroes camera view_offset */
+		if (port_camera_use_centered_crosshair(controls->user_index))
+		{
+			set_real_point2d(&result->view_offset, 0.0f, 0.0f);
+		}
+		else
+		{
+			set_real_point2d(&result->view_offset, offsets.x, offsets.y);
+		}
+#else
 		set_real_point2d(&result->view_offset, offsets.x, offsets.y);
+#endif
 	}
 
 	result->horizontal_field_of_view = player_control_get_field_of_view(controls->user_index) * g_camera_field_of_view_scale;
 	result->horizontal_field_of_view = PIN(result->horizontal_field_of_view, k_horizontal_field_of_view_min, k_horizontal_field_of_view_max);
+#ifdef OPENH2_NATIVE
+	/* port: MCC 1.3248.0.0 FOV override flag for LOD/auto-aim scale normalization */
+	if (port_camera_get_field_of_view(controls->user_index, &result->field_of_view_override))
+	{
+		SET_FLAG(result->flags, _observer_command_field_of_view_override_bit, true);
+	}
+#endif
 
 	if (camera->last_field_of_view != result->horizontal_field_of_view)
 	{

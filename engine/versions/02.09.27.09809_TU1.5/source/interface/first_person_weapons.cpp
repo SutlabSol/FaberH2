@@ -41,6 +41,11 @@ FIRST_PERSON_WEAPONS.CPP
 #include "objects/object_definitions.h"
 #include "objects/objects.h"
 #include "render/render.h"
+#ifdef OPENH2_NATIVE
+/* port: MCC 1.3248.0.0 1P body FOV pull-back and centered crosshair pitch compensation */
+#include "port/port_runtime.h"
+#include "render/render_cameras.h"
+#endif
 #include "saved_games/game_state.h"
 #include "saved_games/player_profile.h"
 #include "scenario/scenario.h"
@@ -482,7 +487,18 @@ long first_person_weapon_build_models(
 				}
 
 				real_matrix4x3 root_matrix;
+#ifdef OPENH2_NATIVE
+				/* port: MCC 1.3248.0.0 pitch 1P weapon viewmodel up when centered crosshair is active */
+				real_vector3d fp_forward = render.camera.forward;
+				real_vector3d fp_up = render.camera.up;
+				if (port_camera_use_centered_crosshair(user_index))
+				{
+					render_camera_adjust_for_centered_crosshair(&fp_forward, &fp_up, &fp_forward, &fp_up, render.camera.vertical_field_of_view, 1.0f);
+				}
+				matrix4x3_from_point_and_vectors(&root_matrix, &render.camera.position, &fp_forward, &fp_up);
+#else
 				matrix4x3_from_point_and_vectors(&root_matrix, &render.camera.position, &render.camera.forward, &render.camera.up);
+#endif
 
 				if (TEST_BIT(fp_weapon->flags, _first_person_camera_matrix_ready_bit))
 				{
@@ -563,6 +579,39 @@ long first_person_weapon_build_models(
 						(body_render_model->dont_draw_over_cosine_angle == 0.0f ||
 							body_render_model->dont_draw_over_cosine_angle > render.camera.forward.k))
 					{
+#ifdef OPENH2_NATIVE
+						/* port: MCC 1.3248.0.0 first_person_weapon_build_fov_offset pulls torso/legs back at >80 deg FOV */
+						real_matrix4x3 fov_offset_matrix;
+						real_matrix4x3 const *body_offset = NULL;
+						real override_fov = 0.0f;
+						if (port_camera_get_field_of_view(user_index, &override_fov))
+						{
+							real distance = oh2_fp_weapon_fov_offset_distance(override_fov);
+							if (distance != 0.0f)
+							{
+								real_vector3d right_flat;
+								real_vector3d forward_flat;
+								matrix4x3_identity(&fov_offset_matrix);
+								cross_product3d(&fp_forward, &fp_up, &right_flat);
+								cross_product3d(global_up3d, &right_flat, &forward_flat);
+								if (normalize3d(&forward_flat) <= _real_epsilon)
+								{
+									forward_flat = *global_forward3d;
+								}
+								scale_vector3d(&forward_flat, distance, (real_vector3d *)&fov_offset_matrix.position);
+								body_offset = &fov_offset_matrix;
+							}
+						}
+						first_person_weapon_build_model(
+							first_person_object_index,
+							body_model_index,
+							0,
+							body_offset,
+							unit_node_count,
+							node_matrices,
+							NULL,
+							&models[model_count++]);
+#else
 						first_person_weapon_build_model(
 							first_person_object_index,
 							body_model_index,
@@ -572,6 +621,7 @@ long first_person_weapon_build_models(
 							node_matrices,
 							NULL,
 							&models[model_count++]);
+#endif
 					}
 				}
 

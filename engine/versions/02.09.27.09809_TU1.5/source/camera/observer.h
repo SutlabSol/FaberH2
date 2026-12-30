@@ -13,7 +13,12 @@ static real const k_degrees_to_radians = _pi / 180.0f;
 
 static real const k_default_horizontal_field_of_view = 70.0f * k_degrees_to_radians;
 static real const k_horizontal_field_of_view_min = 1.0f * k_degrees_to_radians;
+#ifdef OPENH2_NATIVE
+/* port: match MCC 1.3248.0.0 custom FOV ceiling (120 deg) */
+static real const k_horizontal_field_of_view_max = 120.0f * k_degrees_to_radians;
+#else
 static real const k_horizontal_field_of_view_max = 110.0f * k_degrees_to_radians;
+#endif
 
 enum
 {
@@ -24,6 +29,10 @@ enum
 	_observer_command_ignore_obstructions_bit,
 	_observer_command_freeze_camera_bit,
 	_observer_command_relative_bit,
+#ifdef OPENH2_NATIVE
+	/* port: MCC 1.3248.0.0 FOV override bit for LOD/magnetism scale normalization */
+	_observer_command_field_of_view_override_bit,
+#endif
 	k_observer_command_flags_count
 };
 
@@ -112,6 +121,10 @@ struct s_observer_command
 		};
 		real parameter_timers[k_observer_parameters_count];
 	};
+#ifdef OPENH2_NATIVE
+	/* port: MCC 1.3248.0.0 unzoomed/custom FOV override radians */
+	real field_of_view_override;
+#endif
 };
 
 struct s_observer_result

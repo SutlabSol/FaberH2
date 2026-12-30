@@ -38,6 +38,10 @@ NEW_HUD.CPP
 #include "objects/object_definitions.h"
 #include "objects/object_types.h"
 #include "objects/objects.h"
+#ifdef OPENH2_NATIVE
+/* port: MCC 1.3248.0.0 centered crosshair hook */
+#include "port/port_runtime.h"
+#endif
 #include "rasterizer/rasterizer_globals.h"
 #include "render/render.h"
 #include "render/render_cameras.h"
@@ -567,7 +571,12 @@ void new_hud_get_anchor_position(long anchor, real_point2d *position)
 					position->y = (real)(render.camera.window_bounds.y0 + y_offsets[size]);
 				}
 
+#ifdef OPENH2_NATIVE
+				/* port: MCC 1.3248.0.0 centered crosshair keeps HUD reticle at screen center */
+				if (!port_camera_use_centered_crosshair(render.user_index))
+#else
 				if (true)
+#endif
 				{
 					real offset = observer_get_camera(render.user_index)->magic_crosshair_offset;
 					real_point3d world_point;

@@ -70,6 +70,7 @@ enum
 	ID_CMB_FPS = 305,
 	ID_CHK_INTERP = 306,
 	ID_CMB_FOV = 307,
+	ID_CHK_CENTERED_CROSSHAIR = 308,
 
 	/* Tab 2: Controls & Rebinding */
 	ID_EDT_SENS = 400,
@@ -279,6 +280,7 @@ static void sync_ui_from_settings(void)
 	for (size_t i = 0; i < sizeof(k_fov_vals) / sizeof(k_fov_vals[0]); i++)
 		if (fabs(s.fov_degrees - k_fov_vals[i]) < 0.5f) fov_sel = (int)i;
 	SendDlgItemMessageA(g_app.hPages[1], ID_CMB_FOV, CB_SETCURSEL, fov_sel, 0);
+	CheckDlgButton(g_app.hPages[1], ID_CHK_CENTERED_CROSSHAIR, s.centered_crosshair ? BST_CHECKED : BST_UNCHECKED);
 
 	/* Tab 2 */
 	_snprintf_s(buf, sizeof(buf), _TRUNCATE, "%.2f", s.mouse_sensitivity);
@@ -326,6 +328,7 @@ static void sync_settings_from_ui(void)
 	int fov_sel = (int)SendDlgItemMessageA(g_app.hPages[1], ID_CMB_FOV, CB_GETCURSEL, 0, 0);
 	if (fov_sel >= 0 && fov_sel < (int)(sizeof(k_fov_vals) / sizeof(k_fov_vals[0])))
 		s.fov_degrees = k_fov_vals[fov_sel];
+	s.centered_crosshair = (IsDlgButtonChecked(g_app.hPages[1], ID_CHK_CENTERED_CROSSHAIR) == BST_CHECKED);
 
 	GetDlgItemTextA(g_app.hPages[2], ID_EDT_SENS, buf, sizeof(buf)); s.mouse_sensitivity = (float)atof(buf);
 	s.raw_mouse_aim = (IsDlgButtonChecked(g_app.hPages[2], ID_CHK_RAWMOUSE) == BST_CHECKED);
@@ -811,7 +814,8 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR lpCmdLine, int nCmdShow)
 	for (auto const *fv : k_fov_labels) SendMessageA(cmbFov, CB_ADDSTRING, 0, (LPARAM)fv);
 
 	add_ctrl(p1, "BUTTON", "Enable Continuous Sub-Tick Frame Interpolation (simulation stays locked at 30 Hz)", BS_AUTOCHECKBOX, 16, 214, 660, 24, ID_CHK_INTERP, g_app.hFont);
-	add_ctrl(p1, "STATIC", "Stock Xbox parity mode uses 30 FPS cap, Interpolation OFF, and FOV Override = Stock Xbox (0).\nUltrawide (21:9 / 32:9) automatically adjusts projection while keeping UI hitboxes centered.", 0, 16, 260, 660, 44, 0, g_app.hFont);
+	add_ctrl(p1, "BUTTON", "Centered Crosshair (PC / MCC style; Stock Xbox uses Lowered Crosshair)", BS_AUTOCHECKBOX, 16, 242, 660, 24, ID_CHK_CENTERED_CROSSHAIR, g_app.hFont);
+	add_ctrl(p1, "STATIC", "Stock Xbox parity mode uses 30 FPS cap, Interpolation OFF, Lowered Crosshair, and FOV = Stock Xbox (0).\nUltrawide (21:9 / 32:9) automatically adjusts projection while keeping UI hitboxes centered.", 0, 16, 276, 660, 44, 0, g_app.hFont);
 
 	/* --- Tab 2: Controls & Rebinding --- */
 	HWND p2 = g_app.hPages[2];

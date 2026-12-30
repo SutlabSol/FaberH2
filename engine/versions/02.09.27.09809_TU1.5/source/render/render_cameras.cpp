@@ -12,8 +12,10 @@
 #include "render/render_debug.h"
 #include "scenario/scenario.h"
 #ifdef OPENH2_NATIVE
-/* port: read native FOV override so portal culling frustum matches rendered FOV */
+/* port: read native FOV override & centered crosshair globals */
+#include "game/game_globals.h"
 #include "port/port_runtime.h"
+#include "tag_files/tag_groups.h"
 #include <math.h>
 #endif
 
@@ -438,17 +440,6 @@ void render_camera_build_view_parameters(render_camera const *camera, real_recta
 	parameters->projection_offset.j = -(parameters->frustum_bounds.y1 + parameters->frustum_bounds.y0) * 0.5f / parameters->projection_scale.j;
 
 	tangent_vertical_field_of_view_over_two = tangent(camera->vertical_field_of_view * 0.5f);
-#ifdef OPENH2_NATIVE
-	/* port: preserve choreographed cutscene FOV */
-	{
-		port_config const *pcfg = port_get_config();
-		if (!render.is_ui_view && !cinematic_in_progress() && pcfg && pcfg->fov_degrees >= 55.0f && pcfg->fov_degrees <= 120.0f)
-		{
-			real const k_deg_to_rad = 3.14159265358979323846f / 180.0f;
-			tangent_vertical_field_of_view_over_two *= tanf(pcfg->fov_degrees * 0.5f * k_deg_to_rad) / tanf(70.0f * 0.5f * k_deg_to_rad);
-		}
-	}
-#endif
 	viewport_aspect = parameters->viewport_size.i / parameters->viewport_size.j;
 
 	if (rasterizer_get_is_widescreen())
@@ -962,3 +953,43 @@ void render_debug_camera_projection(void)
 		}
 	}
 }
+
+#ifdef OPENH2_NATIVE
+/* port: MCC 1.3248.0.0 centered crosshair pitch compensation (mirrors observer.cpp view_offset math) */
+void render_camera_adjust_for_centered_crosshair(
+	real_vector3d const *forward,
+	real_vector3d const *up,
+	real_vector3d *adjusted_forward,
+	real_vector3d *adjusted_up,
+	real vertical_field_of_view,
+	real scale)
+{
+	s_game_globals *globals = scenario_get_game_globals();
+	real_vector3d view_forward = *forward;
+	real_vector3d view_up = *up;
+	real_vector3d right;
+	real_matrix3x3 rotation;
+	real_point2d offsets;
+
+	if (!globals || globals->player_control.count <= 0)
+	{
+		*adjusted_forward = view_forward;
+		*adjusted_up = view_up;
+		return;
+	}
+
+	offsets = TAG_BLOCK_GET_ELEMENT(&globals->player_control, 0, s_game_globals_player_control)->crosshair_location;
+	cross_product3d(&view_forward, &view_up, &right);
+	if (normalize3d(&right) > _real_epsilon)
+	{
+		real angle = atanf(offsets.y * scale * tanf(vertical_field_of_view * 0.5f));
+		matrix3x3_from_axis_and_angle(&rotation, &right, sine(angle), cosine(angle));
+		matrix3x3_transform_vector(&rotation, &view_forward, &view_forward);
+		matrix3x3_transform_vector(&rotation, &view_up, &view_up);
+		normalize3d(&view_forward);
+		normalize3d(&view_up);
+	}
+	*adjusted_forward = view_forward;
+	*adjusted_up = view_up;
+}
+#endif

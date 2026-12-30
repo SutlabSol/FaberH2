@@ -4,6 +4,7 @@
 #include "cseries/cseries_windows_debug.h"
 #include "game/game.h"
 #include "game/players.h"
+#include "cutscene/cinematics.h"
 #include "interface/user_interface_controller.h"
 #include "main/main.h"
 #include "memory/data.h"
@@ -57,6 +58,24 @@ port_config *port_get_config(void)
 long port_network_get_active_executable_type(void)
 {
 	return oh2_network_get_local_executable_type((oh2_network_compat_mode)g_port_cfg.network_compat_mode);
+}
+
+/* port: MCC 1.3248.0.0 camera FOV & centered crosshair query hooks */
+bool port_camera_get_field_of_view(long /*user_index*/, float *out_fov_radians)
+{
+	if (g_port_cfg.xbox_authentic || g_port_cfg.fov_degrees < 1.0f || cinematic_in_progress())
+		return false;
+	float deg = g_port_cfg.fov_degrees;
+	if (deg < 55.0f) deg = 55.0f;
+	else if (deg > 120.0f) deg = 120.0f;
+	if (out_fov_radians)
+		*out_fov_radians = deg * (3.14159265358979323846f / 180.0f);
+	return true;
+}
+
+bool port_camera_use_centered_crosshair(long /*user_index*/)
+{
+	return !g_port_cfg.xbox_authentic && g_port_cfg.centered_crosshair;
 }
 
 void port_log(char const *format, ...)
@@ -893,7 +912,10 @@ static void print_usage(void)
 	printf("  --fps <0|30|60|120|144|240> Frame rate cap (30=stock default, 0=uncapped)\n");
 	printf("  --interp / --no-interp      Enable/disable continuous sub-tick frame interpolation\n");
 	printf("  --tu15-balance / --no-tu15-balance Enable/disable TU1.5 v1.1 MP tag/netpoint balance\n");
-	printf("  --xbox-authentic            Authentic 2004 Xbox defaults (30 FPS, no interp, v1.0 balance)\n");
+	printf("  --xbox-authentic            Authentic 2004 Xbox defaults (30 FPS, no interp, lowered crosshair, stock FOV)\n");
+	printf("  --fov <0|55..120>           Horizontal FOV override in degrees (0=stock Xbox default)\n");
+	printf("  --centered-crosshair        Enable MCC-style centered crosshair & weapon pitch offset\n");
+	printf("  --lowered-crosshair         Use stock Xbox lowered crosshair\n");
 	printf("  --res <WxH>                 Window resolution (e.g. 1280x720, 2560x1080)\n");
 	printf("  --fullscreen / --windowed   Borderless fullscreen or windowed mode\n");
 	printf("  --vsync / --no-vsync        Enable/disable Vulkan VSync (FIFO vs Immediate/Mailbox)\n\n");
@@ -1044,6 +1066,7 @@ int port_main(int argc, char **argv)
 	g_port_cfg.fps_mode = 30;
 	g_port_cfg.frame_interpolation = false;
 	g_port_cfg.fov_degrees = 0.0f;
+	g_port_cfg.centered_crosshair = false;
 	g_port_cfg.mouse_sensitivity = 1.0f;
 	g_port_cfg.raw_mouse_aim = true;
 	g_port_cfg.network_compat_mode = OH2_NET_COMPAT_RETAIL;
@@ -1254,6 +1277,22 @@ int port_main(int argc, char **argv)
 		{
 			xbox_authentic_mode = true;
 		}
+		else if (strcmp(argv[i], "--fov") == 0 && i + 1 < argc)
+		{
+			float fv = (float)atof(argv[++i]);
+			if (fv < 1.0f) g_port_cfg.fov_degrees = 0.0f;
+			else if (fv < 55.0f) g_port_cfg.fov_degrees = 55.0f;
+			else if (fv > 120.0f) g_port_cfg.fov_degrees = 120.0f;
+			else g_port_cfg.fov_degrees = fv;
+		}
+		else if (strcmp(argv[i], "--centered-crosshair") == 0)
+		{
+			g_port_cfg.centered_crosshair = true;
+		}
+		else if (strcmp(argv[i], "--lowered-crosshair") == 0)
+		{
+			g_port_cfg.centered_crosshair = false;
+		}
 		else if (strcmp(argv[i], "--res") == 0 && i + 1 < argc)
 		{
 			int rw = 0, rh = 0;
@@ -1430,6 +1469,7 @@ int port_main(int argc, char **argv)
 		g_port_cfg.fps_mode = 30;
 		g_port_cfg.frame_interpolation = false;
 		g_port_cfg.fov_degrees = 0.0f;
+		g_port_cfg.centered_crosshair = false;
 		g_port_cfg.classic_superbounce = true;
 		if (!cli_tu15_explicit)
 		{
@@ -1553,11 +1593,11 @@ int port_main(int argc, char **argv)
 	port_log("FaberH2 Native v%s (target build 02.09.27.09809_TU1.5, Win32 x86)", OPENH2_VERSION_STRING);
 	if (loaded_toml)
 	{
-		port_log("config: loaded '%s' (res=%dx%d, fs=%d, vsync=%d, fps_cap=%d, interp=%d, fov=%.1f, sens=%.2f, invert_y=%d, raw_mouse=%d, net=%s(%ld), vol=%.2f, mute=%d, name='%s')",
+		port_log("config: loaded '%s' (res=%dx%d, fs=%d, vsync=%d, fps_cap=%d, interp=%d, fov=%.1f, centered_xhair=%d, sens=%.2f, invert_y=%d, raw_mouse=%d, net=%s(%ld), vol=%.2f, mute=%d, name='%s')",
 			g_port_cfg.config_path, g_port_cfg.window_width, g_port_cfg.window_height,
 			(int)g_port_cfg.fullscreen, (int)g_port_cfg.vsync,
 			g_port_cfg.fps_cap, (int)g_port_cfg.frame_interpolation,
-			g_port_cfg.fov_degrees, g_port_cfg.mouse_sensitivity,
+			g_port_cfg.fov_degrees, (int)g_port_cfg.centered_crosshair, g_port_cfg.mouse_sensitivity,
 			(int)g_port_cfg.invert_y, (int)g_port_cfg.raw_mouse_aim,
 			oh2_network_compat_mode_to_string((oh2_network_compat_mode)g_port_cfg.network_compat_mode),
 			port_network_get_active_executable_type(),

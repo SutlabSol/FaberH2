@@ -89,6 +89,10 @@ bool render_camera_view_to_screen(render_camera const *camera, render_projection
 void render_camera_screen_to_view(render_camera const *camera, render_projection const *projection, rectangle2d const *viewport_bounds, real_point2d const *screen_point, real_vector3d *view_vector);
 void render_camera_screen_to_world(render_camera const *camera, render_projection const *projection, real_point2d const *screen_point, real_point3d *world_point, real_vector3d *world_vector);
 bool render_camera_project_vector_to_screen(real_vector3d const *world_vector, real_point3d const *world_point, real_matrix4x3 const *world_to_view, real_vector2d const *projection_scale, bool use_perspective, bool use_projection_scale, real_vector2d *result);
+#ifdef OPENH2_NATIVE
+/* port: MCC 1.3248.0.0 centered crosshair 1P weapon/camera pitch compensation */
+void render_camera_adjust_for_centered_crosshair(real_vector3d const *forward, real_vector3d const *up, real_vector3d *adjusted_forward, real_vector3d *adjusted_up, real vertical_field_of_view, real scale);
+#endif
 void render_debug_camera_projection(void);
 
 /* ---------- globals */

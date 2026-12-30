@@ -254,3 +254,7 @@ Questions are welcome on [Discord](https://discord.gg/opence).
 licenses, which are at the top of their files.
 
 This is an unofficial fan project, not made or endorsed by Microsoft, Bungie or Halo Studios. Halo is a trademark of Microsoft.
+
+## Additional Upstream References (FaberH2 v0.25.0 / v0.65.0)
+
+Targeted PC/MCC camera FOV override, LOD scale normalization, 1P body FOV pull-back, centered crosshair math, and smooth network catchup logic were referenced from `EpicDecomper45789534/halo2` (`versions/1.3248.0.0/source` MCC July 2023 and `versions/07.08.24.1808/source` Halo 2 Vista August 2007, also AGPL-3.0). All PC/MCC enhancements remain gated under `#ifdef OPENH2_NATIVE` and disabled under `--xbox-authentic`.

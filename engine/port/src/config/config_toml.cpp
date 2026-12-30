@@ -131,6 +131,7 @@ void oh2_config_defaults(oh2_user_settings *out)
 	out->frame_interpolation = false;
 	out->fps_mode = 30;
 	out->fov_degrees = 0.0f;
+	out->centered_crosshair = false;
 	out->mouse_sensitivity = 1.0f;
 	out->invert_y = false;
 	out->raw_mouse_aim = true;
@@ -198,6 +199,7 @@ bool oh2_config_parse_string(char const *toml_text, oh2_user_settings *io_settin
 				if (!saw_interp && fm == 60) io_settings->frame_interpolation = true;
 			}
 			else if (key == "fov_degrees") io_settings->fov_degrees = (float)atof(val.c_str());
+			else if (key == "centered_crosshair") parse_bool(val, &io_settings->centered_crosshair);
 		}
 		else if (section == "input")
 		{
@@ -300,7 +302,8 @@ std::string oh2_config_serialize(oh2_user_settings const &in)
 		"fps_cap = %d\n"
 		"frame_interpolation = %s\n"
 		"fps_mode = %d\n"
-		"fov_degrees = %.1f\n\n"
+		"fov_degrees = %.1f\n"
+		"centered_crosshair = %s\n\n"
 		"[input]\n"
 		"mouse_sensitivity = %.2f\n"
 		"invert_y = %s\n"
@@ -337,6 +340,7 @@ std::string oh2_config_serialize(oh2_user_settings const &in)
 		s.frame_interpolation ? "true" : "false",
 		s.fps_mode,
 		s.fov_degrees,
+		s.centered_crosshair ? "true" : "false",
 		s.mouse_sensitivity,
 		s.invert_y ? "true" : "false",
 		s.raw_mouse_aim ? "true" : "false",
@@ -440,6 +444,7 @@ void oh2_config_apply_to_port_config(oh2_user_settings const &s, port_config *cf
 	cfg->fps_cap = (s.fps_cap <= 0) ? 0 : (s.fps_cap < 30 ? 30 : (s.fps_cap > 500 ? 500 : s.fps_cap));
 	cfg->frame_interpolation = s.frame_interpolation;
 	cfg->fov_degrees = s.fov_degrees;
+	cfg->centered_crosshair = s.centered_crosshair;
 	cfg->fps_mode = (cfg->fps_cap == 60 || (cfg->fps_cap != 30 && cfg->frame_interpolation)) ? 60 : 30;
 	cfg->mouse_sensitivity = s.mouse_sensitivity;
 	cfg->invert_y = s.invert_y;
@@ -482,6 +487,7 @@ void oh2_config_capture_from_port_config(port_config const *cfg, oh2_user_settin
 	out->fps_cap = cfg->fps_cap;
 	out->frame_interpolation = cfg->frame_interpolation;
 	out->fov_degrees = cfg->fov_degrees;
+	out->centered_crosshair = cfg->centered_crosshair;
 	out->fps_mode = (cfg->fps_cap == 60 || (cfg->fps_cap != 30 && cfg->frame_interpolation)) ? 60 : 30;
 	out->mouse_sensitivity = cfg->mouse_sensitivity;
 	out->invert_y = cfg->invert_y;

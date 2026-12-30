@@ -65,6 +65,7 @@ struct port_config
 	int fps_mode; /* legacy alias kept in sync: 60 when fps_cap!=30||interp else 30 */
 	bool frame_interpolation; /* false = stock Xbox default */
 	float fov_degrees;
+	bool centered_crosshair; /* MCC/PC centered crosshair mode (locked false under --xbox-authentic) */
 	float mouse_sensitivity;
 	bool invert_y;
 	bool raw_mouse_aim;
@@ -149,6 +150,25 @@ void oh2_achievement_event_multiplayer_match_complete(bool won, int kills, int d
 /* Headless Coagulation vehicle/grenade/camera physics parity benchmark (physics_native.cpp) */
 void oh2_bench_vehicles_on_tick(void);
 bool oh2_bench_vehicles_get_input(short *lx, short *ly, short *rx, short *ry, bool *ltrig, bool *rtrig, bool *a_btn);
+
+/* MCC 1.3248.0.0 camera FOV & centered crosshair hooks (implemented in shell_native.cpp) */
+#ifdef __cplusplus
+bool port_camera_get_field_of_view(long user_index, float *out_fov_radians);
+bool port_camera_use_centered_crosshair(long user_index);
+
+/* Pure MCC 1.3248.0.0 first-person body FOV pull-back ramp: 0.0 at <=80 deg, -0.075 at >=120 deg. */
+static inline float oh2_fp_weapon_fov_offset_distance(float fov_radians)
+{
+	float const k_deg_to_rad = 3.14159265358979323846f / 180.0f;
+	float const x0 = 80.0f * k_deg_to_rad;
+	float const x1 = 120.0f * k_deg_to_rad;
+	float const y0 = 0.0f;
+	float const y1 = -0.075f;
+	if (fov_radians <= x0) return y0;
+	if (fov_radians >= x1) return y1;
+	return y0 + ((fov_radians - x0) / (x1 - x0)) * (y1 - y0);
+}
+#endif
 
 /* Per-peer XNet / multi-instance UDP port helpers (winsock_native.cpp) */
 #ifdef __cplusplus

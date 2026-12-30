@@ -22,6 +22,7 @@ struct oh2_user_settings
 	bool frame_interpolation; /* false = stock Xbox default */
 	int fps_mode;             /* legacy alias synchronized with fps_cap/frame_interpolation */
 	float fov_degrees;        /* 0 = stock Xbox FOV; otherwise clamped [55, 120] */
+	bool centered_crosshair;  /* false = stock lowered Xbox crosshair; true = MCC centered crosshair */
 
 	/* [input] */
 	float mouse_sensitivity; /* clamped [0.1, 5.0] */

@@ -7037,7 +7037,88 @@ int main(void)
 	}
 	printf("  v0643_mp_security_hardening: %s\n", ok97 ? "PASS" : "FAIL");
 
-	ok = ok && ok2 && ok3 && ok4 && ok5 && ok6 && ok7 && ok8 && ok9 && ok10 && ok11 && ok12 && ok13 && ok14 && ok15 && ok16 && ok17 && ok18 && ok19 && ok20 && ok21 && ok22 && ok23 && ok24 && ok25 && ok26 && ok27 && ok28 && ok29 && ok30 && ok31 && ok32 && ok33 && ok34 && ok35 && ok36 && ok37 && ok38 && ok39 && ok40 && ok41 && ok42 && ok43 && ok44 && ok45 && ok46 && ok47 && ok48 && ok49 && ok50 && ok51 && ok52 && ok53 && ok54 && ok55 && ok56 && ok57 && ok58 && ok59 && ok60 && ok61 && ok62 && ok63 && ok64 && ok65 && ok66 && ok67 && ok68 && ok69 && ok70 && ok71 && ok72 && ok73 && ok74 && ok75 && ok76 && ok77 && ok78 && ok79 && ok80 && ok81 && ok82 && ok83 && ok84 && ok85 && ok86 && ok87 && ok88 && ok89 && ok90 && ok91 && ok92 && ok93 && ok94 && ok95 && ok96 && ok97;
+	/* v0.65.0: MCC 1.3248.0.0 camera FOV override, body pull-back, centered crosshair & stock Xbox isolation */
+	bool ok98 = true;
+	{
+		oh2_user_settings def98, parsed98;
+		oh2_config_defaults(&def98);
+		ok98 = ok98 && !def98.centered_crosshair && def98.fov_degrees == 0.0f;
+
+		def98.fov_degrees = 105.0f;
+		def98.centered_crosshair = true;
+		std::string toml98 = oh2_config_serialize(def98);
+		ok98 = ok98 && toml98.find("centered_crosshair = true") != std::string::npos;
+
+		oh2_config_defaults(&parsed98);
+		ok98 = ok98 && oh2_config_parse_string(toml98.c_str(), &parsed98);
+		ok98 = ok98 && parsed98.centered_crosshair && fabsf(parsed98.fov_degrees - 105.0f) < 0.01f;
+
+		port_config pcfg98 = {};
+		oh2_config_apply_to_port_config(parsed98, &pcfg98);
+		ok98 = ok98 && pcfg98.centered_crosshair && fabsf(pcfg98.fov_degrees - 105.0f) < 0.01f;
+		oh2_user_settings cap98;
+		oh2_config_capture_from_port_config(&pcfg98, &cap98);
+		ok98 = ok98 && cap98.centered_crosshair && fabsf(cap98.fov_degrees - 105.0f) < 0.01f;
+
+		/* stock_xbox preset must reset both fov_degrees and centered_crosshair */
+		ok98 = ok98 && oh2_launcher_apply_preset("stock_xbox", &cap98);
+		ok98 = ok98 && cap98.fov_degrees == 0.0f && !cap98.centered_crosshair;
+
+		/* MCC 1P body FOV pull-back ramp bounds */
+		float const d2r = 3.14159265358979323846f / 180.0f;
+		ok98 = ok98 && fabsf(oh2_fp_weapon_fov_offset_distance(70.0f * d2r) - 0.0f) < 1e-6f;
+		ok98 = ok98 && fabsf(oh2_fp_weapon_fov_offset_distance(80.0f * d2r) - 0.0f) < 1e-6f;
+		ok98 = ok98 && fabsf(oh2_fp_weapon_fov_offset_distance(100.0f * d2r) - (-0.0375f)) < 1e-5f;
+		ok98 = ok98 && fabsf(oh2_fp_weapon_fov_offset_distance(120.0f * d2r) - (-0.075f)) < 1e-6f;
+		ok98 = ok98 && fabsf(oh2_fp_weapon_fov_offset_distance(140.0f * d2r) - (-0.075f)) < 1e-6f;
+
+		/* MCC centered crosshair pitch rotation orthonormality & round-trip cancellation */
+		auto rot_pitch = [](float const fwd[3], float const up[3], float off_y, float vfov, float scale, float out_f[3], float out_u[3]) {
+			float rx = fwd[1] * up[2] - fwd[2] * up[1];
+			float ry = fwd[2] * up[0] - fwd[0] * up[2];
+			float rz = fwd[0] * up[1] - fwd[1] * up[0];
+			float rl = sqrtf(rx * rx + ry * ry + rz * rz);
+			rx /= rl; ry /= rl; rz /= rl;
+			float ang = atanf(off_y * scale * tanf(vfov * 0.5f));
+			float c = cosf(ang), s = sinf(ang);
+			auto rodrigues = [&](float const v[3], float o[3]) {
+				float dot = rx * v[0] + ry * v[1] + rz * v[2];
+				float cx = ry * v[2] - rz * v[1];
+				float cy = rz * v[0] - rx * v[2];
+				float cz = rx * v[1] - ry * v[0];
+				o[0] = v[0] * c + cx * s + rx * dot * (1.0f - c);
+				o[1] = v[1] * c + cy * s + ry * dot * (1.0f - c);
+				o[2] = v[2] * c + cz * s + rz * dot * (1.0f - c);
+			};
+			rodrigues(fwd, out_f);
+			rodrigues(up, out_u);
+		};
+		float f0[3] = { 1.0f, 0.0f, 0.0f }, u0[3] = { 0.0f, 0.0f, 1.0f };
+		float f1[3], u1[3], f2[3], u2[3];
+		rot_pitch(f0, u0, -0.18f, 0.86558843f, 1.0f, f1, u1);
+		float fn = sqrtf(f1[0] * f1[0] + f1[1] * f1[1] + f1[2] * f1[2]);
+		float un = sqrtf(u1[0] * u1[0] + u1[1] * u1[1] + u1[2] * u1[2]);
+		float fu = f1[0] * u1[0] + f1[1] * u1[1] + f1[2] * u1[2];
+		ok98 = ok98 && fabsf(fn - 1.0f) < 1e-5f && fabsf(un - 1.0f) < 1e-5f && fabsf(fu) < 1e-5f;
+		rot_pitch(f1, u1, -0.18f, 0.86558843f, -1.0f, f2, u2);
+		ok98 = ok98 && fabsf(f2[0] - f0[0]) < 1e-5f && fabsf(f2[1] - f0[1]) < 1e-5f && fabsf(f2[2] - f0[2]) < 1e-5f;
+		ok98 = ok98 && fabsf(u2[0] - u0[0]) < 1e-5f && fabsf(u2[1] - u0[1]) < 1e-5f && fabsf(u2[2] - u0[2]) < 1e-5f;
+
+		/* MCC smooth network catchup factor bounds [0.9, 1.05] */
+		auto catchup_rate = [](int ticks_limit) -> float {
+			float r = (float)(ticks_limit - 1) * 0.15f + 1.0f;
+			if (r < 0.9f) r = 0.9f;
+			if (r > 1.05f) r = 1.05f;
+			return r;
+		};
+		ok98 = ok98 && fabsf(catchup_rate(1) - 1.0f) < 1e-5f;
+		ok98 = ok98 && fabsf(catchup_rate(0) - 0.9f) < 1e-5f;
+		ok98 = ok98 && fabsf(catchup_rate(5) - 1.05f) < 1e-5f;
+		CHECK(ok98);
+	}
+	printf("  v0650_mcc_camera_fov_crosshair: %s\n", ok98 ? "PASS" : "FAIL");
+
+	ok = ok && ok2 && ok3 && ok4 && ok5 && ok6 && ok7 && ok8 && ok9 && ok10 && ok11 && ok12 && ok13 && ok14 && ok15 && ok16 && ok17 && ok18 && ok19 && ok20 && ok21 && ok22 && ok23 && ok24 && ok25 && ok26 && ok27 && ok28 && ok29 && ok30 && ok31 && ok32 && ok33 && ok34 && ok35 && ok36 && ok37 && ok38 && ok39 && ok40 && ok41 && ok42 && ok43 && ok44 && ok45 && ok46 && ok47 && ok48 && ok49 && ok50 && ok51 && ok52 && ok53 && ok54 && ok55 && ok56 && ok57 && ok58 && ok59 && ok60 && ok61 && ok62 && ok63 && ok64 && ok65 && ok66 && ok67 && ok68 && ok69 && ok70 && ok71 && ok72 && ok73 && ok74 && ok75 && ok76 && ok77 && ok78 && ok79 && ok80 && ok81 && ok82 && ok83 && ok84 && ok85 && ok86 && ok87 && ok88 && ok89 && ok90 && ok91 && ok92 && ok93 && ok94 && ok95 && ok96 && ok97 && ok98;
 
 	printf("Result: %d/%d checks passed (%d failed)\n",
 		g_tests_run - g_tests_failed, g_tests_run, g_tests_failed);

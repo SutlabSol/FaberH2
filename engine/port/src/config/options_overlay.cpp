@@ -23,6 +23,7 @@ enum
 {
 	k_row_display_mode = 0,
 	k_row_fov,
+	k_row_crosshair,
 	k_row_fps_cap,
 	k_row_interp,
 	k_row_sens,
@@ -244,6 +245,7 @@ bool oh2_options_on_key(int vk_code)
 		{
 		case k_row_display_mode: cfg->fullscreen = !cfg->fullscreen; vk_renderer_set_fullscreen(cfg->fullscreen); break;
 		case k_row_fov:       if (!cfg->xbox_authentic) step_fov(cfg, dir); break;
+		case k_row_crosshair: if (!cfg->xbox_authentic) cfg->centered_crosshair = !cfg->centered_crosshair; break;
 		case k_row_fps_cap:   if (!cfg->xbox_authentic) step_fps_cap(cfg, dir); break;
 		case k_row_interp:    if (!cfg->xbox_authentic) { cfg->frame_interpolation = !cfg->frame_interpolation; cfg->fps_mode = (cfg->fps_cap == 60 || (cfg->fps_cap != 30 && cfg->frame_interpolation)) ? 60 : 30; } break;
 		case k_row_sens:      cfg->mouse_sensitivity = std::max(0.2f, std::min(4.0f, cfg->mouse_sensitivity + 0.1f * dir)); break;
@@ -263,6 +265,7 @@ bool oh2_options_on_key(int vk_code)
 		switch (g_opt.selected)
 		{
 		case k_row_display_mode: cfg->fullscreen = !cfg->fullscreen; vk_renderer_set_fullscreen(cfg->fullscreen); break;
+		case k_row_crosshair: if (!cfg->xbox_authentic) cfg->centered_crosshair = !cfg->centered_crosshair; break;
 		case k_row_fps_cap:   if (!cfg->xbox_authentic) step_fps_cap(cfg, 1); break;
 		case k_row_interp:    if (!cfg->xbox_authentic) { cfg->frame_interpolation = !cfg->frame_interpolation; cfg->fps_mode = (cfg->fps_cap == 60 || (cfg->fps_cap != 30 && cfg->frame_interpolation)) ? 60 : 30; } break;
 		case k_row_raw_mouse: cfg->raw_mouse_aim = !cfg->raw_mouse_aim; break;
@@ -285,7 +288,7 @@ void oh2_options_render_overlay(float viewport_w, float viewport_h)
 	if (!cfg) return;
 
 	float pw = std::min(560.0f, viewport_w - 80.0f);
-	float ph = 474.0f;
+	float ph = 505.0f;
 	float px = (viewport_w - pw) * 0.5f;
 	float py = (viewport_h - ph) * 0.5f;
 
@@ -318,6 +321,7 @@ void oh2_options_render_overlay(float viewport_w, float viewport_h)
 	char const *labels[k_row_count] = {
 		"DISPLAY MODE",
 		"FOV OVERRIDE",
+		"CROSSHAIR",
 		"FPS CAP",
 		"FRAME INTERPOLATION",
 		"MOUSE SENSITIVITY",
@@ -332,6 +336,7 @@ void oh2_options_render_overlay(float viewport_w, float viewport_h)
 	char const *values[k_row_count] = {
 		cfg->fullscreen ? "BORDERLESS" : "WINDOWED",
 		fov_buf,
+		cfg->xbox_authentic ? "LOWERED (XBOX)" : (cfg->centered_crosshair ? "CENTERED" : "LOWERED (XBOX)"),
 		fps_buf,
 		cfg->xbox_authentic ? "OFF (XBOX 1:1)" : (cfg->frame_interpolation ? "ON" : "OFF"),
 		sens_buf,

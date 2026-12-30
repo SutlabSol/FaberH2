@@ -11,6 +11,10 @@
 #include "saved_games/game_state.h"
 #include "simulation/simulation.h"
 #include "tag_files/tag_files.h"
+#ifdef OPENH2_NATIVE
+/* port: MCC 1.3248.0.0 smooth network catchup gated off under --xbox-authentic */
+#include "port/port_runtime.h"
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -57,6 +61,10 @@ static void game_time_statistics_stop(void);
 /* ---------- globals */
 
 real debug_game_speed = 1.0f;
+#ifdef OPENH2_NATIVE
+/* port: MCC 1.3248.0.0 smooth network clock catchup rate */
+real debug_game_network_catchup = 0.15f;
+#endif
 bool debug_pause_game;
 bool debug_pause_game_active;
 bool debug_game_time_lock;
@@ -214,32 +222,49 @@ void game_time_update(real world_dt, real *elapsed_game_dt, long *elapsed_game_t
 
 		if (match_network_time)
 		{
-			long const backoff_time = 1;
-			long const easein_time = 6;
-
-			if (game_ticks_target > game_ticks_limit)
+#ifdef OPENH2_NATIVE
+			/* port: MCC 1.3248.0.0 smooth network rate catchup (non-authentic mode only) */
+			port_config const *pcfg_gt = port_get_config();
+			long const maximum_catchup_ticks = 20;
+			if (pcfg_gt && !pcfg_gt->xbox_authentic && game_ticks_limit > 0 && game_ticks_limit < maximum_catchup_ticks)
 			{
-				game_ticks_elapsed = MAX(0, game_ticks_limit - backoff_time);
-				game_time_discontinuity = true;
-			}
-			else if (game_ticks_target + backoff_time + easein_time < game_ticks_limit)
-			{
-				game_ticks_elapsed = MAX(0, game_ticks_limit - backoff_time);
-				game_time_discontinuity = true;
-			}
-			else if (game_ticks_target + backoff_time < game_ticks_limit)
-			{
-				game_ticks_elapsed = game_ticks_target + backoff_time;
-				game_time_discontinuity = true;
-			}
-			else if (game_ticks_target + backoff_time > game_ticks_limit)
-			{
-				game_ticks_elapsed = MAX(0, game_ticks_target - backoff_time);
-				game_time_discontinuity = true;
+				real rate = PIN((real)(game_ticks_limit - 1) * debug_game_network_catchup + 1.0f, 0.9f, 1.05f);
+				game_dt = game_time_get_speed() * world_dt * rate;
+				game_ticks_desired = (real)game_time_globals->tick_rate * game_dt + game_time_globals->leftover_ticks;
+				game_ticks_target = real_to_long_chop(game_ticks_desired + k_real_epsilon);
+				game_ticks_elapsed = CLAMP(game_ticks_target, 0, game_ticks_limit);
+				game_time_discontinuity = false;
 			}
 			else
+#endif
 			{
-				game_ticks_elapsed = game_ticks_target;
+				long const backoff_time = 1;
+				long const easein_time = 6;
+
+				if (game_ticks_target > game_ticks_limit)
+				{
+					game_ticks_elapsed = MAX(0, game_ticks_limit - backoff_time);
+					game_time_discontinuity = true;
+				}
+				else if (game_ticks_target + backoff_time + easein_time < game_ticks_limit)
+				{
+					game_ticks_elapsed = MAX(0, game_ticks_limit - backoff_time);
+					game_time_discontinuity = true;
+				}
+				else if (game_ticks_target + backoff_time < game_ticks_limit)
+				{
+					game_ticks_elapsed = game_ticks_target + backoff_time;
+					game_time_discontinuity = true;
+				}
+				else if (game_ticks_target + backoff_time > game_ticks_limit)
+				{
+					game_ticks_elapsed = MAX(0, game_ticks_target - backoff_time);
+					game_time_discontinuity = true;
+				}
+				else
+				{
+					game_ticks_elapsed = game_ticks_target;
+				}
 			}
 		}
 		else if (game_ticks_target > game_ticks_limit)

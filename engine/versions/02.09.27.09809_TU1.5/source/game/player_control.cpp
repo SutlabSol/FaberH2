@@ -1047,6 +1047,16 @@ real player_control_get_field_of_view(long output_user_index)
 		unit_definition const *unit_definition = unit_definition_get(unit->definition_index);
 
 		field_of_view = unit_get_field_of_view(player_control->unit_index, unit_definition->unit.camera_field_of_view, player_control->desired_zoom_level);
+#ifdef OPENH2_NATIVE
+		/* port: MCC 1.3248.0.0 custom base FOV override before zoom magnification */
+		{
+			real base_fov = unit_definition->unit.camera_field_of_view;
+			if (port_camera_get_field_of_view(output_user_index, &base_fov))
+			{
+				field_of_view = unit_get_field_of_view(player_control->unit_index, base_fov, player_control->desired_zoom_level);
+			}
+		}
+#endif
 	}
 
 	return field_of_view;

@@ -15,6 +15,10 @@
 #include "units/unit_definitions.h"
 #include "units/units.h"
 #include "units/vehicle_definitions.h"
+#ifdef OPENH2_NATIVE
+/* port: MCC 1.3248.0.0 custom FOV override for third-person/vehicle camera */
+#include "port/port_runtime.h"
+#endif
 
 /* ---------- constants */
 
@@ -229,6 +233,15 @@ void following_camera_update(void *camera_data, s_camera_control const *controls
 	result->timer = 0.0f;
 	result->flags = 0;
 	result->horizontal_field_of_view = observer_suggested_field_of_view();
+#ifdef OPENH2_NATIVE
+	/* port: MCC 1.3248.0.0 vehicle/following camera FOV override */
+	if (port_camera_get_field_of_view(controls->user_index, &result->horizontal_field_of_view))
+	{
+		result->horizontal_field_of_view = PIN(result->horizontal_field_of_view, k_horizontal_field_of_view_min, k_horizontal_field_of_view_max);
+		SET_FLAG(result->flags, _observer_command_field_of_view_override_bit, true);
+		result->field_of_view_override = result->horizontal_field_of_view;
+	}
+#endif
 
 	if (camera->initialized)
 	{

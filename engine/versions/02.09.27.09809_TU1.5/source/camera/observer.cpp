@@ -1059,6 +1059,14 @@ static void observer_postcheck(long user_index)
 	observer->result.aspect_ratio = k_observer_default_aspect_ratio;
 
 	observer_result_compute_parameters(&observer->result);
+#ifdef OPENH2_NATIVE
+	/* port: MCC 1.3248.0.0 FOV override scale normalization so LOD/magnetism distances stay authentic */
+	if (TEST_BIT(observer->last_command.flags, _observer_command_field_of_view_override_bit) &&
+		observer->last_command.field_of_view_override > _real_epsilon)
+	{
+		observer->result.field_of_view_scale /= (observer->last_command.field_of_view_override / k_default_horizontal_field_of_view);
+	}
+#endif
 
 	if (observer->is_relative)
 	{
@@ -1429,6 +1437,12 @@ void observer_validate_camera_command(s_observer_command *command)
 
 		command->horizontal_field_of_view = CLAMP(command->horizontal_field_of_view, k_horizontal_field_of_view_min, k_horizontal_field_of_view_max);
 		command->focus_distance = CLAMP(command->focus_distance, k_distance_min, k_distance_max);
+#ifdef OPENH2_NATIVE
+		if (!TEST_BIT(command->flags, _observer_command_field_of_view_override_bit))
+		{
+			command->field_of_view_override = 0.0f;
+		}
+#endif
 
 		valid_command = observer_valid_camera_command(command);
 	}
